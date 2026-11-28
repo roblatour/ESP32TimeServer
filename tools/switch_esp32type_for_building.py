@@ -1,8 +1,7 @@
-## ESP32 Time Server v4.0.1
+## ESP32 Time Server v4.1
 ## Copyright Rob Latour, 2026
 ## License: MIT
 ## Website: https://github.com/roblatour/ESP32TimeServer
-
 
 import argparse
 import json
@@ -312,6 +311,40 @@ def switch_profile(profile, build_dir=None, port=None):
     return directory
 
 
+def configured_build_path(root):
+    settings_path = root / ".vscode" / "settings.json"
+    try:
+        text = settings_path.read_text(encoding="utf-8-sig") if settings_path.exists() else "{}"
+        settings, _ = parse_settings(text)
+    except (OSError, ValueError):
+        return None
+    # The ESP-IDF extension builds to ${workspaceFolder}/build when idf.buildPath is unset.
+    value = settings.get("idf.buildPath") or "${workspaceFolder}/build"
+    if not isinstance(value, str):
+        return None
+    value = value.replace("${workspaceFolder}", str(root))
+    if "${" in value:
+        return None
+    return (root / value).resolve()
+
+
+def build_path_changed(previous, directory):
+    return previous is None or os.path.normcase(str(previous)) != os.path.normcase(str(directory))
+
+
+def colored(text, code):
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return text
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    return f"\x1b[{code}m{text}\x1b[0m"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Automatically detect the connected ESP32 chip and revision and select its VS Code ESP-IDF build profile. "
@@ -356,6 +389,7 @@ def main(argv=None):
             if not isinstance(port, str) or not port.strip():
                 raise ValueError("--port must not be empty")
             port = port.strip()
+        previous_directory = configured_build_path(ROOT.resolve())
         directory = switch_profile(profile, args.build_dir, port)
     except (EOFError, KeyboardInterrupt):
         print("\nProfile selection cancelled; settings were not changed.")
@@ -368,7 +402,12 @@ def main(argv=None):
     print(f"Configuration: {directory / 'sdkconfig'}")
     print("Now use ESP-IDF Build, Flash and Monitor in VS Code. No build or flash was performed.")
     print("Use this script again to switch profiles; do not run Set Target afterwards.")
-    print("If VS Code still shows the old configuration, run Developer: Reload Window.")
+    if build_path_changed(previous_directory, directory):
+        print(colored(f"The project will be built to {directory} once a Developer: Reload is complete.", "32"))
+        print(colored("Important next step: In VS Code press 'F1' and then find and run "
+                      "'Developer: Reload Windows'", "31"))
+    else:
+        print(colored(f"The project will be built to {directory} (this remains unchanged).", "33"))
     return 0
 
 

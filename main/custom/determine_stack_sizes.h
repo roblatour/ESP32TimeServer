@@ -20,7 +20,7 @@
 
 // FreeRTOS task stack allocations, in bytes.
 
-static constexpr size_t Ethernet_Transport_Recovery_Task_Stack_Size = 2573;
+static constexpr size_t Ethernet_Transport_Recovery_Task_Stack_Size = 3584; 
 static constexpr size_t GNSS_Recovery_Task_Stack_Size = 12288;
 static constexpr size_t GNSS_Time_Sync_Task_Stack_Size = 2798;
 static constexpr size_t Hardware_NTP_Server_Task_Stack_Size = 2719;

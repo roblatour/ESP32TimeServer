@@ -12,20 +12,30 @@
 
 static const char *TAG = "main_cpp";
 static uint32_t s_startup_health_test_number = 0;
+static bool s_startup_health_ntp_readiness_reported = false;
+static bool s_startup_health_ntp_ready = false;
 
 void start_startup_health_check()
 {
     s_startup_health_test_number = 0;
+    s_startup_health_ntp_readiness_reported = false;
+}
+
+void report_startup_health_check_header()
+{
     ESP_LOGI(TAG, "Health Check started");
+    if (s_startup_health_ntp_readiness_reported)
+        ESP_LOG_LEVEL(s_startup_health_ntp_ready ? ESP_LOG_INFO : ESP_LOG_ERROR, TAG,
+                      "Health Check 01 - Enabled NTP worker readiness         - %s",
+                      s_startup_health_ntp_ready ? "Passed" : "Failed");
 }
 
 #if PTP_ENABLED
-void report_startup_health_ptp_readiness(bool ready)
+void report_startup_health_ntp_readiness(bool ready)
 {
     ++s_startup_health_test_number;
-    ESP_LOG_LEVEL(ready ? ESP_LOG_INFO : ESP_LOG_ERROR, TAG,
-                  "Health Check %02lu - Enabled PTP worker readiness         - %s",
-                  static_cast<unsigned long>(s_startup_health_test_number), ready ? "Passed" : "Failed");
+    s_startup_health_ntp_ready = ready;
+    s_startup_health_ntp_readiness_reported = true;
 }
 #endif
 #endif
@@ -133,6 +143,7 @@ static void queue_startup_health_test_result(const char *endpoint, const char *t
 
 static void flush_startup_health_log()
 {
+    report_startup_health_check_header();
     for (size_t index = 0; index < s_startup_health_test_log_count; ++index)
         ESP_LOG_LEVEL(s_startup_health_test_log[index].level, TAG, "%s", s_startup_health_test_log[index].message);
     s_startup_health_test_log_count = 0;
@@ -573,6 +584,7 @@ void startup_health_test_task(void *parameter)
     s_startup_health_test_log = static_cast<startup_health_log_entry_t *>(calloc(Startup_Health_Test_Log_Capacity, sizeof(startup_health_log_entry_t)));
     if (s_startup_health_test_log == nullptr)
     {
+        report_startup_health_check_header();
         ESP_LOGE(TAG, "Health Check could not allocate its log buffer");
         xTaskNotifyGive(static_cast<TaskHandle_t>(parameter));
         vTaskDelete(nullptr);

@@ -258,6 +258,34 @@ class ProfileSwitcherTests(unittest.TestCase):
         self.assertEqual(actual["idf.cmakeCompilerArgs"], ["-G", "Ninja", "-DESP_PLATFORM=1", "-DUSER=1"])
         self.assertEqual(actual["clangd.arguments"], ["--query-driver=**", f"--compile-commands-dir={directory}"])
 
+    def test_reload_message_depends_on_previous_build_path(self):
+        properties = self.root / ".vscode" / "c_cpp_properties.json"
+        properties.write_text(json.dumps({"configurations": [{"name": "ESP-IDF", "compileCommands": str(
+            self.root / "build_v3_1" / "compile_commands.json")}]}), encoding="utf-8")
+        cases = (
+            (str(self.root / "build_s31"), "remains unchanged"),
+            ("${workspaceFolder}/build_s31", "remains unchanged"),
+            ("build_s31", "remains unchanged"),
+            (str(self.root / "build_v3_1"), "Developer: Reload Windows"),
+            (None, "Developer: Reload Windows"),
+        )
+        detected = subprocess.CompletedProcess([], 0, "Chip type: ESP32-S31 (revision v0.0)\n")
+        for arguments in (["--profile", "s31"], []):
+            for build_path, expected in cases:
+                with self.subTest(arguments=arguments, build_path=build_path):
+                    settings = dict(self.original)
+                    settings.pop("idf.buildPath", None)
+                    if build_path is not None:
+                        settings["idf.buildPath"] = build_path
+                    self.settings.write_text(json.dumps(settings), encoding="utf-8")
+                    stdout = io.StringIO()
+                    with mock.patch.dict(os.environ, {}, clear=True), \
+                            mock.patch.object(subprocess, "run", return_value=detected), \
+                            contextlib.redirect_stdout(stdout):
+                        self.assertEqual(switcher.main(arguments), 0)
+                    self.assertIn(expected, stdout.getvalue())
+                    self.assertNotIn("\x1b[", stdout.getvalue())
+
     def test_rejects_incompatible_configs_and_caches_without_changing_settings(self):
         directory = self.root / "build_s31"
         contents = self.write_config("s31")

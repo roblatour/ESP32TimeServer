@@ -1,5 +1,10 @@
 """Upload a raw application image to the native HTTP Ethernet updater."""
 
+## ESP32 Time Server
+## Copyright Rob Latour, 2026
+## License: MIT
+## Website: https://github.com/roblatour/ESP32TimeServer
+
 import argparse
 import getpass
 import http.client
@@ -90,6 +95,8 @@ def create_parser():
                         help="application image, not a merged flash or bootloader image")
     parser.add_argument("--timeout", type=parse_timeout, default=DEFAULT_TIMEOUT,
                         help="whole-upload deadline in seconds (default: 330; I/O idle limit: 30)")
+    parser.add_argument("-a", "--password", metavar="PASSWORD",
+                        help="OTE password (overrides environment/prompt; visible in shell history/process arguments)")
     parser.add_argument("--password-env", default="OTE_PASSWORD", metavar="NAME",
                         help="password environment variable (default: OTE_PASSWORD); otherwise prompt")
     return parser
@@ -205,10 +212,12 @@ def main(arguments=None):
     parser = create_parser()
     options = parser.parse_args(arguments)
     try:
-        password = os.environ.get(options.password_env)
+        password = options.password
+        if password is None:
+            password = os.environ.get(options.password_env)
         if password is None:
             if not sys.stdin.isatty():
-                raise UploadError(f"set {options.password_env} when no interactive terminal is available")
+                raise UploadError(f"pass -a PASSWORD or set {options.password_env} when no interactive terminal is available")
             password = getpass.getpass("Current OTE password: ")
         print("Warning: HTTP sends the password and firmware unencrypted. Trusted LAN/VPN only.",
               file=sys.stderr)

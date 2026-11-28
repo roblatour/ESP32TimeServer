@@ -189,7 +189,7 @@ static bool ptp_l3_udp_transmit(unsigned family, const uint8_t *message, size_t 
 static bool ptp_l3_udp_qualified(unsigned family, int64_t now_us)
 {
     const auto &state = s_ptp_l3_udp_families[family];
-    return state.ready && state.healthy && ptp_time_qualified() &&
+    return state.ready && state.healthy && ptp_time_qualified(ptpL3UdpHoldoverDurationUs) &&
            s_ptp_l3_udp_families[family].selection.role(now_us) == ptp::SelectionRole::Master;
 }
 
@@ -355,6 +355,15 @@ static bool start_ptp_l3_udp_service()
         s_ptp_identity[3] = 0xff;
         s_ptp_identity[4] = 0xfe;
         memcpy(s_ptp_identity + 5, s_ptp_source_mac + 3, 3);
+    }
+    if (IPV6_ENABLED)
+    {
+        // Accept IPv6 all-nodes frames so MLD general queries reach lwIP and the
+        // ff02::181 membership stays visible to MLD-snooping switches.
+        esp_eth_mac_t *mac = nullptr;
+        if (esp_eth_get_mac_instance(s_eth_handle, &mac) != ESP_OK || mac == nullptr ||
+            mac->add_mac_filter(mac, const_cast<uint8_t *>(ptp_l3_udp::IPV6_ALL_NODES_MAC)) != ESP_OK)
+            return false;
     }
     s_ptp_l3_udp_queue = xQueueCreate(PTP_L3_UDP_REQUEST_QUEUE_DEPTH, sizeof(ptp_l3_udp_received_t));
     if (s_ptp_l3_udp_queue == nullptr)

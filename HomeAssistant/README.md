@@ -83,8 +83,9 @@ NTP-only or older reports omit PTP data; absent/null fields make these sensors
 unavailable, not zero. A genuine zero remains available. In a PTP-only setup,
 omit NTP request/response/client sensors and their derived template sensors and
 dashboard entries; the PTP templates need no `ntp` object. Shared GNSS/PPS
-indicators are not a PTP readiness or clock-lock measurement: NTP can remain in
-holdover while PTP withdraws. Examples retain the default
+indicators are not a PTP readiness or clock-lock measurement: NTP and each PTP
+transport have independent holdover limits, so one can remain in holdover while
+another withdraws. Examples retain the default
 `ESP32TimeServer/report` topic; change every topic consistently if customized.
 
 ### A — Create a new mqtt.yaml file

@@ -21,15 +21,38 @@ terminal's current directory.
    ```
 
 4. Check the reported chip, revision, profile, and build directory.
-5. Use the ESP-IDF **Build, Flash and Monitor** command in VS Code.
-
-If VS Code still displays the previous configuration, run **Developer: Reload
-Window** from the Command Palette.
+5. If the script shows the red **Important next step** message, run **Developer:
+   Reload Window** in VS Code. See
+   [Build directory messages](#build-directory-messages).
+6. Use the ESP-IDF **Build, Flash and Monitor** command in VS Code.
 
 **Use this script to switch profiles. Do not run ESP-IDF Set Target afterward.**
 Changing only the ESP-IDF chip selector does not select this project's
 revision-specific P4 defaults. Set Target can also clean the selected build
 configuration.
+
+## Build directory messages
+
+Every successful run ends with a colored message about the build directory. The
+same messages appear with automatic detection, `--port`, `--manual`, and
+`--profile`. Before updating the settings, the script records the previous
+`idf.buildPath` from `.\.vscode\settings.json`. If that setting is missing, it
+uses the ESP-IDF extension's default, `.\build`. It then compares the recorded
+directory with the newly selected one:
+
+- **Unchanged** (yellow): "The project will be built to _directory_ (this
+  remains unchanged)." Builds would already have gone to this directory, so no
+  further action is needed.
+- **Changed** (green, then red): "The project will be built to _directory_ once
+  a Developer: Reload is complete." The red line then reads "Important next
+  step: In VS Code press 'F1' and then find and run 'Developer: Reload
+  Windows'". Run **Developer: Reload Window** before building so that VS Code
+  uses the new directory.
+
+If the previous `idf.buildPath` cannot be read or contains an unsupported
+`${...}` variable, the script treats the directory as changed and shows the
+reload step. Colors are omitted when output is redirected or when the `NO_COLOR`
+environment variable is set.
 
 ## Automatic detection
 

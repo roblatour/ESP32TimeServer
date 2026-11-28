@@ -10,22 +10,6 @@ the reporting content as described in more detail below.
 Additionally, near the end of this document there is a description of 
 controlled restart events and an example of a MQTT message for one.
 
-### PTP retrofit scope
-
-The release baseline remains **3.0.5**. PTP additions below describe the
-[implemented 3.1-derived retrofit](ptp_retrofit.md). Generated reports have
-passed host checks across six protocol/detail combinations, including follower
-expiry, frozen snapshots, and overflow bounds. Physical broker/TF delivery and
-hardware accuracy remain unvalidated. Existing NTP/shared reporting and
-controlled restart meanings are retained.
-
-With the retrofit, MQTT-enabled NTP-only reports omit `this_period.ptp`;
-PTP-only reports omit `this_period.ntp` and the NTP-only client fields.
-Shared `current`, GNSS/PPS, memory, queue, and historical sections keep their
-existing enable conditions. NTP response counters are not combined NTP/PTP
-totals. GNSS/PPS indicators do not imply that the stricter PTP qualification
-passes: PTP withdraws on qualification loss even during permitted NTP holdover.
-
 ## Example report
 
 This illustrative combined report includes optional sections; it is not a

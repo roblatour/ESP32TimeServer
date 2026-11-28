@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.0
+// ESP32 Time Server v4.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -150,7 +150,7 @@ static constexpr unsigned int OTEMaxUploadTimeSeconds = 300;
 #define MQTT_CLIENT_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
 #define MQTT_MEMORY_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
 #define MQTT_HISTORICAL_REPORTING_ENABLED 1                // 0 = Disabled; 1 = Enabled
-#define MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED 1 // 0 = Disabled; 1 = Enabled
+#define MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED 0 // 0 = Disabled; 1 = Enabled
 
 static constexpr char MQTTServerIPAddress[] = ""; // For example 192.168.1.15
 static constexpr char MQTTTopic[] = "ESP32TimeServer";
@@ -263,8 +263,18 @@ static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
 
 // Unless you know what you are doing, the options below should be left as is
 
-static constexpr int64_t ntpHoldoverDurationUs = 180LL * 1000000LL; // Holdover duration in microseconds (180 seconds)
-static constexpr uint32_t ntpHoldoverDispersionPpm = 200;           // Conservative uncertainty growth while coasting on the learned oscillator rate.
+// Holdover durations during which each service keeps serving on the learned oscillator rate after PPS qualification
+// is lost. Each duration is measured from the moment holdover begins (3.5 seconds after the last accepted PPS).
+// NTP, PTP L2 and PTP L3 UDP are independent. A value of 0 disables holdover for that service: it goes directly to
+// free run (NTP: stratum 16; PTP: stops serving). Any positive value gives that much holdover. Each value must be
+// at most 3596.5 seconds (one hour minus 3.5 seconds).
+// A holdover of 0 disables holdover for that service: it goes directly to free run (NTP: stratum 16; PTP: stops serving).
+
+static constexpr int64_t ntpHoldoverDurationUs = 180LL * 1000000LL;      // NTP holdover duration in microseconds (180 seconds)
+static constexpr int64_t ptpL2HoldoverDurationUs = 180LL * 1000000LL;    // PTP L2 holdover duration in microseconds (180 seconds)
+static constexpr int64_t ptpL3UdpHoldoverDurationUs = 180LL * 1000000LL; // PTP L3 UDP holdover duration in microseconds (180 seconds)
+
+static constexpr uint32_t ntpHoldoverDispersionPpm = 200; // Conservative uncertainty growth while coasting on the learned oscillator rate.
 
 // This project was designed and tested to work with a SparkFun GNSS Receiver Breakout board which uses a u-blox - MAX-M10S module.
 // ( https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html )

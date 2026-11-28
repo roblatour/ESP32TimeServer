@@ -66,8 +66,9 @@ is not necessarily the computer's system clock.
 - **NTP:** IP/UDP port `123`, routable across ordinary networks. Linux Chrony,
   Windows W32Time or Meinberg, and macOS can use it. Multiple sources and
   fallback are practical, but symmetric-key authentication needs a compatible
-  client. With a learned rate, server-side PPS holdover lasts at most 180
-  seconds after the last accepted PPS and advertises increasing dispersion. NTP
+  client. With a learned rate, server-side PPS holdover lasts at most
+  `ntpHoldoverDurationUs` (default 180 seconds) after holdover begins and
+  advertises increasing dispersion. NTP
   works across IP router (for example OPNSense/pfSesne) interfaces.
 - **PTP Layer 2:** untagged Ethernet EtherType `0x88f7`, multicast MAC
   `01:1b:19:00:00:00`. LinuxPTP can use it, with optional shared-key
@@ -82,12 +83,20 @@ is not necessarily the computer's system clock.
   Like PTP Layer 2 it does not work across IP router interfaces only within
   them. It is not a substitute for the Layer 2 transport.
 
-NTP supports holdover (where the Server continues to maintain accurate time
-using its local internal clock after losing its external reference
-synchronization source). **However, both PTP transports have no holdover.** They
-withdraw service when GNSS/PPS is not qualified. Linux can retain NTP as a
-fallback; the Windows native PTP configuration below does not automatically fall
-back to NTP.
+NTP and both PTP transports support holdover (where the Server continues to
+maintain accurate time using its local internal clock after losing its external
+reference synchronization source). Each service has its own limit in
+`ESP32TimeServerSettings.h`: `ntpHoldoverDurationUs`, `ptpL2HoldoverDurationUs`
+and `ptpL3UdpHoldoverDurationUs`, each defaulting to 180 seconds. Each duration
+is measured from the moment holdover begins (when PPS qualification is lost, 3.5
+seconds after the last accepted PPS) and must be at most 3596.5 seconds; any
+positive value gives that much holdover. A value of 0 disables
+holdover for that service, which then enters free run immediately: NTP answers
+with stratum 16, and the PTP transport stops sending Sync, Announce and
+Delay_Resp. When its limit expires, a PTP transport likewise withdraws service.
+PTP Announce quality remains unknown (class 248, accuracy `0xFE`, variance
+`0xFFFF`) during holdover. Linux can retain NTP as a fallback; the Windows native
+PTP configuration below does not automatically fall back to NTP.
 
 Both PTP services use **domain 0**, two-step Sync/Follow_Up, and end-to-end
 (E2E) delay measurement by default. Domain, transport, delay mechanism, and
@@ -172,9 +181,9 @@ protocol.
 
 Allow GNSS/PPS to qualify before testing. A green status indicator signals
 normal operation; blue flashing indicates PPS disciplining is not yet complete.
-Yellow flashing with `[H]` indicates NTP PPS holdover, **not** PTP holdover. The
-server can also yield PTP to a better qualified master. For other LCD/LED states
-see [status indicators](status_indicators.md).
+Yellow flashing with `[H]` indicates PPS holdover for NTP or for at least one
+PTP transport. The server can also yield PTP to a better qualified master. For
+other LCD/LED states see [status indicators](status_indicators.md).
 
 Authentication is optional and **separate for NTP and Layer 2 PTP**; UDP PTP
 remains unsigned regardless. Set up any keys and required policies under
@@ -605,7 +614,8 @@ To return to your prior configuration, run as Administrator:
 ```
 
 Alternatively use `-set NTP 192.168.1.24` as above. A manual
-return is necessary after PTP loss; the firmware has no PTP holdover. The
+return is necessary after PTP loss, including when the PTP L3 UDP holdover limit
+expires. The
 script's restore does not undo third-party firewall changes.
 
 ## macOS: NTP and PTP limitations

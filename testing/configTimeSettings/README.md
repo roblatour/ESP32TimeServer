@@ -8,6 +8,8 @@ Run the host-side checks from the repository root in 64-bit Windows PowerShell
 ```
 
 The suite covers positional IPv4 inventory/readiness/PTP command parsing,
+one to four positional NTP addresses (including order, missing/empty/excess
+addresses, and rejection of the removed numbered server options),
 fixed-port IPv4/IPv6 and mixed-family NTP peer formatting, selected
 address and restore-name validation (arbitrary names with a case-insensitive
 `.bak` extension), startup VM detection using mocked computer

@@ -40,6 +40,7 @@ static esp_err_t s_active_mac_report_result = ESP_OK;
 static EventBits_t s_start_bits = ETH_CONNECTED_BIT | ETH_GOT_IP_BIT;
 template <typename... Args> static void log_message(Args...) {}
 #define ESP_LOGE(...) log_message(__VA_ARGS__)
+#define ESP_LOGW(...) log_message(__VA_ARGS__)
 static esp_err_t log_active_ethernet_mac()
 {
     ++s_active_mac_reports;

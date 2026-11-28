@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.0
+// ESP32 Time Server v4.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -593,6 +593,68 @@ static inline __attribute__((always_inline)) int64_t local_ticks_to_esp_us(uint6
 
 // ---- Model clock: replaces gettimeofday() for NTP time stamps ----
 // true time = second of the last PPS edge + time since that edge (fine local timebase), corrected by the measured ppb.
+enum class ntp_drop_reason_t : uint8_t
+{
+    external_disabled,
+    rx_timestamp_invalid,
+    admission_shed,
+    not_accepting,
+    oversize,
+    no_buffer,
+    queue_full,
+    v4_bad_version_mode,
+    v4_auth_failed,
+    v4_cache_failed,
+    v4_receive_time_zero,
+    v4_rx_software_fallback,
+    v6_bad_version_mode,
+    v6_auth_failed,
+    v6_cache_failed,
+    v6_receive_time_zero,
+    v6_rx_software_fallback,
+    rt_ptp_comp_invalid,
+    rt_map_out_of_range,
+    rt_model_invalid,
+    rt_leap_stale,
+    socket_time_unavailable,
+    socket_external_disabled,
+    count
+};
+static std::atomic<uint32_t> s_ntp_drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
+static std::atomic<int64_t> s_last_ntp_timing_drop_us{0};
+static std::atomic<int64_t> s_last_ntp_software_reply_us{0};
+static constexpr const char *NTP_DROP_REASON_NAMES[] = {
+    "external_disabled",
+    "rx_timestamp_invalid",
+    "admission_shed",
+    "not_accepting",
+    "oversize",
+    "no_buffer",
+    "queue_full",
+    "v4_bad_version_mode",
+    "v4_auth_failed",
+    "v4_cache_failed",
+    "v4_receive_time_zero",
+    "v4_rx_software_fallback",
+    "v6_bad_version_mode",
+    "v6_auth_failed",
+    "v6_cache_failed",
+    "v6_receive_time_zero",
+    "v6_rx_software_fallback",
+    "rt_ptp_comp_invalid",
+    "rt_map_out_of_range",
+    "rt_model_invalid",
+    "rt_leap_stale",
+    "socket_time_unavailable",
+    "socket_external_disabled"};
+static_assert(sizeof(NTP_DROP_REASON_NAMES) / sizeof(NTP_DROP_REASON_NAMES[0]) ==
+              static_cast<size_t>(ntp_drop_reason_t::count));
+
+static inline void note_ntp_drop(ntp_drop_reason_t reason)
+{
+    s_ntp_drop_counts[static_cast<size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
+}
+
 static std::atomic<uint32_t> s_model_seq{0};
 static std::atomic<bool> s_model_valid{false};
 static std::atomic<bool> s_model_rate_valid{false};
@@ -622,10 +684,14 @@ static void model_invalidate()
 }
 
 // Model time (Unix ns) for a local time in ns (local_now_ns scale). Returns false if the model is not usable.
-static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns)
+static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns, ntp_drop_reason_t *why = nullptr)
 {
     if (!s_model_valid.load(std::memory_order_acquire))
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
+    }
 
     int64_t sec = 0, edge_ns = 0;
     int32_t ppb = 0;
@@ -649,11 +715,19 @@ static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns)
         }
     }
     if (!consistent)
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
+    }
 
     const int64_t el = esp_ns - edge_ns;
     if (el < -1000000000LL || el > 3600000000000LL) // holdover for at most one hour
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
+    }
 
     unix_ns = sec * 1000000000LL + el - (el * static_cast<int64_t>(ppb)) / 1000000000LL;
     return true;
@@ -999,7 +1073,7 @@ static constexpr uint32_t MQTTFrequencyOfKeepAliveRequest = 30; // in seconds (d
 // The report buffer is sized from the client limits in ESP32TimeServerSettings.h. The host regression suite
 // builds a worst-case report (every counter at its maximum, every NTP client IPv6, every PTP MAC) and fails if
 // it does not fit, so new report fields that outgrow MQTT_REPORT_BASE_BYTES are caught there.
-static constexpr size_t MQTT_REPORT_BASE_BYTES = 1536;     // every field except the NTP and PTP client lists
+static constexpr size_t MQTT_REPORT_BASE_BYTES = 2304;     // includes NTP drop totals; excludes NTP and PTP client lists
 static constexpr size_t MQTT_NTP_CLIENT_RECORD_BYTES = 82; // ,{"address":"<45-character IPv6>","requests":4294967295}
 static constexpr bool MQTT_NTP_CLIENTS_REPORTED = NTP_SERVER_ENABLED && MQTT_CLIENT_REPORTING_ENABLED;
 static constexpr size_t MQTT_NTP_CLIENT_LIMIT = MQTT_NTP_CLIENTS_REPORTED ? MQTT_NTP_CLIENT_REPORT_LIMIT : 1;
@@ -1217,6 +1291,9 @@ struct sync_candidate_t
 static sync_state_t s_sync_state{};
 static sync_state_t get_sync_state_snapshot();
 static std::atomic<uint32_t> s_ntp_sync_state_sequence{0};
+static portMUX_TYPE s_ntp_sync_state_mux = portMUX_INITIALIZER_UNLOCKED;
+// Readers spin only while a writer on the other core is inside its short critical section.
+static constexpr size_t Ntp_Sync_State_Read_Attempts = 1000;
 static std::atomic<int64_t> s_ntp_last_successful_sync_us{0};
 static std::atomic<int64_t> s_ntp_last_gnss_valid_us{0};
 static std::atomic<int64_t> s_ntp_last_pps_seen_us{0};
@@ -1305,7 +1382,10 @@ static void refresh_sync_state_locked(sync_state_t *state, int64_t now_us)
 
 static void publish_ntp_sync_state_locked(const sync_state_t &state)
 {
-    // seqlock writer (always called with s_sync_state_mutex held): odd sequence while the values change
+    // seqlock writer (always called with s_sync_state_mutex held): odd sequence while the values change.
+    // The critical section keeps an interrupt-woken reply task on this core from preempting the writer while
+    // the sequence is odd; otherwise the reader exhausts its retries and replies unsynchronised (stratum 16).
+    taskENTER_CRITICAL(&s_ntp_sync_state_mux);
     s_ntp_sync_state_sequence.fetch_add(1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release); // the data stores must not move before the odd sequence
     s_ntp_last_successful_sync_us.store(state.last_successful_sync_us, std::memory_order_relaxed);
@@ -1318,6 +1398,7 @@ static void publish_ntp_sync_state_locked(const sync_state_t &state)
     s_ntp_sanity_mismatch.store(state.faults.sanity_mismatch, std::memory_order_relaxed);
     s_ntp_sync_stale.store(state.faults.sync_stale, std::memory_order_relaxed);
     s_ntp_sync_state_sequence.fetch_add(1, std::memory_order_release);
+    taskEXIT_CRITICAL(&s_ntp_sync_state_mux);
 }
 
 static void sync_state_note_attempt()
@@ -2264,23 +2345,40 @@ static inline uint64_t ntp64_from_unix_ns(int64_t unix_ns)
     return (sec << 32) | ((rem << 32) / 1000000000ULL);
 }
 
-static uint64_t ntp64_from_tai_ns(int64_t tai_ns)
+static uint64_t ntp64_from_tai_ns(int64_t tai_ns, ntp_drop_reason_t *why = nullptr)
 {
     const auto leap = s_leap_state.read();
-    if (!leap.fresh(esp_timer_get_time()) || tai_ns <= 0)
+    if (!leap.fresh(esp_timer_get_time()))
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_leap_stale;
         return 0;
+    }
+    if (tai_ns <= 0)
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_model_invalid;
+        return 0;
+    }
     return ntp64_from_unix_ns(leap.to_utc_ns(tai_ns));
 }
 
-static int64_t get_disciplined_time_in_tai_ns()
+static int64_t get_disciplined_time_in_tai_ns(ntp_drop_reason_t *why = nullptr)
 {
     int64_t tai_ns = 0;
-    return model_ns_at(local_now_ns(), tai_ns) && tai_ns > 0 ? tai_ns : 0;
+    if (!model_ns_at(local_now_ns(), tai_ns, why) || tai_ns <= 0)
+    {
+        if (why != nullptr && tai_ns <= 0)
+            *why = ntp_drop_reason_t::rt_model_invalid;
+        return 0;
+    }
+    return tai_ns;
 }
 
-static uint64_t get_disciplined_time_in_ntp64_format()
+static uint64_t get_disciplined_time_in_ntp64_format(ntp_drop_reason_t *why = nullptr)
 {
-    return ntp64_from_tai_ns(get_disciplined_time_in_tai_ns());
+    const int64_t tai_ns = get_disciplined_time_in_tai_ns(why);
+    return tai_ns > 0 ? ntp64_from_tai_ns(tai_ns, why) : 0;
 }
 
 static uint64_t get_current_time_in_ntp64_format()
@@ -2331,14 +2429,28 @@ struct ntp_reply_status_t
     uint32_t root_dispersion = NTP_ROOT_DISPERSION;
 };
 
-static ntp_reply_status_t get_ntp_reply_status()
+// Shared GNSS/PPS reference state. Holdover starts as soon as locked qualification is lost, while its duration
+// remains counted from Gnss_Validity_Timeout_Us after the last accepted PPS; 0 disables holdover.
+static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us, const char **reason = nullptr,
+                                                      bool ntp_software_timestamps = false)
 {
+    if (reason != nullptr)
+        *reason = nullptr;
     const auto leap = s_leap_state.read();
-    if (!leap.fresh(esp_timer_get_time()) ||
-        s_timescale_requalification_required.load(std::memory_order_acquire))
+    if (!leap.fresh(esp_timer_get_time()))
+    {
+        if (reason != nullptr)
+            *reason = "leap_stale";
         return {};
+    }
+    if (s_timescale_requalification_required.load(std::memory_order_acquire))
+    {
+        if (reason != nullptr)
+            *reason = "requalification_required";
+        return {};
+    }
     const uint8_t leap_indicator = leap.leap_indicator(static_cast<int64_t>(time(nullptr)));
-    for (size_t attempt = 0; attempt < 3; ++attempt)
+    for (size_t attempt = 0; attempt < Ntp_Sync_State_Read_Attempts; ++attempt)
     {
         uint32_t sequence_before = s_ntp_sync_state_sequence.load(std::memory_order_acquire);
         if ((sequence_before & 1U) != 0)
@@ -2370,21 +2482,25 @@ static ntp_reply_status_t get_ntp_reply_status()
         bool stratum_one = s_time_has_been_set.load(std::memory_order_acquire) &&
                            !s_time_setting_in_progress.load(std::memory_order_acquire) &&
                            !has_sync_fault(faults) && pps_active && pps_recent && gnss_synchronized &&
-                           s_ntp_reference_valid.load(std::memory_order_acquire);
+                           s_ntp_reference_valid.load(std::memory_order_acquire) &&
+                           (!ntp_software_timestamps || s_model_valid.load(std::memory_order_acquire));
 
         if (stratum_one)
             return {leap_indicator, 1, "GPS", true, gnss_synchronized, pps_active};
-        const bool holdover = s_time_has_been_set.load(std::memory_order_acquire) &&
+        const int64_t holdover_used_us =
+            pps_age_us > Gnss_Validity_Timeout_Us ? pps_age_us - Gnss_Validity_Timeout_Us : 0;
+        const bool holdover = holdover_duration_us > 0 &&
+                              s_time_has_been_set.load(std::memory_order_acquire) &&
                               !s_time_setting_in_progress.load(std::memory_order_acquire) &&
-                              last_pps_us > 0 && pps_age_us > Gnss_Validity_Timeout_Us &&
-                              pps_age_us < ntpHoldoverDurationUs &&
+                              last_pps_us > 0 && pps_age_us >= 0 &&
+                              holdover_used_us <= holdover_duration_us &&
                               last_gnss_valid_us > 0 &&
                               last_pps_us - last_gnss_valid_us <= Gnss_Validity_Timeout_Us &&
                               !faults.sanity_mismatch && !faults.sync_stale && !sync_stale &&
                               s_model_valid.load(std::memory_order_acquire) &&
                               s_model_rate_valid.load(std::memory_order_acquire) &&
                               s_ntp_reference_valid.load(std::memory_order_acquire) &&
-                              (!s_ptp_clock_ready.load(std::memory_order_acquire) ||
+                              (ntp_software_timestamps || !s_ptp_clock_ready.load(std::memory_order_acquire) ||
                                s_ptp_comp_valid.load(std::memory_order_acquire));
         if (holdover)
         {
@@ -2392,10 +2508,111 @@ static ntp_reply_status_t get_ntp_reply_status()
                 (pps_age_us * ntpHoldoverDispersionPpm * 65536LL + 999999999999LL) / 1000000000000LL);
             return {leap_indicator, 1, "GPS", true, false, false, true, NTP_ROOT_DISPERSION + growth};
         }
+        if (reason != nullptr)
+        {
+            if (holdover_duration_us <= 0)
+                *reason = "holdover_disabled";
+            else if (!s_time_has_been_set.load(std::memory_order_acquire))
+                *reason = "time_not_set";
+            else if (s_time_setting_in_progress.load(std::memory_order_acquire))
+                *reason = "time_setting_in_progress";
+            else if (last_pps_us <= 0)
+                *reason = "pps_missing";
+            else if (pps_age_us < 0)
+                *reason = "pps_age_negative";
+            else if (holdover_used_us > holdover_duration_us)
+                *reason = "holdover_expired";
+            else if (last_gnss_valid_us <= 0 ||
+                     last_pps_us - last_gnss_valid_us > Gnss_Validity_Timeout_Us)
+                *reason = "pps_not_gnss_qualified";
+            else if (faults.sanity_mismatch)
+                *reason = "sanity_fault";
+            else if (faults.sync_stale || sync_stale)
+                *reason = "sync_stale";
+            else if (!s_model_valid.load(std::memory_order_acquire))
+                *reason = "model_invalid";
+            else if (!s_model_rate_valid.load(std::memory_order_acquire))
+                *reason = "model_rate_invalid";
+            else if (!s_ntp_reference_valid.load(std::memory_order_acquire))
+                *reason = "reference_invalid";
+            else if (!ntp_software_timestamps && s_ptp_clock_ready.load(std::memory_order_acquire) &&
+                     !s_ptp_comp_valid.load(std::memory_order_acquire))
+                *reason = "ptp_comp_invalid";
+            else
+                *reason = "unqualified";
+        }
         return {3, 16, "INIT", false, gnss_synchronized, pps_active};
     }
 
+    if (reason != nullptr)
+        *reason = "sync_state_unavailable";
     return {};
+}
+
+static void log_timing_state_transition(const char *transport, int64_t holdover_duration_us, int8_t &previous_state,
+                                        bool ntp_software_timestamps = false)
+{
+    const char *reason = nullptr;
+    const ntp_reply_status_t status = get_timing_reference_status(holdover_duration_us, &reason, ntp_software_timestamps);
+    const int8_t state = status.stratum != 1 ? 2 : (status.holdover ? 1 : 0);
+    if (state == previous_state)
+        return;
+
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t last_gnss_valid_us = s_ntp_last_gnss_valid_us.load(std::memory_order_relaxed);
+    const int64_t last_pps_us = s_ntp_last_pps_seen_us.load(std::memory_order_relaxed);
+    const auto leap = s_leap_state.read();
+    const int64_t gnss_age_us = last_gnss_valid_us > 0 ? now_us - last_gnss_valid_us : -1;
+    const int64_t pps_age_us = last_pps_us > 0 ? now_us - last_pps_us : -1;
+    const int64_t pps_minus_gnss_us = last_pps_us > 0 && last_gnss_valid_us > 0
+                                          ? last_pps_us - last_gnss_valid_us
+                                          : -1;
+    const int64_t leap_age_us = leap.updated_us > 0 ? now_us - leap.updated_us : -1;
+    const char *states[] = {"locked", "holdover", "unqualified"};
+
+#if DEBUG_ENABLED
+    ESP_LOGW(TAG,
+             "Timing %s: %s -> %s gnss_age=%lldms pps_age=%lldms pps_minus_gnss=%lldms pps_active=%d gnss_valid=%d sanity=%d stale=%d model=%d rate=%d comp=%d ref=%d leap_fresh=%d leap_age=%lldms reason=%s",
+             transport, previous_state < 0 ? "unknown" : states[previous_state], states[state],
+             static_cast<long long>(gnss_age_us / 1000), static_cast<long long>(pps_age_us / 1000),
+             static_cast<long long>(pps_minus_gnss_us / 1000),
+             s_ntp_pps_active.load(std::memory_order_relaxed),
+             s_ntp_gnss_timing_valid.load(std::memory_order_relaxed),
+             s_ntp_sanity_mismatch.load(std::memory_order_relaxed),
+             s_ntp_sync_stale.load(std::memory_order_relaxed),
+             s_model_valid.load(std::memory_order_acquire),
+             s_model_rate_valid.load(std::memory_order_acquire),
+             s_ptp_comp_valid.load(std::memory_order_acquire),
+             s_ntp_reference_valid.load(std::memory_order_acquire),
+             leap.fresh(now_us), static_cast<long long>(leap_age_us / 1000),
+             reason == nullptr ? "-" : reason);
+#endif
+
+    previous_state = state;
+}
+
+static ntp_reply_status_t get_ntp_reply_status()
+{
+    return get_timing_reference_status(ntpHoldoverDurationUs, nullptr, true);
+}
+
+static bool gnss_timing_currently_valid()
+{
+    for (size_t attempt = 0; attempt < Ntp_Sync_State_Read_Attempts; ++attempt)
+    {
+        const uint32_t sequence = s_ntp_sync_state_sequence.load(std::memory_order_acquire);
+        if ((sequence & 1U) != 0)
+            continue;
+        const bool valid = s_ntp_gnss_timing_valid.load(std::memory_order_relaxed);
+        const int64_t last_valid_us = s_ntp_last_gnss_valid_us.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (sequence == s_ntp_sync_state_sequence.load(std::memory_order_relaxed))
+        {
+            const int64_t age_us = esp_timer_get_time() - last_valid_us;
+            return valid && last_valid_us > 0 && age_us >= 0 && age_us <= Gnss_Validity_Timeout_Us;
+        }
+    }
+    return false;
 }
 
 #if NTP_SERVER_ENABLED
@@ -2404,16 +2621,27 @@ static constexpr uint8_t NTP_REPLY_TEMPLATE[NTP_PACKET_SIZE] = {
     0, 0, 0, 0,
     0, 0, 0, static_cast<uint8_t>(NTP_ROOT_DISPERSION)};
 
-static void build_ntp_reply(const uint8_t *request, uint8_t *reply, uint8_t version, uint64_t receive_time, const ntp_reply_status_t &status)
+static void build_ntp_reply(const uint8_t *request, uint8_t *reply, uint8_t version, uint64_t receive_time,
+                            const ntp_reply_status_t &status, bool software_receive_time = false)
 {
+    // Software T2 is sampled in task context, not at ingress. Account for that uncertainty in
+    // both the socket path and the Ethernet software fallback, in addition to any holdover growth.
+    static constexpr int8_t SOFTWARE_PRECISION_EXPONENT = -10; // about 1 ms
+    static constexpr uint32_t SOFTWARE_DISPERSION = 64;        // 2^-10 s in NTP short format
     memcpy(reply, NTP_REPLY_TEMPLATE, sizeof(NTP_REPLY_TEMPLATE));
 
     reply[0] = static_cast<uint8_t>((status.leap_indicator << 6) | (version << 3) | 4);
     reply[1] = status.stratum;
-    reply[8] = static_cast<uint8_t>(status.root_dispersion >> 24);
-    reply[9] = static_cast<uint8_t>(status.root_dispersion >> 16);
-    reply[10] = static_cast<uint8_t>(status.root_dispersion >> 8);
-    reply[11] = static_cast<uint8_t>(status.root_dispersion);
+    reply[2] = request[2];
+    if (software_receive_time)
+        reply[3] = static_cast<uint8_t>(SOFTWARE_PRECISION_EXPONENT);
+    const uint32_t dispersion = software_receive_time
+                                    ? std::min<uint32_t>(status.root_dispersion, UINT32_MAX - SOFTWARE_DISPERSION) + SOFTWARE_DISPERSION
+                                    : status.root_dispersion;
+    reply[8] = static_cast<uint8_t>(dispersion >> 24);
+    reply[9] = static_cast<uint8_t>(dispersion >> 16);
+    reply[10] = static_cast<uint8_t>(dispersion >> 8);
+    reply[11] = static_cast<uint8_t>(dispersion);
     memcpy(reply + 12, status.reference_id, 4);
 
     if (status.reference_time_valid)
@@ -2545,34 +2773,59 @@ static bool udp_checksum_is_valid(const uint8_t *source, const uint8_t *destinat
 
 #endif
 
-static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp)
+static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp, ntp_drop_reason_t *why = nullptr)
 {
     if (timestamp.nanoseconds >= 1000000000U)
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_map_out_of_range;
         return 0;
+    }
 
 #if PTP_FREE_RUNNING
     // Remove the estimated offset of the disciplined PTP clock (see ptp_servo_update)
-    if (s_ptp_comp_valid.load(std::memory_order_acquire))
+    if (!s_ptp_comp_valid.load(std::memory_order_acquire))
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_ptp_comp_invalid;
+    }
+    else
     {
         const int64_t ptp_ns = static_cast<int64_t>(timestamp.seconds) * 1000000000LL +
                                static_cast<int64_t>(timestamp.nanoseconds);
         int64_t offset_ns = 0;
-        if (ptp_map_offset_at(ptp_ns, offset_ns))
+        if (!ptp_map_offset_at(ptp_ns, offset_ns))
+        {
+            if (why != nullptr)
+                *why = ntp_drop_reason_t::rt_map_out_of_range;
+        }
+        else
         {
             const int64_t unix_ns = ptp_ns - offset_ns;
             if (unix_ns > 0)
                 return unix_ns;
+            if (why != nullptr)
+                *why = ntp_drop_reason_t::rt_model_invalid;
         }
     }
 #else
     // Map the PTP clock to true time exactly like the model clock (same oscillator as esp_timer):
     // remove the measured offset of the last write and the drift since the last PPS edge
-    if (s_ptp_comp_valid.load(std::memory_order_acquire))
+    if (!s_ptp_comp_valid.load(std::memory_order_acquire))
+    {
+        if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_ptp_comp_invalid;
+    }
+    else
     {
         int64_t anchor_ns = 0;
         int64_t offset_ns = 0;
         if (!ptp_comp_read(anchor_ns, offset_ns))
+        {
+            if (why != nullptr)
+                *why = ntp_drop_reason_t::rt_map_out_of_range;
             return 0;
+        }
         const int64_t ptp_ns = static_cast<int64_t>(timestamp.seconds) * 1000000000LL +
                                static_cast<int64_t>(timestamp.nanoseconds);
         const int64_t el = ptp_ns - offset_ns - anchor_ns; // time since the PPS edge in oscillator units
@@ -2581,17 +2834,48 @@ static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp)
             const int64_t unix_ns = anchor_ns + el - (el * static_cast<int64_t>(s_clock_ppb.load(std::memory_order_relaxed))) / 1000000000LL;
             if (unix_ns > 0)
                 return unix_ns;
+            if (why != nullptr)
+                *why = ntp_drop_reason_t::rt_model_invalid;
         }
+        else if (why != nullptr)
+            *why = ntp_drop_reason_t::rt_map_out_of_range;
     }
 #endif
     return 0;
 }
 
-static uint64_t ntp64_from_hardware_timestamp(const eth_mac_time_t &timestamp)
+static uint64_t ntp64_from_hardware_timestamp(const eth_mac_time_t &timestamp, ntp_drop_reason_t *why = nullptr)
 {
-    const int64_t unix_ns = tai_ns_from_hardware_timestamp(timestamp);
-    return unix_ns > 0 ? ntp64_from_tai_ns(unix_ns) : 0;
+    const int64_t unix_ns = tai_ns_from_hardware_timestamp(timestamp, why);
+    return unix_ns > 0 ? ntp64_from_tai_ns(unix_ns, why) : 0;
 }
+
+#if NTP_SERVER_ENABLED
+static uint64_t ntp_hardware_receive_time(const eth_mac_time_t &timestamp, bool ipv6, bool &software_receive_time)
+{
+    software_receive_time = false;
+    ntp_drop_reason_t reason = ntp_drop_reason_t::rt_model_invalid;
+    const uint64_t hardware_time = ntp64_from_hardware_timestamp(timestamp, &reason);
+    if (hardware_time != 0)
+        return hardware_time;
+
+    note_ntp_drop(reason);
+    ntp_drop_reason_t software_reason = ntp_drop_reason_t::rt_model_invalid;
+    const uint64_t software_time = get_disciplined_time_in_ntp64_format(&software_reason);
+    if (software_time == 0)
+    {
+        if (software_reason != reason)
+            note_ntp_drop(software_reason);
+        note_ntp_drop(ipv6 ? ntp_drop_reason_t::v6_receive_time_zero : ntp_drop_reason_t::v4_receive_time_zero);
+        s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
+        return 0;
+    }
+
+    software_receive_time = true;
+    note_ntp_drop(ipv6 ? ntp_drop_reason_t::v6_rx_software_fallback : ntp_drop_reason_t::v4_rx_software_fallback);
+    return software_time;
+}
+#endif
 
 static bool timestamp_is_valid(const eth_mac_time_t *timestamp)
 {
@@ -2949,6 +3233,7 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
     const uint8_t mode = request[0] & 0x07;
     if (version < 3 || version > 4 || mode != 3)
     {
+        note_ntp_drop(ntp_drop_reason_t::v4_bad_version_mode);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -2967,6 +3252,7 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
             s_ntp_unauthenticated_invalid_requests.fetch_add(1, std::memory_order_relaxed);
         s_ntp_requests_this_second.fetch_add(1, std::memory_order_relaxed);
 #endif
+        note_ntp_drop(ntp_drop_reason_t::v4_auth_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -2985,11 +3271,13 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
                         read_ntp_timestamp(request, 32) != read_ntp_timestamp(request, 40) ? read_ntp_timestamp(request, 24) : 0,
                         &client_record))
     {
+        note_ntp_drop(ntp_drop_reason_t::v4_cache_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
 
-    const uint64_t receive_time = ntp64_from_hardware_timestamp(receive_timestamp);
+    bool software_receive_time = false;
+    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, false, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -3018,7 +3306,7 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
     if (!status.pps_disciplined)
         s_ntp_responses_pps_undisciplined.fetch_add(1, std::memory_order_relaxed);
 #endif
-    build_ntp_reply(request, reply, version, receive_time, status);
+    build_ntp_reply(request, reply, version, receive_time, status, software_receive_time);
 
     const uint64_t client_receive_timestamp =
         (static_cast<uint64_t>(request[32]) << 56) | (static_cast<uint64_t>(request[33]) << 48) |
@@ -3085,9 +3373,14 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
                 for (uint32_t attempt = 0; attempt < HARDWARE_NTP_TRANSMIT_RETRY_COUNT; ++attempt)
                 {
                     const int64_t transmit_tai_ns = get_disciplined_time_in_tai_ns();
-                    raw_transmit_time = ntp64_from_tai_ns(transmit_tai_ns);
+                    ntp_drop_reason_t transmit_reason = ntp_drop_reason_t::rt_model_invalid;
+                    raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns, &transmit_reason) : 0;
                     if (raw_transmit_time == 0)
+                    {
+                        note_ntp_drop(transmit_reason);
+                        s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                         break;
+                    }
                     own_transmit_time = compensate_basic_t3(raw_transmit_time, transmit_tai_ns, false, authenticated_request);
                     if (!interleaved_reply)
                     {
@@ -3128,6 +3421,8 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
         const int64_t response_us = esp_timer_get_time();
         if (cached_transmit_time != 0)
             s_last_hardware_ntp_response_us.store(response_us, std::memory_order_release);
+        if (software_receive_time)
+            s_last_ntp_software_reply_us.store(response_us, std::memory_order_relaxed);
         s_last_ntp_response_us.store(response_us, std::memory_order_relaxed);
 #if MQTT_ENABLED
         s_ntp_responses.fetch_add(1, std::memory_order_relaxed);
@@ -3167,6 +3462,7 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
     const uint8_t mode = request[0] & 0x07;
     if (version < 3 || version > 4 || mode != 3)
     {
+        note_ntp_drop(ntp_drop_reason_t::v6_bad_version_mode);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3185,6 +3481,7 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
             s_ntp_unauthenticated_invalid_requests.fetch_add(1, std::memory_order_relaxed);
         s_ntp_requests_this_second.fetch_add(1, std::memory_order_relaxed);
 #endif
+        note_ntp_drop(ntp_drop_reason_t::v6_auth_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3201,11 +3498,13 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
                              read_ntp_timestamp(request, 32) != read_ntp_timestamp(request, 40) ? read_ntp_timestamp(request, 24) : 0,
                              &client_record))
     {
+        note_ntp_drop(ntp_drop_reason_t::v6_cache_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
 
-    const uint64_t receive_time = ntp64_from_hardware_timestamp(receive_timestamp);
+    bool software_receive_time = false;
+    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, true, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -3235,7 +3534,7 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
     if (!status.pps_disciplined)
         s_ntp_responses_pps_undisciplined.fetch_add(1, std::memory_order_relaxed);
 #endif
-    build_ntp_reply(request, reply, version, receive_time, status);
+    build_ntp_reply(request, reply, version, receive_time, status, software_receive_time);
 
     const uint64_t client_receive_timestamp = read_ntp_timestamp(request, 32);
     const uint64_t client_origin_timestamp = read_ntp_timestamp(request, 24);
@@ -3283,9 +3582,14 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
             for (uint32_t attempt = 0; attempt < HARDWARE_NTP_TRANSMIT_RETRY_COUNT; ++attempt)
             {
                 const int64_t transmit_tai_ns = get_disciplined_time_in_tai_ns();
-                raw_transmit_time = ntp64_from_tai_ns(transmit_tai_ns);
+                ntp_drop_reason_t transmit_reason = ntp_drop_reason_t::rt_model_invalid;
+                raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns, &transmit_reason) : 0;
                 if (raw_transmit_time == 0)
+                {
+                    note_ntp_drop(transmit_reason);
+                    s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     break;
+                }
                 own_transmit_time = compensate_basic_t3(raw_transmit_time, transmit_tai_ns, true, authenticated_request);
                 if (!interleaved_reply)
                 {
@@ -3323,6 +3627,8 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
         const int64_t response_us = esp_timer_get_time();
         if (cached_transmit_time != 0)
             s_last_hardware_ntp_response_us.store(response_us, std::memory_order_release);
+        if (software_receive_time)
+            s_last_ntp_software_reply_us.store(response_us, std::memory_order_relaxed);
         s_last_ntp_response_us.store(response_us, std::memory_order_relaxed);
 #if MQTT_ENABLED
         s_ntp_responses.fetch_add(1, std::memory_order_relaxed);
@@ -3335,7 +3641,23 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
 
 #endif
 
+// Holdover begins Gnss_Validity_Timeout_Us after the last accepted PPS and must end within the one-hour model
+// clock and PHC mapping validity, which is also measured from the last accepted PPS.
+static constexpr int64_t MAX_HOLDOVER_DURATION_US = 3600LL * 1000000LL - Gnss_Validity_Timeout_Us;
+static_assert(ntpHoldoverDurationUs >= 0 && ntpHoldoverDurationUs <= MAX_HOLDOVER_DURATION_US,
+              "ntpHoldoverDurationUs must be 0 (no holdover) or at most 3596.5 seconds (clock model limit)");
+static_assert(ptpL2HoldoverDurationUs >= 0 && ptpL2HoldoverDurationUs <= MAX_HOLDOVER_DURATION_US,
+              "ptpL2HoldoverDurationUs must be 0 (no holdover) or at most 3596.5 seconds (PHC mapping limit)");
+static_assert(ptpL3UdpHoldoverDurationUs >= 0 && ptpL3UdpHoldoverDurationUs <= MAX_HOLDOVER_DURATION_US,
+              "ptpL3UdpHoldoverDurationUs must be 0 (no holdover) or at most 3596.5 seconds (PHC mapping limit)");
+
 #if PTP_ENABLED
+static_assert(PTP_FREE_RUNNING || (ptpL2HoldoverDurationUs == 0 && ptpL3UdpHoldoverDurationUs == 0),
+              "PTP holdover requires the free-running PHC servo (PTP_FREE_RUNNING 1)");
+static constexpr int64_t PTP_LONGEST_HOLDOVER_DURATION_US =
+    std::max(PTP_L2_SERVER_ENABLED ? ptpL2HoldoverDurationUs : int64_t{0},
+             PTP_L3_SERVER_ENABLED ? ptpL3UdpHoldoverDurationUs : int64_t{0});
+
 static uint8_t s_ptp_source_mac[6]{};
 static uint8_t s_ptp_identity[8]{};
 static std::atomic<uint32_t> s_ptp_queue_drops{0};
@@ -3434,20 +3756,28 @@ public:
     const bool locked;
 };
 
-static bool ptp_time_qualified()
+// Each PTP transport passes its own holdover limit. Holdover keeps the PHC on its learned rate (PTP servo
+// holdover); service stops when that transport's limit expires or any other qualification is lost.
+static bool ptp_time_qualified(int64_t holdover_duration_us)
 {
-    const ntp_reply_status_t status = get_ntp_reply_status();
+    const ntp_reply_status_t status = get_timing_reference_status(holdover_duration_us);
     if (!s_leap_state.read().fresh(esp_timer_get_time()) ||
         s_timescale_requalification_required.load(std::memory_order_acquire) ||
         !s_ethernet_connected.load(std::memory_order_acquire) ||
         !s_ptp_clock_ready.load(std::memory_order_acquire) ||
         s_ethernet_recovery_in_progress.load(std::memory_order_acquire) ||
-        status.stratum != 1 || status.holdover)
+        status.stratum != 1)
         return false;
 
     return s_model_valid.load(std::memory_order_acquire) &&
            s_model_rate_valid.load(std::memory_order_acquire) &&
            s_ptp_comp_valid.load(std::memory_order_acquire);
+}
+
+// True while at least one enabled PTP transport may serve under its own holdover limit.
+static bool ptp_any_transport_time_qualified()
+{
+    return ptp_time_qualified(PTP_LONGEST_HOLDOVER_DURATION_US);
 }
 
 static void ptp_build_message(uint8_t *message, uint8_t type, uint16_t sequence, uint16_t message_size,
@@ -3463,6 +3793,9 @@ static void ptp_build_message(uint8_t *message, uint8_t type, uint16_t sequence,
         message[6] = 0x02;
     if (type == 11)
     {
+        // Locked and holdover use the same quality (default class 248, accuracy and variance unknown): no
+        // calibrated locked-state claim exists, so holdover never advertises better than the PHC estimate
+        // supports and the BMCA dataset does not change when holdover starts or ends.
         message[47] = dataset.priority1;
         message[48] = dataset.clock_class;
         message[49] = dataset.clock_accuracy;
@@ -3589,7 +3922,7 @@ static ptp::MessageKind ptp_l2_parse_received_frame(const uint8_t *frame, size_t
 
 static bool ptp_l2_service_qualified(int64_t now_us)
 {
-    return ptp_time_qualified() && s_ptp_l2_tx_healthy.load(std::memory_order_acquire) &&
+    return ptp_time_qualified(ptpL2HoldoverDurationUs) && s_ptp_l2_tx_healthy.load(std::memory_order_acquire) &&
            s_ptp_l2_rx_healthy.load(std::memory_order_acquire) &&
            s_ptp_l2_master_selection.role(now_us) == ptp::SelectionRole::Master;
 }
@@ -3603,6 +3936,14 @@ static void ptp_l2_service_task(void *parameter)
     int64_t last_announce_us = 0;
     int64_t last_report_us = 0;
     uint32_t last_generation = s_ptp_clock_generation.load(std::memory_order_acquire);
+#if PTP_L2_MASTER_SELECTION_ENABLED
+    // Received PTP frames are dropped while the link, the PTP clock or an Ethernet recovery is unavailable, so the
+    // ranked startup listening interval restarts when Announces can arrive again. Otherwise it could expire during
+    // boot, a link outage or a recovery and the server would serve before requalifying a better master.
+    bool receive_ready = s_ethernet_connected.load(std::memory_order_acquire) &&
+                         s_ptp_clock_ready.load(std::memory_order_acquire) &&
+                         !s_ethernet_recovery_in_progress.load(std::memory_order_acquire);
+#endif
     s_ptp_l2_master_selection.reset(ptp_l2_local_master_dataset(), esp_timer_get_time());
     for (;;)
     {
@@ -3629,6 +3970,14 @@ static void ptp_l2_service_task(void *parameter)
                                             s_ptp_clock_generation.load(std::memory_order_acquire);
             if (kind == ptp::MessageKind::Invalid)
                 s_ptp_invalid_requests.fetch_add(1, std::memory_order_relaxed);
+#if PTP_L2_MASTER_SELECTION_ENABLED
+            // A current-generation frame proves reception has resumed; restart listening before acting on it.
+            if (current_generation && !receive_ready)
+            {
+                s_ptp_l2_master_selection.reset(ptp_l2_local_master_dataset(), received_us);
+                receive_ready = true;
+            }
+#endif
             if (kind == ptp::MessageKind::Announce && current_generation)
                 s_ptp_l2_master_selection.observe(parsed.announce_dataset, parsed.source_port_identity, parsed.sequence_id,
                                                   parsed.log_announce_interval, received_us);
@@ -3640,7 +3989,7 @@ static void ptp_l2_service_task(void *parameter)
                 if (!timestamp_ok)
                 {
                     s_ptp_rx_timestamp_misses.fetch_add(1, std::memory_order_relaxed);
-                    if (current_generation && ptp_time_qualified())
+                    if (current_generation && ptp_time_qualified(ptpL2HoldoverDurationUs))
                         s_ptp_l2_rx_healthy.store(false, std::memory_order_release);
                 }
                 if (timestamp_ok && current_generation && ptp_l2_service_qualified(received_us))
@@ -3688,7 +4037,19 @@ static void ptp_l2_service_task(void *parameter)
                      static_cast<unsigned long>(s_ptp_l2_master_selection.unsupported_announces()));
         }
 
+#if PTP_L2_MASTER_SELECTION_ENABLED
+        const bool receive_now_ready = s_ethernet_connected.load(std::memory_order_acquire) &&
+                                       s_ptp_clock_ready.load(std::memory_order_acquire) &&
+                                       !s_ethernet_recovery_in_progress.load(std::memory_order_acquire);
+        if (receive_now_ready && !receive_ready)
+            s_ptp_l2_master_selection.reset(ptp_l2_local_master_dataset(), now_us);
+        receive_ready = receive_now_ready;
+        // Gate on this worker's readiness view so service cannot start from a listening interval that elapsed while
+        // reception was unavailable, even if readiness returns between the check above and qualification.
+        const bool service_qualified = receive_ready && ptp_l2_service_qualified(now_us);
+#else
         const bool service_qualified = ptp_l2_service_qualified(now_us);
+#endif
 #if CALCULATE_STACK_SIZES_ENABLED
         report_current_task_stack_usage(PTP_L2_Service);
 #endif
@@ -3805,6 +4166,19 @@ static bool start_ptp_l2_service()
 #endif
 #endif
 
+// True while an enabled service is serving from holdover; drives the [H] status indicator.
+static bool time_service_holdover_active()
+{
+    if (NTP_SERVER_ENABLED && get_ntp_reply_status().holdover)
+        return true;
+#if PTP_ENABLED
+    return ptp_any_transport_time_qualified() &&
+           get_timing_reference_status(PTP_LONGEST_HOLDOVER_DURATION_US).holdover;
+#else
+    return false;
+#endif
+}
+
 static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uint32_t length, void *netif, void *info)
 {
     s_ethernet_rx_frames.fetch_add(1, std::memory_order_relaxed);
@@ -3852,12 +4226,14 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
     // loopback path to ntp_server_task. Therefore no address lookup is needed here (this runs for every NTP frame).
     if (!s_ntp_external_responses_enabled.load(std::memory_order_acquire))
     {
+        note_ntp_drop(ntp_drop_reason_t::external_disabled);
         free(frame);
         return ESP_OK;
     }
 
     if (!timestamp_is_valid(rx_timestamp))
     {
+        note_ntp_drop(ntp_drop_reason_t::rx_timestamp_invalid);
         record_ntp_input(esp_timer_get_time());
         free(frame);
         return ESP_OK;
@@ -3868,6 +4244,7 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
 #endif
     if (!admit_ntp_request())
     {
+        note_ntp_drop(ntp_drop_reason_t::admission_shed);
         free(frame);
         return ESP_OK;
     }
@@ -3875,6 +4252,7 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
     if (!s_hardware_ntp_accepting.load(std::memory_order_acquire) || s_hardware_ntp_request_queue == nullptr ||
         s_hardware_ntp_request_buffer_queue == nullptr)
     {
+        note_ntp_drop(ntp_drop_reason_t::not_accepting);
         free(frame);
     }
     else
@@ -3882,11 +4260,13 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
         uint8_t *request_buffer = nullptr;
         if (length > HARDWARE_NTP_REQUEST_BUFFER_SIZE)
         {
+            note_ntp_drop(ntp_drop_reason_t::oversize);
             free(frame);
             return ESP_OK;
         }
         if (xQueueReceive(s_hardware_ntp_request_buffer_queue, &request_buffer, 0) != pdTRUE)
         {
+            note_ntp_drop(ntp_drop_reason_t::no_buffer);
             record_ntp_load_shedding(esp_timer_get_time());
             free(frame);
             return ESP_OK;
@@ -3897,6 +4277,7 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
         const hardware_ntp_request_t ntp_request{handle, request_buffer, length, static_cast<esp_netif_t *>(netif), receive_timestamp};
         if (xQueueSend(s_hardware_ntp_request_queue, &ntp_request, 0) != pdTRUE)
         {
+            note_ntp_drop(ntp_drop_reason_t::queue_full);
             record_ntp_load_shedding(esp_timer_get_time());
             release_hardware_ntp_request_buffer(request_buffer);
         }
@@ -4037,9 +4418,16 @@ static ethernet_recovery_result_t restart_ethernet_transport()
 #if PTP_L2_SERVER_ENABLED
     mac->rm_mac_filter(mac, const_cast<uint8_t *>(PTP_L2_MULTICAST_MAC));
 #endif
+#if PTP_L3_SERVER_ENABLED
+    if (IPV6_ENABLED)
+        mac->rm_mac_filter(mac, const_cast<uint8_t *>(ptp_l3_udp::IPV6_ALL_NODES_MAC));
+#endif
     if (esp_eth_mac_ptp_enable(mac, &ptp_config) != ESP_OK ||
 #if PTP_L2_SERVER_ENABLED
         mac->add_mac_filter(mac, const_cast<uint8_t *>(PTP_L2_MULTICAST_MAC)) != ESP_OK ||
+#endif
+#if PTP_L3_SERVER_ENABLED
+        (IPV6_ENABLED && mac->add_mac_filter(mac, const_cast<uint8_t *>(ptp_l3_udp::IPV6_ALL_NODES_MAC)) != ESP_OK) ||
 #endif
         esp_eth_mac_enable_ts4all(mac, true) != ESP_OK ||
         esp_eth_update_input_path_info(handle, ntp_ethernet_input, s_eth_netif) != ESP_OK)
@@ -4053,6 +4441,7 @@ static ethernet_recovery_result_t restart_ethernet_transport()
     gettimeofday(&system_time, nullptr);
     const struct timespec ptp_time{system_time.tv_sec, static_cast<long>(system_time.tv_usec) * 1000L};
     s_ptp_comp_valid.store(false, std::memory_order_release);
+    ESP_LOGW(TAG, "Ethernet recovery reset PTP compensation before clock reinitialization");
 #if PTP_FREE_RUNNING
     // esp_eth_mac_ptp_enable() set the EMAC frequency back to its base value and the clock was set again
     s_ptp_mac = mac;
@@ -4169,14 +4558,100 @@ static void ethernet_transport_recovery_task(void *parameter)
     (void)parameter;
     uint32_t previous_input = 0;
     uint32_t previous_rx_frames = s_ethernet_rx_frames.load(std::memory_order_relaxed);
+    static uint32_t previous_ntp_drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
+    int64_t last_ntp_drop_totals_log_us = 0;
+#if NTP_SERVER_ENABLED
+    int8_t previous_ntp_timing_state = -1;
+#endif
+#if PTP_L2_SERVER_ENABLED
+    int8_t previous_ptp_l2_timing_state = -1;
+#endif
+#if PTP_L3_SERVER_ENABLED
+    int8_t previous_ptp_l3_timing_state = -1;
+#endif
     int64_t last_rx_progress_us = esp_timer_get_time();
     int64_t address_missing_since_us = 0;
     int64_t link_missing_since_us = 0;
     int64_t last_recovery_attempt_us = 0;
     int64_t recovery_verification_us = 0;
+    bool logged_verification_deferred = false;
+    int64_t last_watchdog_deferral_log_us = -60000000LL;
+    int64_t next_transport_check_us = 0;
     for (;;)
     {
         const int64_t now_us = esp_timer_get_time();
+#if NTP_SERVER_ENABLED
+        log_timing_state_transition("NTP", ntpHoldoverDurationUs, previous_ntp_timing_state, true);
+#endif
+#if PTP_L2_SERVER_ENABLED
+        log_timing_state_transition("PTP L2", ptpL2HoldoverDurationUs, previous_ptp_l2_timing_state);
+#endif
+#if PTP_L3_SERVER_ENABLED
+        log_timing_state_transition("PTP L3 UDP", ptpL3UdpHoldoverDurationUs, previous_ptp_l3_timing_state);
+#endif
+        if (now_us < next_transport_check_us)
+        {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        next_transport_check_us = now_us + 1000000;
+        // Static: this single-instance task has a small stack.
+        static char changed_drop_text[896];
+        static char cumulative_drop_text[896];
+        changed_drop_text[0] = '\0';
+        cumulative_drop_text[0] = '\0';
+        size_t changed_drop_length = 0;
+        bool drops_changed = false;
+        bool any_drop_total = false;
+        size_t cumulative_drop_length = 0;
+        for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
+        {
+            const uint32_t total = s_ntp_drop_counts[index].load(std::memory_order_relaxed);
+            const uint32_t delta = total - previous_ntp_drop_counts[index];
+            previous_ntp_drop_counts[index] = total;
+            if (total != 0)
+            {
+                any_drop_total = true;
+                const int written = snprintf(cumulative_drop_text + cumulative_drop_length,
+                                             sizeof(cumulative_drop_text) - cumulative_drop_length,
+                                             "%s%s=%" PRIu32,
+                                             cumulative_drop_length == 0 ? "" : " ",
+                                             NTP_DROP_REASON_NAMES[index], total);
+                if (written > 0)
+                    cumulative_drop_length = std::min(sizeof(cumulative_drop_text) - 1,
+                                                      cumulative_drop_length + static_cast<size_t>(written));
+            }
+            if (delta != 0)
+            {
+                drops_changed = true;
+                const int written = snprintf(changed_drop_text + changed_drop_length,
+                                             sizeof(changed_drop_text) - changed_drop_length,
+                                             "%s%s=%+lld",
+                                             changed_drop_length == 0 ? "" : " ",
+                                             NTP_DROP_REASON_NAMES[index],
+                                             static_cast<long long>(delta));
+                if (written > 0)
+                    changed_drop_length = std::min(sizeof(changed_drop_text) - 1,
+                                                   changed_drop_length + static_cast<size_t>(written));
+            }
+        }
+#if DEBUG_ENABLED
+        if (drops_changed)
+            ESP_LOGW(TAG, "NTP drops +1s: %s", changed_drop_text);
+#endif
+        if (last_ntp_drop_totals_log_us == 0)
+            last_ntp_drop_totals_log_us = now_us;
+        else if (any_drop_total && now_us - last_ntp_drop_totals_log_us >= 60000000LL)
+        {
+#if DEBUG_ENABLED
+            ESP_LOGW(TAG, "NTP drops cumulative: %s", cumulative_drop_text);
+#endif
+            last_ntp_drop_totals_log_us = now_us;
+        }
+        const int64_t last_timing_drop_us = s_last_ntp_timing_drop_us.load(std::memory_order_relaxed);
+        const bool recent_timing_drop = last_timing_drop_us > 0 &&
+                                        now_us - last_timing_drop_us < NTP_TRANSPORT_STALL_TIMEOUT_US;
+        bool timing_drop_masked_stall = false;
         const uint32_t input = s_ntp_input_count.load(std::memory_order_relaxed);
         const uint32_t interval_input = input - previous_input;
         previous_input = input;
@@ -4195,7 +4670,10 @@ static void ethernet_transport_recovery_task(void *parameter)
             const int64_t last_reply = s_last_ntp_response_us.load(std::memory_order_relaxed);
             const int64_t first_input = s_first_ntp_input_us.load(std::memory_order_relaxed);
             if (first_input > 0 && now_us - (last_reply > 0 ? last_reply : first_input) >= NTP_TRANSPORT_STALL_TIMEOUT_US)
-                health = ntp_transport_health_t::stalled;
+            {
+                timing_drop_masked_stall = recent_timing_drop;
+                health = recent_timing_drop ? ntp_transport_health_t::healthy : ntp_transport_health_t::stalled;
+            }
             else
                 health = ntp_transport_health_t::healthy;
         }
@@ -4236,7 +4714,15 @@ static void ethernet_transport_recovery_task(void *parameter)
                      now_us - last_input_us < 2000000LL &&
                      has_usable_network_address(xEventGroupGetBits(s_net_event_group)))
             {
-                controlled_restart("ethernet_recovery_timestamp_unverified");
+                if (recent_timing_drop)
+                {
+                    if (!logged_verification_deferred)
+                        ESP_LOGW(TAG, "Ethernet recovery verification deferred: timing-state drops");
+                    logged_verification_deferred = true;
+                }
+                // A recent fallback reply proves that Ethernet is serving despite unavailable PHC mapping.
+                else if (now_us - s_last_ntp_software_reply_us.load(std::memory_order_relaxed) >= NTP_TRANSPORT_STALL_TIMEOUT_US)
+                    controlled_restart("ethernet_recovery_timestamp_unverified");
             }
         }
         const bool timestamp_failure = s_hw_tx_timestamp_recovery_requested.load(std::memory_order_acquire)
@@ -4255,13 +4741,20 @@ static void ethernet_transport_recovery_task(void *parameter)
         const bool confirmed_stall = health == ntp_transport_health_t::stalled &&
                                      old_health == ntp_transport_health_t::stalled && link_up &&
                                      now_us - last_input_us < 2000000LL;
-        const bool silent_transport_failure = link_up && NTP_SERVER_ENABLED && s_ntp_external_responses_enabled.load(std::memory_order_acquire) &&
-                                              last_input_us > s_last_physical_link_down_us.load(std::memory_order_relaxed) &&
-                                              now_us - last_input_us >= NTP_TRANSPORT_STALL_TIMEOUT_US &&
-                                              now_us - last_rx_progress_us >= NTP_TRANSPORT_STALL_TIMEOUT_US &&
-                                              (ipv4_missing || mqtt_unavailable ||
-                                               (last_shedding_us > last_physical_link_down_us &&
-                                                last_shedding_us >= last_input_us - 1500000LL));
+        const bool silent_transport_candidate = link_up && NTP_SERVER_ENABLED && s_ntp_external_responses_enabled.load(std::memory_order_acquire) &&
+                                                last_input_us > s_last_physical_link_down_us.load(std::memory_order_relaxed) &&
+                                                now_us - last_input_us >= NTP_TRANSPORT_STALL_TIMEOUT_US &&
+                                                now_us - last_rx_progress_us >= NTP_TRANSPORT_STALL_TIMEOUT_US &&
+                                                (ipv4_missing || mqtt_unavailable ||
+                                                 (last_shedding_us > last_physical_link_down_us &&
+                                                  last_shedding_us >= last_input_us - 1500000LL));
+        const bool silent_transport_failure = silent_transport_candidate && !recent_timing_drop;
+        if ((timing_drop_masked_stall || (silent_transport_candidate && recent_timing_drop)) &&
+            now_us - last_watchdog_deferral_log_us >= 60000000LL)
+        {
+            ESP_LOGW(TAG, "Ethernet watchdog recovery deferred: timing-state drops");
+            last_watchdog_deferral_log_us = now_us;
+        }
         const bool address_failure = link_up && NTP_SERVER_ENABLED && s_ntp_external_responses_enabled.load(std::memory_order_acquire) &&
                                      address_missing_since_us > 0 &&
                                      now_us - address_missing_since_us >= NTP_TRANSPORT_STALL_TIMEOUT_US;
@@ -4291,10 +4784,11 @@ static void ethernet_transport_recovery_task(void *parameter)
                          : 0U);
 #endif
             const ethernet_recovery_result_t result = recover_ethernet_with_timeout();
-            ESP_LOGW(TAG, "Ethernet recovery result: %u (0=recovered)", static_cast<unsigned>(result));
+            ESP_LOGW(TAG, "Ethernet recovery complete: result=%u (0=recovered)", static_cast<unsigned>(result));
             if (result == ethernet_recovery_result_t::recovered)
             {
                 recovery_verification_us = esp_timer_get_time();
+                logged_verification_deferred = false;
             }
             else if (result != ethernet_recovery_result_t::link_unavailable &&
                      physical_ethernet_link_status() != physical_link_status_t::down)
@@ -4305,17 +4799,19 @@ static void ethernet_transport_recovery_task(void *parameter)
 #if CALCULATE_STACK_SIZES_ENABLED
         report_current_task_stack_usage(Ethernet_Transport_Recovery);
 #endif
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
-static void synchronize_hardware_clock()
+static void synchronize_hardware_clock(int64_t step_seconds = 0)
 {
     if (!s_ptp_clock_ready.load(std::memory_order_acquire))
         return;
 
     // This path sets no clean anchor, so the PTP drift compensation is switched off until the next PPS
     s_ptp_comp_valid.store(false, std::memory_order_release);
+    ESP_LOGW(TAG, "PTP clock synchronized after a %+lld s system-clock step; PTP compensation invalidated",
+             static_cast<long long>(step_seconds));
 
     struct timeval now{};
     gettimeofday(&now, nullptr);
@@ -5577,6 +6073,8 @@ static void setup_pps_input()
     channel_config.prescale = 1;
     channel_config.flags.pos_edge = true;
     ESP_ERROR_CHECK(mcpwm_new_capture_channel(s_pps_capture_timer, &channel_config, &s_pps_capture_channel));
+    // Pull down the PPS input so a disconnected line cannot generate false edges.
+    ESP_ERROR_CHECK(gpio_set_pull_mode(static_cast<gpio_num_t>(PPSPin), GPIO_PULLDOWN_ONLY));
 
     mcpwm_capture_event_callbacks_t callbacks{};
     callbacks.on_cap = pps_capture_callback;
@@ -6237,6 +6735,21 @@ static bool ptp_write_from_edge(int64_t pps_second, double edge_local_us, bool c
     return written;
 }
 
+static void log_ptp_comp_invalidation(const char *source, double step_ns)
+{
+    static std::atomic<int64_t> last_log_us{0};
+    const int64_t now_us = esp_timer_get_time();
+    int64_t previous = last_log_us.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        if (previous != 0 && now_us - previous < 1000000LL)
+            return;
+        if (last_log_us.compare_exchange_weak(previous, now_us, std::memory_order_relaxed))
+            break;
+    }
+    ESP_LOGW(TAG, "PTP servo %s: step %.1f ns; PTP compensation invalidated", source, step_ns);
+}
+
 #if !PTP_FREE_RUNNING
 // PTP_FREE_RUNNING 0: sets the EMAC PTP clock to PPS second + time elapsed since the edge (every second) and measures
 // the offset of the result against the model clock.
@@ -6246,6 +6759,7 @@ static void set_hardware_clock_from_pps(int64_t pps_second, double edge_local_us
         return;
 
     s_ptp_comp_valid.store(false, std::memory_order_release);
+    log_ptp_comp_invalidation("PPS clock update", 0.0);
     if (!ptp_write_from_edge(pps_second, edge_local_us, false))
         return;
 
@@ -6343,6 +6857,7 @@ struct ptp_servo_state_t
     uint32_t loopback_rejected = 0;
     uint32_t outliers = 0;
     uint32_t steps = 0;
+    uint32_t steps_suppressed = 0;
     uint32_t command_failures = 0;
 };
 static ptp_servo_state_t s_ptp_servo; // the PPS task is the only user
@@ -6483,6 +6998,7 @@ static void ptp_servo_step(int64_t edge_sec, double edge_local_us, double offset
 {
     ptp_servo_state_t &st = s_ptp_servo;
     s_ptp_comp_valid.store(false, std::memory_order_release);
+    log_ptp_comp_invalidation("clock step", offset_ns);
 #if PTP_ENABLED
     ptp_invalidate_service();
 #endif
@@ -6499,6 +7015,25 @@ static void ptp_servo_step(int64_t edge_sec, double edge_local_us, double offset
     (void)offset_ns;
     (void)written;
 #endif
+}
+
+static bool ptp_servo_step_allowed(double offset_ns)
+{
+    if (gnss_timing_currently_valid())
+        return true;
+    ++s_ptp_servo.steps_suppressed;
+#if DEBUG_ENABLED
+    static int64_t s_last_log_us = -1000000;
+    const int64_t now_us = esp_timer_get_time();
+    if (now_us - s_last_log_us >= 1000000)
+    {
+        ESP_LOGW(TAG, "PTP servo step suppressed without GNSS: offset %.1f ns", offset_ns);
+        s_last_log_us = now_us;
+    }
+#else
+    (void)offset_ns;
+#endif
+    return false;
 }
 
 // Called by the PPS task for every accepted PPS edge (s_time_mutex held, after the model clock was published).
@@ -6579,14 +7114,12 @@ static void ptp_servo_update(int64_t edge_sec, double edge_local_us, uint32_t gn
 
     // ---- Filter ----
     const int64_t dt = edge_sec - st.last_edge_sec;
-    if (st.initialized && (dt <= 0 || dt > 60))
-        st.initialized = false; // edges missing for more than a minute (or time stepped): start again
-
-    if (!st.initialized)
+    if (!st.initialized || dt <= 0 || dt > 60)
     {
         if (fabs(measurement_ns) > ptp_step_threshold_ns)
         {
-            ptp_servo_step(edge_sec, edge_local_us, measurement_ns);
+            if (ptp_servo_step_allowed(measurement_ns))
+                ptp_servo_step(edge_sec, edge_local_us, measurement_ns);
             return;
         }
         st.offset_ns = measurement_ns;
@@ -6606,24 +7139,23 @@ static void ptp_servo_update(int64_t edge_sec, double edge_local_us, uint32_t gn
         const double gate_ns = std::max(from_loopback ? 1000.0 : 3000.0, 8.0 * st.noise_ns);
         // Shortly after a start the first loopback measurement replaces the software start value (whose delay
         // error is not known yet)
-        bool restart_from_loopback = false;
-        if (st.settle > 0)
-        {
-            --st.settle;
-            restart_from_loopback = from_loopback && fabs(innovation_ns) > gate_ns;
-        }
+        const bool restart_from_loopback = st.settle > 0 && from_loopback && fabs(innovation_ns) > gate_ns;
+        double offset_ns = st.offset_ns;
+        double free_ppb = st.free_ppb;
+        double noise_ns = st.noise_ns;
 
         if (restart_from_loopback)
         {
-            st.offset_ns = measurement_ns;
-            st.noise_ns = 0.0;
-            st.settle = 0;
+            offset_ns = measurement_ns;
+            noise_ns = 0.0;
         }
         else if (fabs(innovation_ns) > gate_ns && st.rejects < 4)
         {
             // Outlier: coast on the prediction (the published mapping stays valid, the command is unchanged)
             ++st.rejects;
             ++st.outliers;
+            if (st.settle > 0)
+                --st.settle;
             st.offset_ns = pred_ns;
             st.last_edge_sec = edge_sec;
             st.prev_cmd_ppb = st.cmd_ppb;
@@ -6637,16 +7169,22 @@ static void ptp_servo_update(int64_t edge_sec, double edge_local_us, uint32_t gn
 #if DEBUG_ENABLED
             ESP_LOGW(TAG, "PTP servo: offset jumped by %.1f us, filter restarted", innovation_ns / 1000.0);
 #endif
-            st.offset_ns = measurement_ns;
-            st.free_ppb = static_cast<double>(s_clock_ppb.load(std::memory_order_relaxed));
-            st.noise_ns = 0.0;
+            offset_ns = measurement_ns;
+            free_ppb = static_cast<double>(s_clock_ppb.load(std::memory_order_relaxed));
+            noise_ns = 0.0;
         }
         else
         {
-            st.offset_ns = pred_ns + ptp_filter_alpha * innovation_ns;
-            st.free_ppb += ptp_filter_beta * innovation_ns / static_cast<double>(dt);
-            st.noise_ns += (fabs(innovation_ns) - st.noise_ns) / 16.0;
+            offset_ns = pred_ns + ptp_filter_alpha * innovation_ns;
+            free_ppb += ptp_filter_beta * innovation_ns / static_cast<double>(dt);
+            noise_ns += (fabs(innovation_ns) - noise_ns) / 16.0;
         }
+        if (fabs(offset_ns) > ptp_step_threshold_ns && !ptp_servo_step_allowed(offset_ns))
+            return;
+        st.offset_ns = offset_ns;
+        st.free_ppb = free_ppb;
+        st.noise_ns = noise_ns;
+        st.settle = restart_from_loopback ? 0 : std::max(0, st.settle - 1);
         st.rejects = 0;
 
         if (fabs(st.offset_ns) > ptp_step_threshold_ns)
@@ -6727,18 +7265,87 @@ static void ptp_servo_log_status()
 #endif
 #endif
 
+struct pps_edge_filter_t
+{
+    static constexpr double SPIKE_LIMIT_US = 50.0;
+    static constexpr int MAX_SPIKES = 3;
+    static constexpr int REACQUIRE_EDGES = 3;
+
+    int spike_count = 0;
+    int candidate_count = 0;
+    int64_t candidate_us = 0;
+    uint32_t candidate_ticks = 0;
+    bool reacquiring = false;
+};
+
+struct pps_edge_decision_t
+{
+    bool restart = false;
+    const char *rejection = nullptr;
+};
+
+static pps_edge_decision_t classify_pps_edge(pps_edge_filter_t &filter, int64_t accepted_age_us,
+                                             double interval_s, bool rate_valid, bool gnss_valid,
+                                             int64_t edge_us, uint32_t ticks, double expected_hz)
+{
+    const auto interval_consistent = [](double seconds)
+    {
+        const double whole_seconds = std::round(seconds);
+        return whole_seconds >= 1.0 && whole_seconds <= 3.0 &&
+               fabs(seconds - whole_seconds) * 1e6 <= pps_edge_filter_t::SPIKE_LIMIT_US;
+    };
+    if (accepted_age_us > Gnss_Validity_Timeout_Us || interval_s < 0.5 || interval_s >= 3.5)
+        filter.reacquiring = true;
+
+    if (filter.reacquiring)
+    {
+        filter.spike_count = 0;
+        if (!gnss_valid)
+        {
+            filter.candidate_count = 0;
+            return {false, "reacquire_no_gnss"};
+        }
+
+        // The first candidate establishes a baseline; a bad interval starts a new streak.
+        const int64_t gap_us = edge_us - filter.candidate_us;
+        if (filter.candidate_count == 0 || gap_us <= 0 || gap_us > Gnss_Validity_Timeout_Us ||
+            !interval_consistent(static_cast<double>(ticks - filter.candidate_ticks) / expected_hz))
+            filter.candidate_count = 1;
+        else
+            ++filter.candidate_count;
+        filter.candidate_us = edge_us;
+        filter.candidate_ticks = ticks;
+        if (filter.candidate_count < pps_edge_filter_t::REACQUIRE_EDGES)
+            return {false, "reacquire_inconsistent"};
+        return {true};
+    }
+
+    if (rate_valid && !interval_consistent(interval_s))
+    {
+        if (filter.spike_count < pps_edge_filter_t::MAX_SPIKES)
+            ++filter.spike_count;
+        else if (gnss_valid)
+            return {true};
+        return {false, "spike"};
+    }
+    return {};
+}
+
+static bool pps_phase_correction_allowed(double phase_us, bool restarting)
+{
+    static constexpr double MAX_LOCKED_PHASE_US = 1000.0;
+    static constexpr double MAX_RESTART_PHASE_US = 250000.0;
+    return fabs(phase_us) <= (restarting ? MAX_RESTART_PHASE_US : MAX_LOCKED_PHASE_US);
+}
+
 static void pps_discipline_task(void *parameter)
 {
-    static constexpr int64_t ppsTimeoutUs = 3500000;            // 3.5 s: PPS missing timeout
-    static constexpr int64_t maxPhaseErrorUsToCorrect = 250000; // do not correct if the phase error is huge
     static constexpr int64_t minAppliedCorrectionUs = 1;
     static constexpr double settledPhaseUs = 200.0; // below this the clock counts as settled
     static constexpr int freqCap = 17;              // frequency window: at most 16 s
     static constexpr int freqMinSeconds = 4;        // first estimate after 4 s
     static constexpr int anchorWindow = 64;         // edges used for the central value of the interrupt latency
     static constexpr double maxPlausiblePpm = 200.0;
-    static constexpr double spikeLimitUs = 50.0; // tolerated deviation of a PPS interval from the expected one
-    static constexpr int maxSpikes = 3;          // after this many spikes in a row the edges are trusted again
 
     struct TickSample
     {
@@ -6760,54 +7367,135 @@ static void pps_discipline_task(void *parameter)
     double est_ppm = 0.0;
     (void)est_ppm;          // only read by the debug log
     bool est_valid = false; // a frequency estimate exists (it is kept as holdover value when the PPS is lost)
-    int spike_count = 0;    // PPS edges in a row that were ignored as spikes
+    pps_edge_filter_t edge_filter;
     int64_t last_pps_us = 0;
     bool logged_active = false;
 #if DEBUG_ENABLED
+    uint32_t rejected_edges = 0;
+    int64_t last_rejection_log_us = -1000000;
+    int64_t last_rejection_total_us = 0;
+    const auto log_rejection = [&](const char *reason, double interval_s, double phase_us)
+    {
+        const int64_t now_us = esp_timer_get_time();
+        ++rejected_edges;
+        if (now_us - last_rejection_log_us >= 1000000)
+        {
+            ESP_LOGW(TAG, "PPS edge rejected: reason=%s interval=%.6f s phase=%.2f us", reason, interval_s, phase_us);
+            last_rejection_log_us = now_us;
+        }
+        if (last_rejection_total_us == 0)
+            last_rejection_total_us = now_us;
+        else if (now_us - last_rejection_total_us >= 60000000)
+        {
+            ESP_LOGW(TAG, "PPS edges rejected cumulative: %" PRIu32, rejected_edges);
+            last_rejection_total_us = now_us;
+        }
+    };
     uint32_t log_counter = 0;
+#else
+    const auto log_rejection = [](const char *, double, double) {};
 #endif
 
     for (;;)
     {
         PpsCaptureEvent capture_event{};
-        if (xQueueReceive(s_pps_timestamp_queue, &capture_event, pdMS_TO_TICKS(1000)) == pdTRUE)
+        const bool captured = xQueueReceive(s_pps_timestamp_queue, &capture_event, pdMS_TO_TICKS(1000)) == pdTRUE;
+        const int64_t now_us = captured ? capture_event.approximate_edge_us : esp_timer_get_time();
+        if (logged_active && now_us - last_pps_us > Gnss_Validity_Timeout_Us)
+        {
+#if DEBUG_ENABLED
+            ESP_LOGW(TAG, "PPS discipline inactive (PPS signal unavailable).");
+#endif
+#if PTP_FREE_RUNNING
+            if (xSemaphoreTake(s_time_mutex, pdMS_TO_TICKS(20)) == pdTRUE)
+            {
+                ptp_servo_holdover();
+                xSemaphoreGive(s_time_mutex);
+            }
+#endif
+            logged_active = false;
+            s_pps_discipline_active.store(false);
+            sync_state_note_pps_timeout(now_us);
+        }
+        if (captured)
         {
             const int64_t edge_us = capture_event.approximate_edge_us;                      // ISR time (noisy), whole microseconds
             const double isr_us = static_cast<double>(capture_event.isr_local_ns) / 1000.0; // the same, fine timebase
             const uint32_t ticks = capture_event.cap_ticks;                                 // hardware ticks (exact)
             const double hz = static_cast<double>(s_pps_capture_hz);
 
-            // ---- 0. Spike rejection ----
-            // Once the frequency is known, the interval to the previous edge is predictable to a few hundred ns.
-            // An edge that is far off (glitch, spurious pulse) is ignored completely: it does not touch the estimators,
-            // the system clock, the model or the sync state. After maxSpikes in a row the edges are trusted again
-            // (the PPS itself may have moved) and the estimators start over.
-            bool spike_accepted = false;
-            if (have_last && est_valid)
+            const uint32_t interval_ticks = ticks - last_ticks; // modulo arithmetic handles the 32-bit wrap
+            const double expected_hz = hz * (1.0 + est_ppm * 1e-6);
+            const double interval_s = have_last ? static_cast<double>(interval_ticks) / expected_hz : 0.0;
+            const pps_edge_decision_t decision = have_last
+                                                     ? classify_pps_edge(edge_filter, edge_us - last_pps_us, interval_s, est_valid,
+                                                                         gnss_timing_currently_valid(), edge_us, ticks, expected_hz)
+                                                     : pps_edge_decision_t{true};
+            if (decision.rejection != nullptr)
             {
-                const uint32_t gap_ticks = ticks - last_ticks;
-                const int64_t gap_s = llround(static_cast<double>(gap_ticks) / hz);
-                bool spike = (gap_s == 0); // two edges within half a second
-                if (gap_s >= 1 && gap_s <= 3)
+                log_rejection(decision.rejection, interval_s, 0.0);
+                continue;
+            }
+
+            const int64_t gap_seconds = llround(interval_s);
+            const bool restart = decision.restart || fabs(interval_s - static_cast<double>(gap_seconds)) >= 0.2;
+            const uint64_t next_unwrapped = restart ? 0 : unwrapped + interval_ticks;
+            const double d = isr_us - static_cast<double>(next_unwrapped) * 1e6 / hz;
+
+            // Preview the new anchor without changing the estimator until the phase gate passes.
+            int sample_count = 0;
+            if (!restart)
+            {
+                for (int i = 0; i < anchor_count; ++i)
+                    if (anchor_count < anchorWindow || i != anchor_head)
+                        anchor_sorted[sample_count++] = anchor_d[i];
+            }
+            anchor_sorted[sample_count++] = d;
+            std::sort(anchor_sorted, anchor_sorted + sample_count);
+            const int anchor_keep = std::max(1, (sample_count * 3) / 4);
+            double anchor_sum = 0.0;
+            for (int i = 0; i < anchor_keep; ++i)
+                anchor_sum += anchor_sorted[i];
+            const double d_central = anchor_sum / anchor_keep;
+            const double excess_us = d - d_central;
+            const double edge_local_us = isr_us - excess_us -
+                                         static_cast<double>(s_pps_isr_latency_ns.load(std::memory_order_relaxed)) / 1000.0;
+
+            const bool check_phase = s_time_has_been_set.load() && !s_time_setting_in_progress.load();
+            int64_t edge_sec = 0;
+            double phase_error_us = 0.0;
+            int64_t best_gap = INT64_MAX;
+            bool phase_acquisition = restart;
+            if (check_phase)
+            {
+                if (xSemaphoreTake(s_time_mutex, pdMS_TO_TICKS(20)) != pdTRUE)
+                    continue;
+                phase_acquisition = restart || !s_model_valid.load(std::memory_order_acquire);
+                // Use the shortest bracket to minimize uncertainty in the system-clock sample.
+                double edge_sys_us = 0.0;
+                for (int i = 0; i < 4; ++i)
                 {
-                    const double expected_ticks = static_cast<double>(gap_s) * hz * (1.0 + est_ppm * 1e-6);
-                    spike = fabs(static_cast<double>(gap_ticks) - expected_ticks) / hz * 1e6 > spikeLimitUs;
-                }
-                if (spike)
-                {
-                    if (spike_count < maxSpikes)
+                    struct timeval tv{};
+                    const int64_t a = local_now_ns();
+                    gettimeofday(&tv, nullptr);
+                    const int64_t b = local_now_ns();
+                    if (b - a < best_gap)
                     {
-                        ++spike_count;
-#if DEBUG_ENABLED
-                        ESP_LOGW(TAG, "PPS spike ignored (%d of %d): interval %.6f s", spike_count, maxSpikes,
-                                 static_cast<double>(gap_ticks) / hz);
-#endif
-                        continue;
+                        best_gap = b - a;
+                        edge_sys_us = static_cast<double>(tv.tv_sec) * 1e6 + static_cast<double>(tv.tv_usec) -
+                                      (0.5e-3 * static_cast<double>(a + b) - edge_local_us);
                     }
-                    spike_accepted = true;
+                }
+                edge_sec = static_cast<int64_t>(floor(edge_sys_us / 1e6 + 0.5));
+                phase_error_us = edge_sys_us - static_cast<double>(edge_sec) * 1e6;
+                if (!phase_acquisition && !pps_phase_correction_allowed(phase_error_us, false))
+                {
+                    xSemaphoreGive(s_time_mutex);
+                    log_rejection("phase_too_large", interval_s, phase_error_us);
+                    continue;
                 }
             }
-            spike_count = 0;
+            edge_filter = {};
 
             last_pps_us = edge_us;
             s_pps_discipline_active.store(true);
@@ -6826,33 +7514,16 @@ static void pps_discipline_task(void *parameter)
             }
 
             // ---- 1. Tick bookkeeping ----
-            bool restart = !have_last || spike_accepted;
-            if (have_last)
-            {
-                const uint32_t interval = ticks - last_ticks; // modulo arithmetic handles the 32 bit wrap
-                const double secs = static_cast<double>(interval) / hz;
-                const int64_t n = llround(secs);
-                if (n >= 1 && n <= 3 && fabs(secs - static_cast<double>(n)) < 0.2)
-                {
-                    unwrapped += interval;
-                    seq += n;
-                }
-                else
-                {
-#if DEBUG_ENABLED
-                    ESP_LOGW(TAG, "PPS interval out of bounds (%.6f s); restarting estimators", secs);
-#endif
-                    restart = true;
-                }
-            }
+            unwrapped = next_unwrapped;
             if (restart)
             {
-                unwrapped = 0;
                 seq = 0;
                 hist_count = 0;
                 anchor_count = 0;
                 anchor_head = 0;
             }
+            else
+                seq += gap_seconds;
             last_ticks = ticks;
             have_last = true;
 
@@ -6883,62 +7554,14 @@ static void pps_discipline_task(void *parameter)
                 }
             }
 
-            // ---- 3. Anchor of the edge in local time ----
-            // d = ISR time - tick time = constant offset + interrupt latency (+ resolution of the local timebase).
-            // The latency has outliers that are always late, so the central value is the mean of the
-            // lowest 75 % of the last 64 values. The measured interrupt latency (see measure_pps_isr_latency_task)
-            // is calculated with the same statistic and the same timebase, so the shape of the jitter cancels
-            // out. A minimum would not do that: its bias depends on the noise.
-            const double d = isr_us - static_cast<double>(unwrapped) * 1e6 / hz;
+            // Commit the anchor sample. The mean of the lowest 75% matches the ISR latency calibration.
             anchor_d[anchor_head] = d;
             anchor_head = (anchor_head + 1) % anchorWindow;
             if (anchor_count < anchorWindow)
                 anchor_count++;
-            for (int i = 0; i < anchor_count; ++i)
-                anchor_sorted[i] = anchor_d[i];
-            std::sort(anchor_sorted, anchor_sorted + anchor_count);
-            const int anchor_keep = std::max(1, (anchor_count * 3) / 4);
-            double anchor_sum = 0.0;
-            for (int i = 0; i < anchor_keep; ++i)
-                anchor_sum += anchor_sorted[i];
-            const double d_central = anchor_sum / anchor_keep;
-            const double excess_us = d - d_central; // jitter of this edge relative to the central value
-            const double edge_local_us = isr_us - excess_us -
-                                         static_cast<double>(s_pps_isr_latency_ns.load(std::memory_order_relaxed)) / 1000.0;
-
             // ---- 4. Phase correction ----
-            if (!s_time_has_been_set.load() || s_time_setting_in_progress.load())
+            if (!check_phase)
                 continue;
-            if (xSemaphoreTake(s_time_mutex, pdMS_TO_TICKS(20)) != pdTRUE)
-                continue;
-
-            // Several bracketed reads, keep the one with the smallest gap: the first read
-            // (cold cache) is discarded and the mid-point assumption gets more precise.
-            int64_t t1 = 0, t2 = 0; // local time in ns
-            struct timeval now{};
-            int64_t best_gap = INT64_MAX;
-            for (int i = 0; i < 4; ++i)
-            {
-                struct timeval tv{};
-                const int64_t a = local_now_ns();
-                gettimeofday(&tv, nullptr);
-                const int64_t b = local_now_ns();
-                if ((b - a) < best_gap)
-                {
-                    best_gap = b - a;
-                    t1 = a;
-                    t2 = b;
-                    now = tv;
-                }
-            }
-            best_gap /= 1000; // us (debug output)
-
-            const double sys_us = static_cast<double>(now.tv_sec) * 1e6 + static_cast<double>(now.tv_usec);
-            const double mid_local_us = 0.5e-3 * (static_cast<double>(t1) + static_cast<double>(t2));
-            const double edge_sys_us = sys_us - (mid_local_us - edge_local_us); // system clock value at the edge
-
-            const int64_t edge_sec = static_cast<int64_t>(floor(edge_sys_us / 1e6 + 0.5));
-            const double phase_error_us = edge_sys_us - static_cast<double>(edge_sec) * 1e6;
 
             // Residual error after drift compensation (the actual quality figure)
             double resid_us = phase_error_us;
@@ -6947,7 +7570,7 @@ static void pps_discipline_task(void *parameter)
                             (edge_local_us - static_cast<double>(s_clock_anchor_us.load(std::memory_order_relaxed)));
 
             bool ok = false;
-            if (fabs(phase_error_us) <= static_cast<double>(maxPhaseErrorUsToCorrect))
+            if (pps_phase_correction_allowed(phase_error_us, phase_acquisition))
             {
                 const double total_us = -phase_error_us + carry_us;
                 const int64_t apply_us = llround(total_us);
@@ -7011,7 +7634,7 @@ static void pps_discipline_task(void *parameter)
             if ((log_counter++ % 16) == 0)
             {
                 ESP_LOGI(TAG, "PPS: ppm=%.4f raw_phase=%.2f us resid=%.2f us jitter_excess=%.2f us d_central=%.2f gap=%lld us",
-                         est_ppm, phase_error_us, resid_us, excess_us, d_central, static_cast<long long>(best_gap));
+                         est_ppm, phase_error_us, resid_us, excess_us, d_central, static_cast<long long>(best_gap / 1000));
 #if PTP_FREE_RUNNING
                 ptp_servo_log_status();
 #else
@@ -7029,38 +7652,6 @@ static void pps_discipline_task(void *parameter)
             }
 #endif
             (void)resid_us; // only read by the debug log
-        }
-        else
-        {
-            const int64_t now_us = esp_timer_get_time();
-            if (last_pps_us != 0 && (now_us - last_pps_us) > ppsTimeoutUs)
-            {
-#if DEBUG_ENABLED
-                if (logged_active)
-                    ESP_LOGW(TAG, "PPS discipline inactive (PPS signal unavailable).");
-#endif
-                if (logged_active)
-                {
-#if PTP_FREE_RUNNING
-                    // Holdover: keep the PTP clock on its estimated rate, stop the offset correction
-                    if (xSemaphoreTake(s_time_mutex, pdMS_TO_TICKS(20)) == pdTRUE)
-                    {
-                        ptp_servo_holdover();
-                        xSemaphoreGive(s_time_mutex);
-                    }
-#endif
-                }
-                logged_active = false;
-                s_pps_discipline_active.store(false);
-                sync_state_note_pps_timeout(now_us);
-
-                // Restart the estimators but keep ppb as the holdover value;
-                // the compensation keeps running with the last anchor.
-                have_last = false;
-                hist_count = 0;
-                anchor_count = 0;
-                anchor_head = 0;
-            }
         }
 
 #if CALCULATE_STACK_SIZES_ENABLED
@@ -7979,7 +8570,7 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
     uint32_t queued_messages_discarded = s_mqtt_queued_messages_discarded;
     s_mqtt_queued_messages_discarded = 0;
 #if PTP_ENABLED
-    const bool ptp_active = ptp_time_qualified() && s_ptp_service_active.load(std::memory_order_acquire);
+    const bool ptp_active = ptp_any_transport_time_qualified() && s_ptp_service_active.load(std::memory_order_acquire);
     portENTER_CRITICAL(&s_ptp_followers_mux);
     if (!ptp_active)
         s_ptp_followers.clear();
@@ -8125,6 +8716,11 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
     len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":%lu,", (unsigned long)s_ntp_responses_synchronized_and_disciplined.exchange(0));
     len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":%lu,", (unsigned long)s_ntp_responses_gnss_unsynchronized.exchange(0));
     len = json_append(payload, payload_size, len, "\"pps_undisciplined\":%lu", (unsigned long)s_ntp_responses_pps_undisciplined.exchange(0));
+    len = json_append(payload, payload_size, len, "},\"drops\":{");
+    for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
+        len = json_append(payload, payload_size, len, "%s\"%s\":%" PRIu32,
+                          index == 0 ? "" : ",", NTP_DROP_REASON_NAMES[index],
+                          s_ntp_drop_counts[index].load(std::memory_order_relaxed));
     len = json_append(payload, payload_size, len, "}");
 
 #if NTP_SERVER_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
@@ -8381,6 +8977,7 @@ static void restart_deadline_callback(void *)
 static void controlled_restart(const char *reason)
 // Publish a controlled restart notification via MQTT or queue it if not connected.
 {
+    ESP_LOGW(TAG, "Controlled restart requested: %s", reason);
     esp_timer_create_args_t deadline_args{};
     deadline_args.callback = restart_deadline_callback;
     deadline_args.name = "restart_deadline";
@@ -8395,7 +8992,6 @@ static void controlled_restart(const char *reason)
         return;
     }
 
-    ESP_LOGW(TAG, "Controlled restart requested: %s", reason);
 #if DEBUG_ENABLED
     vTaskDelay(pdMS_TO_TICKS(200));
 #endif
@@ -9986,9 +10582,7 @@ static void handle_runtime_sync_failure(const sync_faults_t &faults, time_t upda
 
         if (recovery_due && !s_gnss_recovery_in_progress.exchange(true))
         {
-#if DEBUG_ENABLED
             ESP_LOGW(TAG, "Runtime GNSS recovery attempt after %lu consecutive sync failures.", static_cast<unsigned long>(failure_count));
-#endif
             s_last_gnss_recovery_us.store(now_us);
             TaskHandle_t sync_task_handle = xTaskGetCurrentTaskHandle();
             BaseType_t created = xTaskCreatePinnedToCore(gnss_runtime_recovery_task,
@@ -10149,9 +10743,11 @@ static void gnss_time_sync_task(void *parameter)
                     continue;
                 }
                 TIMING_LOGI(TAG, "GNSS sync: system clock set.");
+                ESP_LOGW(TAG, "GNSS clock step %+lld s; model and PTP compensation invalidated",
+                         static_cast<long long>(update_delta));
                 s_clock_comp_valid.store(false, std::memory_order_release);
                 model_invalidate();
-                synchronize_hardware_clock();
+                synchronize_hardware_clock(static_cast<int64_t>(update_delta));
                 s_ntp_reference_time_64 = get_current_time_in_ntp64_format();
                 s_ntp_reference_valid = true;
 
@@ -10492,9 +11088,15 @@ static void ntp_server_task(void *parameter)
                     break;
                 }
 
-                uint64_t receive_time = get_disciplined_time_in_ntp64_format();
+                ntp_drop_reason_t socket_time_reason = ntp_drop_reason_t::rt_model_invalid;
+                uint64_t receive_time = get_disciplined_time_in_ntp64_format(&socket_time_reason);
                 if (receive_time == 0)
+                {
+                    note_ntp_drop(ntp_drop_reason_t::socket_time_unavailable);
+                    note_ntp_drop(socket_time_reason);
+                    s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     continue;
+                }
                 if (len < static_cast<int>(NTP_PACKET_SIZE) || len > static_cast<int>(NTP_MAX_PACKET_SIZE))
                 {
 #if MQTT_ENABLED
@@ -10555,7 +11157,10 @@ static void ntp_server_task(void *parameter)
 
                 const bool internal_request = is_internal_ntp_client(source_addr);
                 if (!s_ntp_external_responses_enabled.load(std::memory_order_acquire) && !internal_request)
+                {
+                    note_ntp_drop(ntp_drop_reason_t::socket_external_disabled);
                     continue;
+                }
                 if (!internal_request && !admit_ntp_request())
                 {
 #if MQTT_ENABLED
@@ -10600,7 +11205,7 @@ static void ntp_server_task(void *parameter)
                 if (!status.pps_disciplined)
                     s_ntp_responses_pps_undisciplined.fetch_add(1, std::memory_order_relaxed);
 #endif
-                build_ntp_reply(request, reply, ntp_version, receive_time, status);
+                build_ntp_reply(request, reply, ntp_version, receive_time, status, true);
                 const uint64_t client_receive_timestamp =
                     (static_cast<uint64_t>(request[32]) << 56) | (static_cast<uint64_t>(request[33]) << 48) |
                     (static_cast<uint64_t>(request[34]) << 40) | (static_cast<uint64_t>(request[35]) << 32) |
@@ -10625,9 +11230,15 @@ static void ntp_server_task(void *parameter)
                                                     client_receive_timestamp != client_transmit_timestamp &&
                                                     client_origin_timestamp == client_ipv6_record.prev_t2;
                 const bool interleaved_reply = ipv4_interleaved_reply || ipv6_interleaved_reply;
-                const uint64_t transmit_time = get_disciplined_time_in_ntp64_format();
+                ntp_drop_reason_t transmit_time_reason = ntp_drop_reason_t::rt_model_invalid;
+                const uint64_t transmit_time = get_disciplined_time_in_ntp64_format(&transmit_time_reason);
                 if (transmit_time == 0)
+                {
+                    note_ntp_drop(ntp_drop_reason_t::socket_time_unavailable);
+                    note_ntp_drop(transmit_time_reason);
+                    s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     continue;
+                }
                 if (interleaved_reply)
                 {
                     write_ntp_timestamp(reply, 24, client_receive_timestamp);
@@ -10752,7 +11363,7 @@ static int get_required_top_line_message()
     sync_state_t sync_snapshot = get_sync_state_snapshot();
     int required_top_line_message = 0;
 
-    if (get_ntp_reply_status().holdover)
+    if (time_service_holdover_active())
         return 15;
     if (s_saved_gnss_baud_communication_failed.load())
         return 9;
@@ -10898,7 +11509,7 @@ static void update_RGB_LED()
             Colour = LED_warning;
             break;
 
-        case 15: // Two-minute PPS holdover
+        case 15: // PPS holdover (NTP or PTP)
             Colour = RGB_LED_Colour::yellow;
             flashing = true;
             break;
@@ -11026,7 +11637,7 @@ static void update_LED_LCD_Button_task(void *parameter)
             |   99    | ESP32 Time Server's  | Pink            | The button is being pressed                                        |
 
 
-            During the two-minute PPS holdover, code 15 displays ESP32 Time Server[H] and flashes yellow.
+            During NTP or PTP PPS holdover (see the holdover durations in ESP32TimeServerSettings.h), code 15 displays ESP32 Time Server[H] and flashes yellow.
 
             The above chart can be found in the folder: misc/status_indicators.md
 
@@ -11247,15 +11858,19 @@ void perform_health_check()
                            && s_ptp_l3_udp_worker_ready.load(std::memory_order_acquire)
 #endif
         ;
-    report_startup_health_ptp_readiness(ptp_ready);
+    report_startup_health_ntp_readiness(ptp_ready);
 #endif
 #if STARTUP_HEALTH_TEST_ENABLED && NTP_SERVER_ENABLED
     if (xTaskCreatePinnedToCore(startup_health_test_task, "startup_health", Startup_Health_Test_Task_Stack_Size,
                                 xTaskGetCurrentTaskHandle(), 5, nullptr, tskNO_AFFINITY) != pdPASS)
+    {
+        report_startup_health_check_header();
         ESP_LOGE(TAG, "Health Check could not start");
+    }
     else
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 #elif STARTUP_HEALTH_TEST_ENABLED && PTP_ENABLED
+    report_startup_health_check_header();
     ESP_LOGI(TAG, "Health Check completed");
 #endif
 }

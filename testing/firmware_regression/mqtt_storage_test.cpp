@@ -195,8 +195,7 @@ struct sync_state_t
 static sync_state_t sync_state;
 static sync_state_t get_sync_state_snapshot() { return sync_state; }
 static bool holdover = false;
-struct ntp_reply_status_t { bool holdover; };
-static ntp_reply_status_t get_ntp_reply_status() { return {holdover}; }
+static bool time_service_holdover_active() { return holdover; }
 static std::atomic<bool> s_saved_gnss_baud_communication_failed{false}, s_time_setting_in_progress{false};
 static std::atomic<bool> s_ethernet_connected{true}, s_ntp_external_responses_enabled{true};
 static std::atomic<bool> s_mqtt_setup_failed{false}, s_gnss_locked{true};

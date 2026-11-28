@@ -4,7 +4,7 @@
 # Website: https://github.com/roblatour/ESP32TimeServer
 
 $ErrorActionPreference = 'Stop'
-$script:Version = '1.2'
+$script:Version = '1.3'
 $script:LegacyBackupVersion = '1.0'
 $script:RegistryRoot = 'SYSTEM\CurrentControlSet\Services\W32Time'
 $script:OwnedRuleNames = @(

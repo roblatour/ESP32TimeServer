@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <inttypes.h>
 #include <vector>
 #include "ptp_followers.h"
 #include "mqtt_report_queue.h"
@@ -19,6 +20,8 @@ static constexpr int MQTT_QOS = 1;
 static constexpr size_t PTP_FOLLOWER_CAPACITY =
     (PTP_L2_SERVER_ENABLED ? PTP_L2_FOLLOWER_CAPACITY : 0) +
     (PTP_L3_SERVER_ENABLED ? PTP_L3_UDP_FOLLOWER_CAPACITY * ((PreferIPvX != 2) + (PreferIPvX != 1)) : 0);
+
+#include "ntp_drop_stats_under_test.h"
 
 using sa_family_t = uint16_t;
 static constexpr sa_family_t AF_UNSPEC = 0, AF_INET = 2, AF_INET6 = 10;
@@ -49,7 +52,7 @@ static bool format_socket_address(const sockaddr_storage &address, char *out, si
     return true;
 }
 static bool s_qualified = true;
-static bool ptp_time_qualified() { return s_qualified; }
+static bool ptp_any_transport_time_qualified() { return s_qualified; }
 static ptp::FollowerTable<PTP_FOLLOWER_CAPACITY, MQTT_PTP_CLIENT_REPORT_LIMIT> s_ptp_followers(30000000);
 static portMUX_TYPE s_ptp_followers_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_mqtt_stats_mutex = reinterpret_cast<void *>(1);
@@ -64,7 +67,7 @@ static size_t s_mqtt_client_count = 0;
 #include "mqtt_metrics_under_test.h"
 #include "mqtt_report_under_test.h"
 
-static size_t report(size_t capacity, bool expected, bool print = true)
+static size_t report(size_t capacity, bool expected, bool print = true, const char *expected_drop = nullptr)
 {
     std::vector<char> buffer(capacity + 32, '~');
     assert(mqtt_build_report(buffer.data(), capacity) == expected);
@@ -74,6 +77,8 @@ static size_t report(size_t capacity, bool expected, bool print = true)
         std::puts(buffer.data());
     else if (!expected && capacity > 0)
         assert(buffer[0] == '\0');
+    if (expected_drop != nullptr)
+        assert(std::strstr(buffer.data(), expected_drop) != nullptr);
     return expected ? std::strlen(buffer.data()) : 0;
 }
 
@@ -116,6 +121,8 @@ static void set_worst_case_state()
 #if NTP_SERVER_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
     s_mqtt_client_table_overflown = true;
 #endif
+    for (auto &count : s_ntp_drop_counts)
+        count.store(UINT32_MAX, std::memory_order_relaxed);
 }
 
 int main()
@@ -126,16 +133,23 @@ int main()
     s_ntp_gnss_timing_valid = true;
     s_ntp_pps_active = true;
     s_pps_discipline_active = true;
+    s_ntp_drop_counts[0].store(7, std::memory_order_relaxed);
     for (unsigned i = 0; i < PTP_FOLLOWER_CAPACITY + 1; ++i)
     {
         uint8_t identity[10]{};
         identity[0] = static_cast<uint8_t>(i);
         s_ptp_followers.observe(0, identity, s_now_us, identity);
     }
-    s_mqtt_client_count = 2;
-    s_mqtt_clients[0] = {AF_INET6, {}, 9};
-    s_mqtt_clients[1] = {AF_INET, {}, 7};
+    s_mqtt_client_count = std::min<size_t>(2, MQTT_NTP_CLIENT_LIMIT);
+    if (s_mqtt_client_count > 0)
+        s_mqtt_clients[0] = {AF_INET6, {}, 9};
+    if (s_mqtt_client_count > 1)
+        s_mqtt_clients[1] = {AF_INET, {}, 7};
+#if NTP_SERVER_ENABLED
+    report(MQTT_REPORT_BUFFER_SIZE, true, true, "\"external_disabled\":7");
+#else
     report(MQTT_REPORT_BUFFER_SIZE, true);
+#endif
     report(MQTT_REPORT_BUFFER_SIZE, true);
     s_now_us += 30000000;
     report(MQTT_REPORT_BUFFER_SIZE, true);

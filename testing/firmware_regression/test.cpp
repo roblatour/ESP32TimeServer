@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -10,6 +11,7 @@
 #include <vector>
 #include "ntp_cache.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "leap_fixture.h"
 
 static int64_t s_now_us = 1000000000;
@@ -45,6 +47,8 @@ static std::atomic<int64_t> s_ptpmap_ref_raw_ns{0}, s_ptpmap_ref_offset_ns{0};
 static std::atomic<int64_t> s_ptpmap_rate_old_mppb{0}, s_ptpmap_rate_new_mppb{0};
 static constexpr int64_t ptpmap_max_age_ns = 3600000000000LL;
 static constexpr int64_t ptpmap_max_rate_mppb = 500000000LL;
+struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
+#define PTP_FREE_RUNNING 1
 
 using nvs_handle_t = int;
 using esp_err_t = int;
@@ -83,6 +87,54 @@ static esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *data, size
 static esp_err_t nvs_commit(nvs_handle_t) { ++s_nvs_commits; return ESP_OK; }
 
 #include "firmware_under_test.h"
+
+using esp_eth_handle_t = void *;
+static constexpr int ESP_ERR_INVALID_STATE = 3, ESP_ERR_NO_MEM = 4;
+static constexpr int HARDWARE_NTP_TRANSMIT_RETRY_COUNT = 3, HARDWARE_NTP_TRANSMIT_RETRY_DELAY_US = 10;
+static constexpr size_t RAW_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV4_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
+static constexpr size_t RAW_IPV6_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV6_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
+static std::atomic<bool> s_hardware_ntp_accepting{true};
+static std::atomic<int64_t> s_last_ntp_response_us{0}, s_last_hardware_ntp_response_us{0};
+static SemaphoreHandle_t s_hardware_ntp_transmit_mutex = xSemaphoreCreateMutex();
+static std::vector<uint8_t> s_sent_ntp_frame;
+static void release_hardware_ntp_request_buffer(uint8_t *) {}
+static void esp_rom_delay_us(unsigned) {}
+static esp_err_t transmit_with_hw_timestamp(esp_eth_handle_t, uint8_t *frame, size_t size, uint64_t *tx_time)
+{
+    s_sent_ntp_frame.assign(frame, frame + size);
+    *tx_time = 0; // no mapped hardware T3 while compensation is invalid
+    return ESP_OK;
+}
+#define NTP_HW_TX_TIMESTAMPS 1
+#pragma warning(push)
+#pragma warning(disable : 4100 4189) // unused parameters and locals in MQTT-disabled handler variants
+#include "hardware_ntp_handlers_under_test.h"
+#pragma warning(pop)
+
+#include "ptp_servo_state_under_test.h"
+static std::atomic<uint32_t> s_ptp_epoch{7};
+static std::atomic<bool> s_ptp_addend_reset{false}, s_ptp_loopback_active{false};
+static std::atomic<int32_t> s_clock_ppb{0};
+static constexpr uint32_t s_pps_capture_hz = 80000000;
+[[maybe_unused]] static constexpr int PTPPPSLoopbackPin = 54;
+static double s_measured_offset_ns = 0;
+static int ptp_measure_offset_sw(int64_t, double, double, int, double &offset_ns, int64_t &)
+{
+    offset_ns = s_measured_offset_ns;
+    return 1;
+}
+static bool ptp_loopback_phase_ticks(uint32_t, int32_t &) { return false; }
+static bool ptp_apply_command(int32_t command)
+{
+    s_ptp_servo.cmd_ppb = command;
+    return true;
+}
+static void ptp_servo_step(int64_t, double, double)
+{
+    s_ptp_comp_valid = false;
+    ++s_ptp_epoch;
+}
+#include "ptp_servo_update_under_test.h"
 
 static void test_cache()
 {
@@ -138,6 +190,221 @@ static void test_cache()
     ntp_cache_deinit();
 }
 
+static void test_ntp_reply_poll()
+{
+    uint8_t request[NTP_PACKET_SIZE]{}, reply[NTP_PACKET_SIZE]{};
+    const ntp_reply_status_t status{};
+    for (const uint8_t version : {uint8_t{3}, uint8_t{4}})
+    {
+        for (unsigned poll = 0; poll <= 255; ++poll)
+        {
+            request[2] = static_cast<uint8_t>(poll);
+            build_ntp_reply(request, reply, version, 42, status);
+            assert(reply[2] == request[2]);
+        }
+    }
+}
+
+static void test_holdover_transition()
+{
+    s_now_us = 1000000000;
+    set_test_leap(s_now_us);
+    s_ntp_last_successful_sync_us = s_now_us;
+    s_ntp_last_gnss_valid_us = s_now_us;
+    s_ntp_last_pps_seen_us = s_now_us;
+    s_ntp_pps_active = true;
+    s_ntp_gnss_timing_valid = true;
+    s_ntp_pps_missing = false;
+    s_ntp_gnss_invalid = false;
+    s_ntp_sanity_mismatch = false;
+    s_ntp_sync_stale = false;
+    s_ntp_reference_valid = true;
+    s_timescale_requalification_required = false;
+    s_model_valid = true;
+    s_model_rate_valid = true;
+    s_ptp_clock_ready = true;
+    s_ptp_comp_valid = true;
+
+    auto status = get_timing_reference_status(180000000);
+    assert(status.stratum == 1 && !status.holdover);
+
+    s_ntp_last_gnss_valid_us = s_now_us - 3500001;
+    s_ntp_last_pps_seen_us = s_now_us - 1000000;
+    status = get_timing_reference_status(180000000);
+    assert(status.stratum == 1 && status.holdover);
+    const uint32_t early_dispersion = status.root_dispersion;
+
+    s_ntp_pps_active = false;
+    status = get_timing_reference_status(180000000);
+    assert(status.stratum == 1 && status.holdover);
+    assert(get_timing_reference_status(0).stratum == 16);
+
+    s_ntp_pps_active = true;
+    s_ntp_last_pps_seen_us = s_now_us - 4500000;
+    s_ntp_last_gnss_valid_us = s_ntp_last_pps_seen_us - 1000000;
+    assert(get_timing_reference_status(1000000).stratum == 1 &&
+           get_timing_reference_status(1000000).holdover);
+    s_ntp_last_pps_seen_us -= 1;
+    assert(get_timing_reference_status(1000000).stratum == 16);
+
+    s_ntp_last_pps_seen_us = s_now_us - 1000000;
+    s_ntp_last_gnss_valid_us = s_now_us - 5000001;
+    assert(get_timing_reference_status(180000000).stratum == 16);
+
+    s_ntp_last_pps_seen_us = s_now_us - 3500001;
+    s_ntp_last_gnss_valid_us = s_ntp_last_pps_seen_us - 1000000;
+    status = get_timing_reference_status(180000000);
+    assert(status.stratum == 1 && status.holdover);
+    assert(early_dispersion >= NTP_ROOT_DISPERSION &&
+           early_dispersion <= status.root_dispersion);
+}
+
+static void test_pps_edge_filter()
+{
+    constexpr uint32_t hz = 80000000;
+    pps_edge_filter_t filter;
+    assert(classify_pps_edge(filter, 1000000, 1.0, true, true, 1000000, hz, hz).rejection == nullptr);
+    for (bool gnss_valid : {false, true})
+    {
+        filter = {};
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto decision = classify_pps_edge(filter, 1002000, 1.002, true, gnss_valid, 1002000, hz + 160000, hz);
+            if (i >= 3 && gnss_valid)
+                assert(decision.restart && decision.rejection == nullptr);
+            else
+                assert(std::strcmp(decision.rejection, "spike") == 0);
+            assert(filter.spike_count <= 3);
+        }
+    }
+    filter = {};
+    assert(std::strcmp(classify_pps_edge(filter, 5000000, 5, true, false, 5000000, 5 * hz, hz).rejection,
+                       "reacquire_no_gnss") == 0);
+    for (const int64_t edge_us : {6000000, 7000000, 8002000, 9002000, 10002000})
+    {
+        const auto decision = classify_pps_edge(filter, edge_us, edge_us * 1e-6, true, true,
+                                                edge_us, static_cast<uint32_t>(edge_us * 80), hz);
+        if (edge_us == 10002000)
+            assert(decision.restart && decision.rejection == nullptr);
+        else
+            assert(std::strcmp(decision.rejection, "reacquire_inconsistent") == 0);
+    }
+    assert(pps_phase_correction_allowed(1000, false));
+    assert(!pps_phase_correction_allowed(2000, false));
+    assert(pps_phase_correction_allowed(2000, true));
+}
+
+static void test_ptp_step_suppression()
+{
+    s_now_us = 1000000000;
+    s_ntp_last_gnss_valid_us = s_now_us - Gnss_Validity_Timeout_Us - 1;
+    s_ntp_gnss_timing_valid = true; // the flag alone is not enough
+    s_ptp_clock_ready = s_ptp_comp_valid = true;
+    s_measured_offset_ns = 200000;
+    ptp_map_publish(1000000000000LL, 750, 0, 0);
+    const uint32_t epoch = s_ptp_epoch;
+    for (bool initialized : {false, true})
+    {
+        s_ptp_servo = {};
+        s_ptp_servo.initialized = initialized;
+        s_ptp_servo.have_rate = true;
+        s_ptp_servo.epoch = epoch;
+        s_ptp_servo.last_edge_sec = 999;
+        s_ptp_servo.cmd_ppb = 345;
+        s_ptp_servo.rejects = 4; // the initialized filter would otherwise coast through the outlier
+        ptp_servo_update(1000, static_cast<double>(s_now_us), 0, true);
+        int64_t mapped_offset_ns = 0;
+        assert(s_ptp_servo.steps_suppressed == 1 && s_ptp_comp_valid && s_ptp_epoch == epoch);
+        assert(s_ptp_servo.cmd_ppb == 345 && s_ptp_servo.last_edge_sec == 999);
+        assert(ptp_map_offset_at(1000000000000LL, mapped_offset_ns) && mapped_offset_ns == 750);
+    }
+    s_ntp_last_gnss_valid_us = s_now_us - Gnss_Validity_Timeout_Us;
+    ptp_servo_update(1000, static_cast<double>(s_now_us), 0, true);
+    assert(s_ptp_epoch == epoch + 1 && !s_ptp_comp_valid);
+    s_ptp_comp_valid = true;
+}
+
+static void test_ntp_software_receive_fallback()
+{
+    assert(ntp_cache_init());
+    s_now_us = 1000000000;
+    set_test_leap(s_now_us);
+    model_publish(1000000000, local_now_ns(), 0);
+    s_model_rate_valid = true;
+    s_ptp_clock_ready = true;
+    s_ptp_comp_valid = false;
+    s_ntp_last_successful_sync_us = s_ntp_last_gnss_valid_us = s_ntp_last_pps_seen_us = s_now_us;
+    s_ntp_pps_active = s_ntp_gnss_timing_valid = true;
+    assert(get_ntp_reply_status().stratum == 1 && !get_ntp_reply_status().holdover);
+    s_now_us += Gnss_Validity_Timeout_Us + 1;
+    const auto count = [](ntp_drop_reason_t reason) { return s_ntp_drop_counts[static_cast<size_t>(reason)].load(); };
+    eth_mac_time_t stamp{1000000000, 10};
+    const auto holdover = get_ntp_reply_status();
+    assert(holdover.stratum == 1 && holdover.holdover && holdover.root_dispersion > NTP_ROOT_DISPERSION);
+    assert(get_timing_reference_status(ntpHoldoverDurationUs).stratum == 16); // PTP still needs compensation.
+    s_last_ntp_timing_drop_us = 0;
+    const auto exchange_packet = [&](bool ipv6)
+    {
+        uint8_t frame[RAW_IPV6_NTP_FRAME_SIZE]{};
+        const size_t ip_size = ipv6 ? IPV6_HEADER_SIZE : IPV4_HEADER_SIZE;
+        const size_t udp_size = UDP_HEADER_SIZE + NTP_PACKET_SIZE;
+        const uint32_t size = static_cast<uint32_t>(ETH_HEADER_SIZE + ip_size + udp_size);
+        uint8_t *const ip = frame + ETH_HEADER_SIZE;
+        uint8_t *const udp = ip + ip_size;
+        udp[0] = 0xc0;
+        udp[3] = NTP_PORT;
+        udp[5] = static_cast<uint8_t>(udp_size);
+        udp[UDP_HEADER_SIZE] = (4 << 3) | 3;
+        udp[UDP_HEADER_SIZE + 47] = 1;
+        s_sent_ntp_frame.clear();
+        if (ipv6)
+        {
+            frame[12] = 0x86; frame[13] = 0xdd;
+            ip[0] = 0x60; ip[5] = static_cast<uint8_t>(udp_size); ip[6] = IPPROTO_UDP;
+            ip[8] = 0x20; ip[23] = 2; ip[24] = 0x20; ip[39] = 3;
+            const uint16_t checksum = ipv6_udp_checksum(ip + 8, ip + 24, udp, udp_size);
+            udp[6] = static_cast<uint8_t>(checksum >> 8); udp[7] = static_cast<uint8_t>(checksum);
+            assert(process_hardware_ipv6_ntp_request(nullptr, frame, size, nullptr, &stamp) == ESP_OK);
+        }
+        else
+        {
+            frame[12] = 8;
+            ip[0] = 0x45; ip[3] = static_cast<uint8_t>(ip_size + udp_size); ip[9] = IPPROTO_UDP;
+            ip[12] = 10; ip[15] = 2; ip[16] = 10; ip[19] = 3;
+            const uint16_t checksum = internet_checksum(ip, ip_size);
+            ip[10] = static_cast<uint8_t>(checksum >> 8); ip[11] = static_cast<uint8_t>(checksum);
+            assert(process_hardware_ntp_request(nullptr, frame, size, nullptr, &stamp) == ESP_OK);
+        }
+        assert(s_sent_ntp_frame.empty() || s_sent_ntp_frame.size() == size);
+        return s_sent_ntp_frame.empty() ? nullptr : s_sent_ntp_frame.data() + ETH_HEADER_SIZE + ip_size + UDP_HEADER_SIZE;
+    };
+    for (bool ipv6 : {false, true})
+    {
+        const auto fallback = ipv6 ? ntp_drop_reason_t::v6_rx_software_fallback : ntp_drop_reason_t::v4_rx_software_fallback;
+        const auto dropped = ipv6 ? ntp_drop_reason_t::v6_receive_time_zero : ntp_drop_reason_t::v4_receive_time_zero;
+        const uint8_t *reply = exchange_packet(ipv6);
+        assert(reply && read_ntp_timestamp(reply, 32) != 0 && read_ntp_timestamp(reply, 40) != 0);
+        assert(count(fallback) == 1 && count(dropped) == 0 && s_last_ntp_timing_drop_us == 0);
+        const uint32_t dispersion = (uint32_t(reply[8]) << 24) | (uint32_t(reply[9]) << 16) |
+                                     (uint32_t(reply[10]) << 8) | reply[11];
+        assert(reply[1] == 1 && reply[0] >> 6 == holdover.leap_indicator);
+        assert(static_cast<int8_t>(reply[3]) == -10 && dispersion == holdover.root_dispersion + 64);
+
+        s_ntp_sanity_mismatch = true;
+        reply = exchange_packet(ipv6);
+        assert(reply && reply[1] == 16 && reply[0] >> 6 == 3 && s_last_ntp_timing_drop_us == 0);
+        s_ntp_sanity_mismatch = false;
+    }
+    assert(count(ntp_drop_reason_t::rt_ptp_comp_invalid) == 4);
+    s_now_us += timescale::MAX_AGE_US + 1;
+    assert(exchange_packet(false) == nullptr && exchange_packet(true) == nullptr);
+    assert(s_last_ntp_timing_drop_us == s_now_us);
+    assert(count(ntp_drop_reason_t::rt_leap_stale) == 2);
+    assert(count(ntp_drop_reason_t::v4_receive_time_zero) == 1 && count(ntp_drop_reason_t::v6_receive_time_zero) == 1);
+    s_ptp_comp_valid = true;
+    ntp_cache_deinit();
+}
+
 static void test_holdover()
 {
     s_now_us = 1000000000;
@@ -147,25 +414,41 @@ static void test_holdover()
     s_ntp_last_pps_seen_us = s_now_us;
     s_ntp_pps_active = true;
     s_ntp_gnss_timing_valid = true;
+    s_ntp_pps_missing = false;
+    s_ntp_gnss_invalid = false;
+    s_ntp_sanity_mismatch = false;
+    s_ntp_sync_stale = false;
+    s_ntp_reference_valid = true;
+    s_timescale_requalification_required = false;
     s_model_valid = true;
     s_model_rate_valid = true;
     assert(get_ntp_reply_status().stratum == 1);
     s_now_us += 3500001;
     assert(get_ntp_reply_status().holdover);
+    assert(get_timing_reference_status(0).stratum == 16 && !get_timing_reference_status(0).holdover);
+    assert(get_timing_reference_status(1).holdover);
+    assert(get_timing_reference_status(180000000).holdover);
+    s_now_us = 1004500000;
+    assert(get_timing_reference_status(1000000).holdover);
+    s_now_us = 1004500001;
+    assert(get_timing_reference_status(1000000).stratum == 16);
+    s_now_us = 1003500001;
     const uint32_t early = get_ntp_reply_status().root_dispersion;
     s_ntp_pps_active = false;
     s_ntp_pps_missing = true;
     s_ntp_gnss_invalid = true;
     s_ntp_gnss_timing_valid = false;
-    s_now_us = 1119999999;
+    s_now_us = 1123500000;
     auto status = get_ntp_reply_status();
     assert(status.stratum == 1 && status.holdover && status.root_dispersion > early);
+    assert(get_timing_reference_status(60000000).stratum == 16);
+    assert(get_timing_reference_status(180000000).holdover);
     uint8_t request[NTP_PACKET_SIZE]{}, reply[NTP_PACKET_SIZE]{};
     build_ntp_reply(request, reply, 4, 42, status);
     const uint32_t dispersion = (uint32_t(reply[8]) << 24) | (uint32_t(reply[9]) << 16) |
                                 (uint32_t(reply[10]) << 8) | reply[11];
     assert(dispersion == status.root_dispersion && reply[1] == 1 && reply[0] >> 6 == 0);
-    s_now_us = 1120000000;
+    s_now_us = 1123500001;
     assert(get_ntp_reply_status().stratum == 16);
     s_now_us = 1060000000;
     s_model_rate_valid = false;
@@ -350,6 +633,12 @@ static void test_nvs_and_logging()
 int main()
 {
     test_cache();
+    test_ntp_reply_poll();
+    test_holdover_transition();
+    test_pps_edge_filter();
+    test_ptp_step_suppression();
+    test_ntp_software_receive_fallback();
+    std::puts("PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies");
     test_holdover();
     test_clock_mapping();
     test_leap_replies();
