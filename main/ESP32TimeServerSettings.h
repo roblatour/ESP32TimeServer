@@ -19,18 +19,18 @@ static constexpr char HostName[] = "ESP32TimeServer";
 
 // Enable any combination of time services, but not none.
 #define NTP_SERVER_ENABLED 1    // 0 = Disabled; 1 = Enabled
-#define PTP_L2_SERVER_ENABLED 1 // 0 = Disabled; 1 = Enabled
-#define PTP_L3_SERVER_ENABLED 1 //  0 = Disabled; 1 = Enabled; also set PreferIPvX below to support dual-stack - for example PreferIPv4 = 0
+#define PTP_L2_SERVER_ENABLED 0 // 0 = Disabled; 1 = Enabled
+#define PTP_L3_SERVER_ENABLED 0 //  0 = Disabled; 1 = Enabled; also set PreferIPvX below to support dual-stack - for example PreferIPv4 = 0
 
 // (Required when NTP is enabled) NTPv4 symmetric-key packet authentication.
 // When enabled, only authenticated NTPv4 requests with a valid configured key receive signed replies.
 // NTP_AUTHENTICATION_REQUIRED selects mixed (0) or authenticated-only (1) service.
 // Please also see ESP32TimeServerSettingsSecretes.h for the configuration of symmetric keys.
-#define NTP_AUTHENTICATION_ENABLED 0  // 0 = Disabled; 1 = Enabled
+#define NTP_AUTHENTICATION_ENABLED 1  // 0 = Disabled; 1 = Enabled
 #define NTP_AUTHENTICATION_REQUIRED 0 // 0 = Mixed; 1 = Reject unsigned NTP (including NTPv3)
 
 // (Required when PTP L2 is enabled)
-#define PTP_L2_DOMAIN 1
+#define PTP_L2_DOMAIN 0
 #define PTP_L2_LOG_SYNC_INTERVAL 0
 #define PTP_L2_LOG_ANNOUNCE_INTERVAL 1
 #define PTP_L2_PRIORITY1 128
@@ -46,13 +46,13 @@ static constexpr char HostName[] = "ESP32TimeServer";
 // Independent of NTP: configure ptp_l2_symmetric_keys in the included secrets header.
 // With keys, enabled PTP signs all outgoing messages; optional mode accepts unsigned input.
 // An intentionally empty PTP ring permits unsigned-only service when not required.
-#define PTP_L2_AUTHENTICATION_ENABLED 0     // 0 = Legacy unsigned PTP; 1 = Enable authentication
+#define PTP_L2_AUTHENTICATION_ENABLED 1       // 0 = Legacy unsigned PTP; 1 = Enable authentication
 #define PTP_L2_AUTHENTICATION_REQUIRED 0      // 0 = Mixed; 1 = Reject unsigned PTP
 #define PTP_L2_AUTHENTICATION_SPP 1           // Security parameter pointer: 0..255
 #define PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID 1 // Outgoing key; must exist in ptp_l2_symmetric_keys
 
 // (Required when PTP L2 is enabled)
-#define PTP_L3_UDP_DOMAIN 1
+#define PTP_L3_UDP_DOMAIN 0
 #define PTP_L3_UDP_LOG_SYNC_INTERVAL 0
 #define PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL 1
 #define PTP_L3_UDP_PRIORITY1 128
@@ -66,13 +66,13 @@ static constexpr char HostName[] = "ESP32TimeServer";
 
 // (Optional) debug support
 // NOTE: setting DEBUG_ENABLED to 1 (Enabled) will degrade performance during periods of high volume ntp requests
-#define DEBUG_ENABLED 1 // 0 = Disabled; 1 = Enabled
+#define DEBUG_ENABLED 0 // 0 = Disabled; 1 = Enabled
 // Baud for an ESP-IDF UART console; USB Serial/JTAG ignores this setting.
 // UART1 is reserved for GNSS and cannot also be used as the console.
 static constexpr int serialMonitorSpeed = 115200;
 
 // (optional) RGB LED module support; enable support for one module type below at most
-#define RBG_LED_KY_016_MODULE_ENABLED 1 // 0 = Disabled; 1 = Enabled
+#define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 #define RBG_LED_WS2812_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 
 static constexpr int RGB_LED_Brightness_Percent = 60;
@@ -99,7 +99,7 @@ static constexpr int upTimeDisplayWillStayActiveForThisManySeconds = 10;
 // Only connect a 3.3v LCD.                                                                               *
 // Never power the LCD by 5v (as it can damage the ESP32 GPIO pins)                                       *
 // ********************************************************************************************************
-#define LIQUID_CRYSTAL_DISPLAY_ENABLED 0 // 0 = Disabled; 1 = Enabled
+#define LIQUID_CRYSTAL_DISPLAY_ENABLED 1 // 0 = Disabled; 1 = Enabled
 static constexpr int lcdColumns = 20;
 static constexpr int lcdRows = 4;
 static constexpr char lcdTopLineTitle[] = "ESP32 Time Server"; // text on the LCD's top line (max 17 characters; the last 3 columns are reserved for status indicators)
@@ -110,7 +110,7 @@ static constexpr int lcdI2CAddressPrimary = 0x27;
 static constexpr int lcdI2CAddressSecondary = 0x3F;
 
 // (Required) Preference for network connection (even if LIQUID_CRYSTAL_DISPLAY_ENABLED is set to 0)
-static constexpr int PreferIPvX = 1; // 0 - dual-stack, LCD rotates IPv4, IPv6, and MAC addresses as appropriate based on enabled settings
+static constexpr int PreferIPvX = 0; // 0 - dual-stack, LCD rotates IPv4, IPv6, and MAC addresses as appropriate based on enabled settings
                                      // 1 - use IPv4 only, LCD shows IPv4 address only
                                      // 2 - use IPv6 only, LCD shows IPv6 address only
                                      // 4 - dual-stack, but LCD shows IPv4 address only
@@ -146,10 +146,10 @@ static constexpr unsigned int OTEMaxUploadTimeSeconds = 300;
 // Additional detailed related to client activity, memory usage, and historical information can be optionally included
 // When symmetric-key authentication is enabled, MQTT reporting can distinguish between authenticated and unauthenticated requests as well
 // Please also see ESP32TimeServerSettingsSecretes.h for the configuration of the MQTT credentials.
-#define MQTT_ENABLED 0                                     // 0 = Disabled; 1 = Enabled
-#define MQTT_CLIENT_REPORTING_ENABLED 0                    // 0 = Disabled; 1 = Enabled
-#define MQTT_MEMORY_REPORTING_ENABLED 0                    // 0 = Disabled; 1 = Enabled
-#define MQTT_HISTORICAL_REPORTING_ENABLED 0                // 0 = Disabled; 1 = Enabled
+#define MQTT_ENABLED 1                                     // 0 = Disabled; 1 = Enabled
+#define MQTT_CLIENT_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
+#define MQTT_MEMORY_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
+#define MQTT_HISTORICAL_REPORTING_ENABLED 1                // 0 = Disabled; 1 = Enabled
 #define MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED 0 // 0 = Disabled; 1 = Enabled
 
 static constexpr char MQTTServerIPAddress[] = ""; // For example 192.168.1.15
@@ -255,11 +255,11 @@ static constexpr const char *timeZoneSpec = "EST5EDT,M3.2.0/2,M11.1.0/2";
 // 3. The GNSS GND must be connected to the ESP32 GND                                                     *
 // ********************************************************************************************************
 
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 0 // 0 = Disabled; 1 = Enabled
+#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // 0 = Disabled; 1 = Enabled
 
 // The following only needs to be set if your receiver does not use a U-Blox or U-Block clone GNSS chip
 
-static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 9600;
+static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
 
 // Unless you know what you are doing, the options below should be left as is
 
