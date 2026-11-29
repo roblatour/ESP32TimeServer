@@ -4888,13 +4888,105 @@ struct nmea_sentence_buffer_t
     }
 };
 
+// Counts the raw NMEA stream independently of nmea_sentence_buffer_t. The regular
+// parser intentionally ignores most sentence types; this diagnostic must still see them.
+struct nmea_uart_diagnostics_t
+{
+    enum sentence_type_t : uint8_t { unknown, rmc, gga, gsa, gsv, vtg, gll, other };
+
+    uint32_t bytes_read = 0;
+    uint32_t sentence_starts = 0;
+    uint32_t completed = 0;
+    uint32_t counts[8]{};
+    size_t partial_length = 0;
+    char header[8]{};
+    size_t header_length = 0;
+    sentence_type_t current_type = unknown;
+    sentence_type_t last_type = unknown;
+    bool collecting = false;
+
+    static sentence_type_t classify(const char *value, size_t length)
+    {
+        if (length < 5)
+            return other;
+        const char *suffix = value + length - 3;
+        if (strcmp(suffix, "RMC") == 0) return rmc;
+        if (strcmp(suffix, "GGA") == 0) return gga;
+        if (strcmp(suffix, "GSA") == 0) return gsa;
+        if (strcmp(suffix, "GSV") == 0) return gsv;
+        if (strcmp(suffix, "VTG") == 0) return vtg;
+        if (strcmp(suffix, "GLL") == 0) return gll;
+        return other;
+    }
+
+    void consume(uint8_t byte)
+    {
+        ++bytes_read;
+        const char ch = static_cast<char>(byte);
+        if (ch == '$')
+        {
+            ++sentence_starts;
+            collecting = true;
+            partial_length = 1;
+            header_length = 0;
+            header[0] = '\0';
+            current_type = unknown;
+            return;
+        }
+        if (!collecting)
+            return;
+        if (ch == '\r' || ch == '\n')
+        {
+            if (current_type != unknown)
+            {
+                ++completed;
+                ++counts[static_cast<uint8_t>(current_type)];
+                last_type = current_type;
+            }
+            collecting = false;
+            partial_length = 0;
+            return;
+        }
+        ++partial_length;
+        if (ch == ',' && current_type == unknown)
+        {
+            current_type = classify(header, header_length);
+            return;
+        }
+        if (header_length < sizeof(header) - 1 && current_type == unknown)
+        {
+            header[header_length++] = ch;
+            header[header_length] = '\0';
+        }
+    }
+
+    static const char *type_name(sentence_type_t type)
+    {
+        switch (type)
+        {
+        case rmc: return "RMC";
+        case gga: return "GGA";
+        case gsa: return "GSA";
+        case gsv: return "GSV";
+        case vtg: return "VTG";
+        case gll: return "GLL";
+        case other: return "OTHER";
+        default: return "UNKNOWN";
+        }
+    }
+};
+
 static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *time_data, uint32_t timeout_ms)
 {
     if (time_data == nullptr)
         return false;
 
-    uint32_t start_ms = uptime_ms();
+    const uint32_t start_ms = uptime_ms();
     nmea_sentence_buffer_t sentence{};
+    nmea_uart_diagnostics_t diagnostics{};
+    uint32_t rmc_sentences_seen = 0;
+    uint32_t rmc_sentences_rejected = 0;
+    char last_rmc_candidate[sizeof(sentence.sentence)] = "";
 
     while ((uptime_ms() - start_ms) < timeout_ms)
     {
@@ -4907,21 +4999,53 @@ static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *time_data, uint32_t timeout_
             if (!has_data)
                 break;
 
+            diagnostics.consume(value);
             if (sentence.consume(static_cast<char>(value)))
             {
 #if !UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
                 if (sentence.kind == nmea_sentence_buffer_t::kind_t::gsv)
                     process_nmea_gsv_sentence(sentence.sentence);
 #endif
-                if (sentence.kind == nmea_sentence_buffer_t::kind_t::rmc &&
-                    parse_nmea_rmc_sentence(sentence.sentence, time_data))
-                    return true;
+                if (sentence.kind == nmea_sentence_buffer_t::kind_t::rmc)
+                {
+                    ++rmc_sentences_seen;
+                    // The sentence buffer deliberately retains only the RMC time, status and date fields.
+                    // Position fields are discarded by nmea_sentence_buffer_t::consume().
+                    snprintf(last_rmc_candidate, sizeof(last_rmc_candidate), "%s", sentence.sentence);
+                    if (parse_nmea_rmc_sentence(sentence.sentence, time_data))
+                        return true;
+                    ++rmc_sentences_rejected;
+                }
             }
         }
 
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 
+#if DEBUG_ENABLED
+    ESP_LOGW(TAG,
+             "NMEA UART timeout after %lu ms: bytes=%lu starts=$%lu completed=%lu "
+             "RMC=%lu GGA=%lu GSA=%lu GSV=%lu VTG=%lu GLL=%lu OTHER=%lu; "
+             "last_type=%s partial=%u collecting=%u",
+             static_cast<unsigned long>(timeout_ms),
+             static_cast<unsigned long>(diagnostics.bytes_read),
+             static_cast<unsigned long>(diagnostics.sentence_starts),
+             static_cast<unsigned long>(diagnostics.completed),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::rmc]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::gga]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::gsa]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::gsv]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::vtg]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::gll]),
+             static_cast<unsigned long>(diagnostics.counts[nmea_uart_diagnostics_t::other]),
+             nmea_uart_diagnostics_t::type_name(diagnostics.last_type),
+             static_cast<unsigned int>(diagnostics.partial_length),
+             diagnostics.collecting ? 1U : 0U);
+    ESP_LOGW(TAG, "NMEA RMC parser: seen=%lu rejected=%lu last_safe_fields='%s'.",
+             static_cast<unsigned long>(rmc_sentences_seen),
+             static_cast<unsigned long>(rmc_sentences_rejected),
+             last_rmc_candidate[0] != '\0' ? last_rmc_candidate : "<none>");
+#endif
     return false;
 }
 
@@ -5028,10 +5152,23 @@ static bool current_gnss_timing_is_valid()
     if (s_use_nmea_fallback)
     {
         nmea_rmc_time_t nmea_time{};
-        return wait_for_nmea_rmc_time(&nmea_time, 1200UL) &&
-               publish_leap_information(epoch_from_utc(nmea_time.year, nmea_time.month, nmea_time.day,
-                                                       nmea_time.hour, nmea_time.minute, nmea_time.second),
-                                        nmea_time.second == 60);
+        if (!wait_for_nmea_rmc_time(&nmea_time, 1200UL))
+        {
+            TIMING_LOGW(TAG, "GNSS timing invalid: no acceptable NMEA RMC time/date/status received.");
+            return false;
+        }
+
+        const int64_t utc = epoch_from_utc(nmea_time.year, nmea_time.month, nmea_time.day,
+                                           nmea_time.hour, nmea_time.minute, nmea_time.second);
+        if (!publish_leap_information(utc, nmea_time.second == 60))
+        {
+            TIMING_LOGW(TAG, "GNSS timing invalid: RMC accepted (%04d-%02d-%02d %02d:%02d:%02d UTC), but UTC/TAI qualification failed.",
+                        nmea_time.year, nmea_time.month, nmea_time.day,
+                        nmea_time.hour, nmea_time.minute, nmea_time.second);
+            return false;
+        }
+
+        return true;
     }
 
     // Get the latest Position/Velocity/Time solution and fill all global variables
@@ -5437,8 +5574,16 @@ static bool configure_gnss_outputs(bool *uart1_output_set_result)
 #endif
 
     gnss::Status uart1_rtcm_result = gnss::Status::ok;
-    const gnss::Status uart1_result = s_gnss.configure_output(gnss::OutputPort::uart1, true, true, &uart1_rtcm_result, 1500);
-    const bool uart1_output_set = uart1_result == gnss::Status::ok;
+    gnss::Status uart1_result = gnss::Status::ok;
+    bool uart1_output_set = false;
+#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
+    uart1_result = s_gnss.configure_output(gnss::OutputPort::uart1, true, true, &uart1_rtcm_result, 1500);
+    uart1_output_set = uart1_result == gnss::Status::ok;
+#else
+    uart1_result = s_gnss.configure_legacy_nmea(3000);
+    uart1_output_set = false;
+    TIMING_LOGI(TAG, "GNSS legacy NMEA output configuration: %s", gnss::status_name(uart1_result));
+#endif
     if (i2c_result == gnss::Status::transport_error || uart2_result == gnss::Status::transport_error ||
         uart1_result == gnss::Status::transport_error)
         ESP_LOGE(TAG, "GNSS UART transport failed during receiver output configuration");
@@ -10848,9 +10993,11 @@ static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled)
     green_duty = static_cast<uint8_t>((green_duty * brightness + 127) / 255);
     blue_duty = static_cast<uint8_t>((blue_duty * brightness + 127) / 255);
 
-    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, red_duty));
-    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, green_duty));
-    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, blue_duty));
+    // Úprava pro společnou anodu (inverze PWM střídy):
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 255 - red_duty));
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 255 - green_duty));
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, 255 - blue_duty));
+    
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1));
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2));
