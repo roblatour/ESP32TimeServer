@@ -1,11 +1,16 @@
-# HwtsAPIcals.ps1 v1 
+# Hardware timestamp API call
+# hwtsapicall.ps1 v1 
+#
+# Script to call the Windows Hardware Timestamp API for a specified network adapter and see its return code,
+# designed to help facilitate testing and debugging of hardware timestamp capabilities on network adapters.
+#
 # Copyright Rob Latour, 2026
 # License: MIT
 # Website: https://github.com/roblatour/ESP32TimeServer
 
-
-# Usage: ./HwtsAPIcals <Net Connection ID>
-# For example:  ./HwtsAPIcals "Ethernet"
+  
+# Usage: ./hwtsapicall <Net Connection ID>
+# For example:  ./hwtsapicall "Ethernet"
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
