@@ -75,8 +75,9 @@ static constexpr int serialMonitorSpeed = 115200;
 #define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 #define RBG_LED_WS2812_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 
-// Set to 1 for common-anode KY-016 LEDs; 0 preserves the original PWM polarity.
-#define RGB_LED_COMMON_ANODE 0 // 0 = Original polarity; 1 = Inverted polarity
+// There are two types of KY-016 modules: Common Cathode and Common Anode; the setting below distinguishes which one is being used.
+// Of note: Using the wrong type (Common Cathode instead of Common Anode or vice versa) will not harm the ESP32 or the KY-016, it will only cause the RGB LED to display inverted colours or stay permanently off.
+#define RGB_LED_KY_016_MODULE_TYPE 0 // 0 = Common Cathode; 1 = Common Anode
 
 static constexpr int RGB_LED_Brightness_Percent = 60;
 

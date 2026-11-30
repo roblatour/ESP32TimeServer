@@ -10857,9 +10857,9 @@ static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled)
     blue_duty = static_cast<uint8_t>((blue_duty * brightness + 127) / 255);
 
     // Common-anode LEDs require inverted PWM duty.
-    const uint8_t red_output = RGB_LED_COMMON_ANODE ? 255 - red_duty : red_duty;
-    const uint8_t green_output = RGB_LED_COMMON_ANODE ? 255 - green_duty : green_duty;
-    const uint8_t blue_output = RGB_LED_COMMON_ANODE ? 255 - blue_duty : blue_duty;
+    const uint8_t red_output = RGB_LED_KY_016_MODULE_TYPE ? 255 - red_duty : red_duty;
+    const uint8_t green_output = RGB_LED_KY_016_MODULE_TYPE ? 255 - green_duty : green_duty;
+    const uint8_t blue_output = RGB_LED_KY_016_MODULE_TYPE ? 255 - blue_duty : blue_duty;
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, red_output));
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, green_output));
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, blue_output));
