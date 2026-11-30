@@ -7222,7 +7222,7 @@ static void setup_gnss()
     uint32_t highest_candidate_baud = get_highest_candidate_gnss_baud();
 #else
     bool first_time_initial_setup = false;
-    uint32_t highest_candidate_baud = legacyUbloxGNSSReceiverBaudRate;
+    uint32_t highest_candidate_baud = baudRateForUbloxNonCompliantGNSSReceiver;
 #endif
 
 #if DEBUG_ENABLED
