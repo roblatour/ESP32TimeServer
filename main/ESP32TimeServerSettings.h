@@ -75,6 +75,9 @@ static constexpr int serialMonitorSpeed = 115200;
 #define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 #define RBG_LED_WS2812_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 
+// Set to 1 for common-anode KY-016 LEDs; 0 preserves the original PWM polarity.
+#define RGB_LED_COMMON_ANODE 0 // 0 = Original polarity; 1 = Inverted polarity
+
 static constexpr int RGB_LED_Brightness_Percent = 60;
 
 // The LED colours below may be changed to suit your preferences, but the descriptors should remain unchanged
@@ -255,7 +258,10 @@ static constexpr const char *timeZoneSpec = "EST5EDT,M3.2.0/2,M11.1.0/2";
 // 3. The GNSS GND must be connected to the ESP32 GND                                                     *
 // ********************************************************************************************************
 
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // 0 = Disabled; 1 = Enabled
+#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // Set to 0 for legacy u-blox receivers such as NEO-M6
+
+// Used only when UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED is 0. NEO-M6 factory default is 9600 baud.
+static constexpr uint32_t legacyUbloxGNSSReceiverBaudRate = 9600;
 
 // The following only needs to be set if your receiver does not use a U-Blox or U-Block clone GNSS chip
 
