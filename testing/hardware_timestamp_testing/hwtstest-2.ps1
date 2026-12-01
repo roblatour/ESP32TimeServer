@@ -33,6 +33,13 @@
 #
 # Example output:
 # 
+# AdapterName            : Ethernet 1 GB
+# InterfaceIndex         : 24
+# ApiStatus              : Error (2001)
+# HardwareClockFreqHz    : 0
+# SupportsCrossTimestamp : False
+# ActiveHardwareCaps     : None
+# 
 # AdapterName            : Ethernet 10 GB
 # InterfaceIndex         : 17
 # ApiStatus              : Error (50)
@@ -53,6 +60,7 @@
 # HardwareClockFreqHz    : 0
 # SupportsCrossTimestamp : False
 # ActiveHardwareCaps     : None
+# 
 # 
 
 $code = @"
