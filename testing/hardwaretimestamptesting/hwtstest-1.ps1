@@ -1,16 +1,47 @@
 # Hardware timestamp API call
-# hwtsapicall.ps1 v1 
-#
-# Script to call the Windows Hardware Timestamp API for a specified network adapter and see its return code,
-# designed to help facilitate testing and debugging of hardware timestamp capabilities on network adapters.
+# hwtstest-1.ps1 v1 
 #
 # Copyright Rob Latour, 2026
 # License: MIT
 # Website: https://github.com/roblatour/ESP32TimeServer
-
-  
-# Usage: ./hwtsapicall <Net Connection ID>
-# For example:  ./hwtsapicall "Ethernet"
+#
+# Script to call the Windows Hardware Timestamp API for a specified network adapter and see its return code,
+# designed to help facilitate testing and debugging of hardware timestamp capabilities on network adapters.
+#  
+# Usage: 
+# Run from Windows Powershell command line
+# ./hwtstest-1 <Net Connection ID>
+# For example:  ./hwtstest-1 "Ethernet"
+# 
+# Example error codes that may be reported:
+# Error Code	Win32 Constant	    Primary Root Cause
+# 50	        ERROR_NOT_SUPPORTED	Hardware or driver lacks the feature entirely.
+# 2001	        ERROR_BAD_DRIVER	Driver reported malformed or conflicting capability flags.
+#
+# For a full list of error codes, please see the following:
+#
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--500-999-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1300-1699-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1700-3999-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--4000-5999-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--6000-8199-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--6000-8199-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--8200-8999-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--9000-11999-
+# https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--12000-15999-
+#  
+# Usage: 
+# Run from Windows Powershell command line
+# ./hwtstest-1 <Net Connection ID>
+# Example:  ./hwtstest-1.ps1 "Ethernet"
+#
+# Example output:
+# 
+# ConvertInterfaceIndexToLuid return code: 0
+# GetInterfaceActiveTimestampCapabilities return code: 2001
+# 
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
