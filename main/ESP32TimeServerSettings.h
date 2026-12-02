@@ -259,9 +259,9 @@ static constexpr const char *timeZoneSpec = "EST5EDT,M3.2.0/2,M11.1.0/2";
 // 3. The GNSS GND must be connected to the ESP32 GND                                                     *
 // ********************************************************************************************************
 
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // 0 = Disabled; 1 = Enabled
+#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // Set to 0 for legacy u-blox receivers such as NEO-M6
 
-// The following only needs to be set if your receiver does not use a U-Blox or U-Block clone GNSS chip
+// When UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED is 0, set this to the baud rate configured in your receiver.
 
 static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
 

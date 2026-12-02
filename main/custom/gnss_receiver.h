@@ -84,6 +84,7 @@ namespace gnss
         Status set_uart1_baud(uint32_t baud, uint32_t timeout_ms);
         Status configure_output(OutputPort port, bool ubx, bool nmea,
                                 Status *rtcm_status, uint32_t timeout_ms);
+        Status configure_legacy_nmea(uint32_t timeout_ms);
         Status enable_automatic_pvt(uint32_t timeout_ms);
         Status set_stationary_model(uint32_t timeout_ms);
         Status read_dynamic_model(uint8_t &model, uint32_t timeout_ms);

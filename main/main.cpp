@@ -5933,8 +5933,16 @@ static bool configure_gnss_outputs(bool *uart1_output_set_result)
 #endif
 
     gnss::Status uart1_rtcm_result = gnss::Status::ok;
-    const gnss::Status uart1_result = s_gnss.configure_output(gnss::OutputPort::uart1, true, true, &uart1_rtcm_result, 1500);
-    const bool uart1_output_set = uart1_result == gnss::Status::ok;
+    gnss::Status uart1_result = gnss::Status::ok;
+    bool uart1_output_set = false;
+#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
+    uart1_result = s_gnss.configure_output(gnss::OutputPort::uart1, true, true, &uart1_rtcm_result, 1500);
+    uart1_output_set = uart1_result == gnss::Status::ok;
+#else
+    uart1_result = s_gnss.configure_legacy_nmea(3000);
+    uart1_output_set = false;
+    TIMING_LOGI(TAG, "GNSS legacy NMEA output configuration: %s", gnss::status_name(uart1_result));
+#endif
     if (i2c_result == gnss::Status::transport_error || uart2_result == gnss::Status::transport_error ||
         uart1_result == gnss::Status::transport_error)
         ESP_LOGE(TAG, "GNSS UART transport failed during receiver output configuration");

@@ -31,6 +31,7 @@ namespace gnss
         constexpr uint8_t NAV_TIMELS = 0x26;
         constexpr uint8_t CFG_VALSET = 0x8a;
         constexpr uint8_t CFG_VALGET = 0x8b;
+        constexpr uint8_t CFG_MSG = 0x01;
         constexpr uint8_t MON_VER = 0x04;
         constexpr uint8_t SEC_UNIQID = 0x03;
         constexpr uint32_t UART1_BAUD = 0x40520001;
@@ -480,6 +481,29 @@ namespace gnss
         if (rtcm_status != nullptr)
             *rtcm_status = optional;
         return optional == Status::transport_error || optional == Status::invalid_argument ? optional : Status::ok;
+    }
+
+    Status Receiver::configure_legacy_nmea(uint32_t timeout_ms)
+    {
+        static constexpr uint8_t messages[][3] = {
+            {0xf0, 0x00, 0}, // GGA disabled
+            {0xf0, 0x01, 0}, // GLL disabled
+            {0xf0, 0x02, 1}, // GSA enabled
+            {0xf0, 0x03, 0}, // GSV disabled
+            {0xf0, 0x04, 1}, // RMC enabled
+            {0xf0, 0x05, 0}, // VTG disabled
+        };
+        const int64_t deadline = deadline_after(timeout_ms);
+        bool configured = false;
+        for (const auto &message : messages)
+        {
+            if (esp_timer_get_time() >= deadline)
+                break;
+            const uint8_t payload[] = {message[0], message[1], message[2]};
+            if (transact(CLASS_CFG, CFG_MSG, payload, sizeof(payload), true, deadline) == Status::ok)
+                configured = true;
+        }
+        return configured ? Status::ok : Status::timeout;
     }
 
     Status Receiver::enable_automatic_pvt(uint32_t timeout_ms)
