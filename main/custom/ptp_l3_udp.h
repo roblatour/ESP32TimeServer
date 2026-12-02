@@ -12,6 +12,10 @@ static constexpr uint8_t IPV4_GROUP[4] = {224, 0, 1, 129};
 static constexpr uint8_t IPV6_GROUP[16] = {0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x81};
 static constexpr uint8_t IPV4_MAC[6] = {1, 0, 0x5e, 0, 1, 0x81};
 static constexpr uint8_t IPV6_MAC[6] = {0x33, 0x33, 0, 0, 1, 0x81};
+// IPv6 all-nodes (ff02::1) destination MAC. lwIP never joins that group through
+// MLD, so no EMAC filter entry is created for it; MLD general queries and other
+// all-nodes traffic need this filter to reach the IP stack.
+static constexpr uint8_t IPV6_ALL_NODES_MAC[6] = {0x33, 0x33, 0, 0, 0, 1};
 
 inline void write_u16(uint8_t *data, uint16_t value)
 {

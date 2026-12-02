@@ -18,8 +18,8 @@
 //
 // These tests include:
 //
-// Part 1: checks the readiness of the PTP service
-// Only runs when PTP_ENABLED is enabled.
+// Part 1: checks the readiness of the NTP service
+// Only runs when NTP_SERVER_ENABLED is enabled.
 //
 // Part 2: the program sends itself NTPv3 and NTPv4 (standard and interleaved ) requests via IPv4 and IPv6,
 // using loop back and assigned addresses,
@@ -107,8 +107,9 @@ reply and doesn’t blindly accept time data that has been changed in transit.
 
 #if STARTUP_HEALTH_TEST_ENABLED
 void start_startup_health_check();
+void report_startup_health_check_header();
 #if PTP_ENABLED
-void report_startup_health_ptp_readiness(bool ready);
+void report_startup_health_ntp_readiness(bool ready);
 #endif
 #endif
 

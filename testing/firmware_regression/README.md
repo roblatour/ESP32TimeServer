@@ -103,8 +103,11 @@ task stack high-water measurements still require hardware validation.
 The UDP PTP harness exercises production framing and task code with mocked
 sockets and Ethernet timestamps: multicast addresses and checksums, truncation,
 separate IPv4/IPv6 event/general bindings, IPv6-only sockets and interface
-membership, two-step Sync/Follow_Up, E2E responses, queue overflow, independent
-elections, stale PHC epochs, holdover withdrawal, and socket cleanup. Shared
+membership, the IPv6 all-nodes EMAC filter needed for MLD query visibility
+(including fail-closed startup when registration fails), two-step
+Sync/Follow_Up, E2E responses, queue overflow, independent
+elections, stale PHC epochs, configured holdover continuation and zero-duration
+withdrawal, and socket cleanup. Shared
 MQTT PTP objects include all enabled transports. See
 [PTP transports](../../misc/PTP_transports.md) for on-device release gates.
 
@@ -205,15 +208,20 @@ path from that subdirectory duplicates the path and causes `MODULE_NOT_FOUND`.
 
 The output directory holds generated harnesses and executables, not firmware
 sources. The suite covers the 3.0.5 NTP cache, one-use interleaved cookies,
-holdover, timestamps, ingress/load limits, recovery, GNSS, and restart paths in
-both debug modes. PTP tests cover the restricted L2 parser, bounded follower
-lifecycle, service qualification without PTP holdover, wire headers, shared
+holdover (including zero and short positive durations measured from holdover
+start, and expiry), timestamps, ingress/load
+limits, recovery, GNSS, and restart paths in both debug modes. PTP tests cover
+the restricted L2 parser, bounded follower lifecycle, service qualification with
+and without PTP holdover, wire headers, shared
 transmit handling, recovery-aware ingress, and shared timestamp conversion in
 free-running and legacy PHC modes. MQTT tests parse the actual generated JSON
 for all three protocol modes, including follower snapshots and buffer bounds.
 PPS capture tests enforce same-core MCPWM callback registration while allowing
 cross-core Ethernet activation, and cover optional-loopback failures and
-recovery.
+recovery. Timing-outage tests cover the PPS input pull-down, GNSS-confirmed
+PPS reacquisition, the locked phase limit, both PTP step guards, IPv4 and
+IPv6 NTP software receive timestamp fallback, and Ethernet watchdog deferral
+for timing-state drops.
 
 Leap-second tests cover synthetic insertion/deletion, exact UTC/TAI boundaries,
 NTP repetition/skipping, announcement windows, dynamic offsets, stale/invalid
@@ -254,7 +262,7 @@ This focused suite checks unsigned v2.0 version/control/length fields for every
 outgoing message in optional keyless mode, rejection of signed/tampered input
 before selection or Delay_Resp generation, no PTP task publication for invalid
 policies, and no unsigned resend on signing failure. Link-generation recovery,
-UTC metadata and strict GNSS/no-holdover qualification remain covered. Keys and
+UTC metadata and GNSS/holdover qualification remain covered. Keys and
 crypto failures use isolated public fixtures, not deployment secrets.
 
 To run only the Ethernet/static-IP tests in both debug modes:
@@ -284,6 +292,8 @@ expiry, capacity, solitary/multiple masters, and legacy suppression. The real
 PTP service loop is also driven with controlled queue/time inputs for both
 selection settings and unsigned/mixed/required authentication. It checks
 better/inferior masters, invalid authentication, standby Delay_Resp suppression
-and failover, stale-generation messages, and continued rejection of NTP holdover
-as a PTP time source. Host substitutes for hardware timestamps do not establish
-physical accuracy.
+and failover, stale-generation messages, ranked startup listening restarting
+when reception resumes after a link outage or Ethernet recovery longer than the
+listening interval, and PTP L2 holdover: service continues
+within `ptpL2HoldoverDurationUs` and withdraws when it is 0. Host substitutes
+for hardware timestamps do not establish physical accuracy.

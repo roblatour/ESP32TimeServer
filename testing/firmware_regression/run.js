@@ -51,11 +51,30 @@ write("firmware_under_test.h", [
   section("#define TIMING_LOGI", "// the following is used"),
   section("struct sync_faults_t", "struct sync_state_t"),
   section("static std::atomic<uint32_t> s_ntp_sync_state_sequence", "static constexpr int64_t Sync_Reboot_After_Us"),
+  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
   section("static std::atomic<uint32_t> s_model_seq", "static_assert(PreferIPvX"),
   ...functions.map(fn),
+  fn("static int64_t tai_ns_from_hardware_timestamp("),
+  fn("static uint64_t ntp64_from_hardware_timestamp("),
   section("struct ntp_reply_status_t", "static constexpr size_t ETH_HEADER_SIZE"),
+  fn("static uint64_t ntp_hardware_receive_time("),
+  section("struct pps_edge_filter_t", "static void pps_discipline_task("),
   section("struct tx_delay_estimate_t", "#else\nstatic inline uint64_t compensate_basic_t3"),
 ].join("\n"));
+write("ptp_servo_state_under_test.h",
+  section("static constexpr double ptp_filter_alpha", "// Raw PTP time in ns"));
+write("ptp_servo_update_under_test.h", [
+  fn("static bool ptp_servo_step_allowed("),
+  fn("static void ptp_servo_update("),
+].join("\n"));
+write("hardware_ntp_handlers_under_test.h", [
+  fn("static bool timestamp_is_valid("),
+  fn("static uint64_t read_ntp_timestamp(const uint8_t *packet, size_t offset)\n{"),
+  fn("static esp_err_t process_hardware_ntp_request("),
+  fn("static esp_err_t process_hardware_ipv6_ntp_request("),
+].join("\n"));
+write("ntp_drop_stats_under_test.h",
+  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"));
 write("startup_under_test.h", fn("static bool wait_for_gnss_startup_qualification("));
 write("gnss_app_under_test.h", [
   fn("static void build_candidate_baud_rates("),
@@ -107,6 +126,7 @@ write("stationary_mode_under_test.h", section(
   "\n#if DEBUG_ENABLED\n        char date_string[16]"));
 write("timestamp_under_test.h", [
   section("#define TIMING_LOGI", "// the following is used"),
+  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
   ...[
     "static inline uint64_t ntp64_from_unix_ns(",
     "static uint64_t ntp64_from_tai_ns(",
@@ -118,7 +138,10 @@ write("timestamp_under_test.h", [
     "static bool ptp_write_timestamp(",
   ].map(fn),
 ].join("\n"));
-write("transport_under_test.h", fn("static void ethernet_transport_recovery_task("));
+write("transport_under_test.h", [
+  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  fn("static void ethernet_transport_recovery_task("),
+].join("\n"));
 write("load_under_test.h", [
   section("static constexpr uint32_t NTP_ADMISSION_BURST_REQUESTS", "#ifndef UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED"),
   fn("static bool ntp_load_shedding_active("),
@@ -126,7 +149,10 @@ write("load_under_test.h", [
   fn("static void record_ntp_load_shedding("),
   fn("static bool admit_ntp_request("),
 ].join("\n"));
-write("ingress_under_test.h", fn("static esp_err_t ntp_ethernet_input("));
+write("ingress_under_test.h", [
+  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  fn("static esp_err_t ntp_ethernet_input("),
+].join("\n"));
 write("recovery_constants_under_test.h",
   section("static constexpr uint32_t ETHERNET_RECOVERY_DELAY_MS", "#if NTP_SERVER_ENABLED\nstruct hardware_ntp_request_t"));
 write("recovery_under_test.h", [
@@ -694,7 +720,7 @@ run("cl.exe", ["/nologo", "/W4", "/WX", "/std:c11", "/TC", "/c",
   `/I${out}`, path.join(root, "main", "custom", "ntp_cache.c"), "/Focache.obj"]);
 runNetworkModeTests();
 for (const debug of [0, 1]) {
-  run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
+  run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4505", "/std:c++17",
     `/DDEBUG_ENABLED=${debug}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
     path.join(__dirname, "test.cpp"), "cache.obj", `/Fetests-debug-${debug}.exe`]);
   run(path.join(out, `tests-debug-${debug}.exe`), []);

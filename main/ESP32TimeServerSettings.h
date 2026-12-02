@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.0
+// ESP32 Time Server v4.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -72,8 +72,12 @@ static constexpr char HostName[] = "ESP32TimeServer";
 static constexpr int serialMonitorSpeed = 115200;
 
 // (optional) RGB LED module support; enable support for one module type below at most
-#define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
 #define RBG_LED_WS2812_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
+#define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
+
+// There are two types of KY-016 modules: Common Cathode and Common Anode; the setting below distinguishes which one is being used.
+// Of note: Using the wrong type (Common Cathode instead of Common Anode or vice versa) will not harm the ESP32 or the KY-016, it will only cause the RGB LED to display inverted colours or stay permanently off.
+#define RGB_LED_KY_016_MODULE_TYPE 0 // 0 = Common Cathode; 1 = Common Anode
 
 static constexpr int RGB_LED_Brightness_Percent = 60;
 
@@ -263,8 +267,18 @@ static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
 
 // Unless you know what you are doing, the options below should be left as is
 
-static constexpr int64_t ntpHoldoverDurationUs = 180LL * 1000000LL; // Holdover duration in microseconds (180 seconds)
-static constexpr uint32_t ntpHoldoverDispersionPpm = 200;           // Conservative uncertainty growth while coasting on the learned oscillator rate.
+// Holdover durations during which each service keeps serving on the learned oscillator rate after PPS qualification
+// is lost. Each duration is measured from the moment holdover begins (3.5 seconds after the last accepted PPS).
+// NTP, PTP L2 and PTP L3 UDP are independent. A value of 0 disables holdover for that service: it goes directly to
+// free run (NTP: stratum 16; PTP: stops serving). Any positive value gives that much holdover. Each value must be
+// at most 3596.5 seconds (one hour minus 3.5 seconds).
+// A holdover of 0 disables holdover for that service: it goes directly to free run (NTP: stratum 16; PTP: stops serving).
+
+static constexpr int64_t ntpHoldoverDurationUs = 180LL * 1000000LL;      // NTP holdover duration in microseconds (180 seconds)
+static constexpr int64_t ptpL2HoldoverDurationUs = 180LL * 1000000LL;    // PTP L2 holdover duration in microseconds (180 seconds)
+static constexpr int64_t ptpL3UdpHoldoverDurationUs = 180LL * 1000000LL; // PTP L3 UDP holdover duration in microseconds (180 seconds)
+
+static constexpr uint32_t ntpHoldoverDispersionPpm = 200; // Conservative uncertainty growth while coasting on the learned oscillator rate.
 
 // This project was designed and tested to work with a SparkFun GNSS Receiver Breakout board which uses a u-blox - MAX-M10S module.
 // ( https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html )

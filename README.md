@@ -1,4 +1,4 @@
-# ESP32 NTP and PTP Stratum 1 Time Server (version 4.0)
+# ESP32 NTP and PTP Stratum 1 Time Server (version 4.1)
 
 An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 
@@ -11,46 +11,33 @@ An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 This project was born with a simple goal: create a low-budget, **Stratum 1
 Network Time Protocol (NTP) time server** with no need for periodic
 OS updates. Rather just set it up and let it do its job.  Recently
-the project has been enhanced to additionally support 
-**L2 and L3 UDP Multicast Precision Time Protocol (PTP)**.
+the project has been enhanced to support 
+**L2 and L3 UDP Multicast Precision Time Protocol (PTP)** too.
 
 ![ESP32 Time Server](./PCB/photo01.jpg)
 
 ---
 ## Key Features
 
-- **Stratum 1 Time Server** — ESP32TimeServer uses a **GNSS (North America & Europe) receiver** as its time source, 
-making it a true Stratum 1 server - meaning it gets its time directly from satellites
-rather than from another server. Every device on your home network can then
-synchronize to it for highly accurate local time.
-- **NTP and PTP** — the program relays time, individually or in any combination, using 
-Network Time, Precision Time Layer 2 (L2), and/or Precision Time Layer 3 (L3) UDP Multicast protocols
-- **Sub-millisecond accuracy** — Pulse per second hardware events are used to discipline the time reference 
-- **Hardware timestamping** — hardware time stamping is used to greatly improve precision reporting across a network
-- **Authentication support** — NTPv4 symmetric-key and PTP L2 authentication - as 
-well as mixed modes (i.e. enforced or not) - are supported
-- **Modern hardware** — fully vetted on the ESP32-S31 Function CoreBoard-1 (preview) with Gigabit Ethernet, and on the 
-Waveshare ESP32-P4 Ethernet board series with 100 Megabit Ethernet
-- **Flexible GNSS module support** — it works best with the ublox MAX-M10S GNSS receiver, but also supports the non-ublox
- GT-U16 GNSS receiver
-- **Easy network setup** — the program supports a DHCP-assigned or static IP address, and the default or 
-customized MAC address
-- **Monitoring and smart-home integration** — the program provides for MQTT reporting and the queuing of messages
-when the broker is down, with [Home Assistant setup instructions](./HomeAssistant/README.md) also available
-- **Over-the-Ethernet firmware updates** — program updates may be managed over your network so the hardware 
-can be easily deployed in hard to get at places
-- **Optional LCD, RGB LED, and button** — a 4×20 I²C LCD, WS2812/KY-016 RGB LED, and up time / reset button can, 
-but don't have to be, included in the hardware setup (in any combination)
-- **Extensive testing tools** - health check, firmware regression, memory leak, drift, jitter, server alignment,
-and RFC9769 compliance testing write-ups / tools are included  
-- **Companion tools** for configuring a Windows w32time client for NTP or PTP L3, and for Over the Ethernet updates
-are included 
-- **Companion projects** — companion Github projects include: an [ESP32-P4 hardware based NTP and PTP testing tool](https://github.com/roblatour/ESP32TimeServerTester), example ESP32-P4/S31 PTP Followers for
-[PTP L2](https://github.com/roblatour/ESP32PTPL2Follower) and 
-[PTP L3 UDP Multicast](https://github.com/roblatour/ESP32PTPL3Follower), and a
+-	ESP32TimeServer is a **Stratum 1** time server that uses a GNSS receiver to pull precise time directly from **North American and European satellites**
+-	**Pulse per second** hardware events provide for ongoing sub-millisecond accuracy
+-	The program relays time to devices on your network using individually, or in any combination, **Network Time (NTP v3/4/Interleaved), Precision Time Layer 2 (L2), or Precision Time Layer 3 (L3) UDP Multicast protocols**
+-	It supports **NTPv4 symmetric-key and PTP L2 authentication**
+-	**Hardware time stamping** greatly improves precision reporting across a network
+-	IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or customized MAC address are all supported
+-	**MQTT reporting** is provided along with the queuing of messages when the broker is down
+- **Home Assistant** [integration instructions](./HomeAssistant/README.md) also available
+-	Firmware updates may be managed over your network so the hardware can be deployed in hard to get at places and updated remotely
+-	It has been fully tested on **Espressif's ESP32-S31 Function CoreBoard-1** (Gigabit Ethernet) and **Waveshare's ESP32-P4 Ethernet series development boards** (100 Megabit Ethernet)
+-	It is designed to work best with the **ublox MAX-M10S GNSS receiver**, but  also supports **other ublox receivers**, **compatible ublox receivers**, and the (non-ublox compatible) **GT-U16 GNSS** receiver 
+-	A 4×20 I²C **Liquid Crystal Display** (LCD), WS2812/KY-016 **RGB LED**, and **up time / reset button** may also be included in the hardware setup
+-	Extensive testing tools and documentation covering health checks, firmware regression, memory leak, drift, jitter, server alignment, and RFC9769 compliance testing are included
+-	Companion tools for configuring a Windows w32time client for NTP or PTP L3, and for Over the Ethernet updates are included
+- Companion Github projects include: example ESP32-P4/S31 PTP Followers for [PTP L2](https://github.com/roblatour/ESP32PTPL2Follower) and 
+[PTP L3 UDP Multicast](https://github.com/roblatour/ESP32PTPL3Follower), an [ESP32-P4 hardware based NTP and PTP testing tool](https://github.com/roblatour/ESP32TimeServerTester) and a 
 [Windows based NTP stress testing tool](https://github.com/roblatour/TimeServerStressTest)
-- **Open and maintainable** — all code for this project and the companion projects above are licensed as MIT.  The source for this project is written in C++ on ESP-IDF using FreeRTOS tasks (with no Arduino dependencies) and fully included in this repository 
-- **3D-printable files** — for a variety of cases configurations also included in this repository and/or linked 
+- All the code for this project and its companion projects (above) are licensed as MIT. The source for this project is written in C++ on ESP-IDF using FreeRTOS tasks (with no Arduino dependencies) and fully included in this repository
+- **3D-printable files** for a variety of cases configurations also included in this repository and/or linked 
 to at [printables.com](https://www.printables.com/@RobLatour_54648/models)
   
 
@@ -62,19 +49,19 @@ to at [printables.com](https://www.printables.com/@RobLatour_54648/models)
 
 
 
-| Qty | Item                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | WaveShare [ESP32-P4-ETH](https://www.waveshare.com/esp32-p4-eth.htm?sku=32086) or [ESP32-P4-WIFI6-ETH](https://www.waveshare.com/esp32-p4-wifi6-poe-eth.htm?sku=32832) development board (with or without optional PoE) or the experimental [ESP32-S31 Function CoreBoard-1](https://www.aliexpress.com/item/1005013174212520.html).                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 1   | GPS/GNSS module Recommened: [SparkFun GNSS Receiver Breakout - MAX-M10S (Qwiic)](https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html?affiliate_code=dW1O7LlPwh&referring_service=link).  Additionally, one project user reported using this [MAX-M10N board](https://canada.newark.com/mikroelektronika/mikroe-6786/add-on-brd-microbus-compatible/dp/09AN2199) just fine.  Beyond that, support for the [GT U16](https://www.aliexpress.com/item/1005008288311771.html) has been added in version 2.9 - this receiver offers superior reception when coupled with the right antenna (see notes below).  Additionally, while some lower-cost generic modules UBlox compliant receivers are supported, those without a PPS pin are not. |
-| 1   | GPS/GNSS antenna with SMA connector ([SparkFun GPS/GNSS Magnetic Mount Antenna - 3m (SMA)](https://www.sparkfun.com/products/14986?affiliate_code=dW1O7LlPwh&referring_service=link)). Alternatively the GT U16 with an L1/L5 antenna offers superior reception.  However, in my testing I used the [3M SMA W70C](https://www.aliexpress.com/item/1005008421771962.html?spm=a2g0o.order_list.order_list_main.11.7a7f1802GCXbvZ) L1/L2/L5 antenna an [IPEX to SMA adapter](https://s.click.aliexpress.com/e/_c31hthKJ) and got very good results (I have the antenna bundled with the GT U16 (link above) on order and when I get it and test it I will update this page).                                                                                       |
-| 1   | _(Optional)_ RGB LED: KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex)) or WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 1   | _(Optional)_ 4×20 I²C LCD display with HD44780 controller with PCF8574 I²C backpack ([AliExpress](https://www.aliexpress.com/item/1005006829045609.html))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| 1   | _(Optional)_ Momentary push button for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 1   | _(Optional)_ USB C extension cable (with right angle end) ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx))   + two M3*8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 1   | _(Optional)_ TF Card Reader (only needed for the ESP32-S31 Functional Coreboard-1; the WaveShare ESP32-P4-ETH series boards have a built in TF Card Reader) ([AliExpress](https://s.click.aliexpress.com/e/_c34w6E9D))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 1   | _(Optional)_ TF Card, formatted as FAT32, if you're using MQTT and want a larger queue, kept through power loss, should broker communications be down                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| —   | Miscellaneous: Ethernet cable, [female dupont connection wires](https://s.click.aliexpress.com/e/_c3UwFX2R), small 4" .1" zip ties, solder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| —   | A PoE-capable switch, PoE injector, **or** USB-C power supply and USB-C cable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Qty | Item                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | **ESP32 Development Board:** WaveShare [ESP32-P4-ETH](https://www.waveshare.com/esp32-p4-eth.htm?sku=32086) or [ESP32-P4-WIFI6-ETH](https://www.waveshare.com/esp32-p4-wifi6-poe-eth.htm?sku=32832) (with or without optional PoE), or the [ESP32-S31 Function CoreBoard-1](https://www.aliexpress.com/item/1005013174212520.html).                                                                                                                                                                                                                                                                                                                                                                                                |
+| 1   | **GNSS module:** Recommended [SparkFun GNSS Receiver Breakout - MAX-M10S (Qwiic)](https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html?affiliate_code=dW1O7LlPwh&referring_service=link) or the [MAX-M10N board](https://canada.newark.com/mikroelektronika/mikroe-6786/add-on-brd-microbus-compatible/dp/09AN2199).  Also supported is the [GT-U16](https://www.aliexpress.com/item/1005008288311771.html) which offers superior reception when coupled with the right antenna (see notes below) but does not support stationary mode (which provides for improved time accuracy).  Additionally, while some lower-cost generic UBlox-compliant receivers are supported, those without a PPS pin are not. |
+| 1   | **GNSS antenna with SMA connector:** Recommended [SparkFun GPS/GNSS Magnetic Mount Antenna - 3m (SMA)](https://www.sparkfun.com/products/14986?affiliate_code=dW1O7LlPwh&referring_service=link). Alternatively the GT-U16 with an L1/L5 antenna offers superior reception; the [3M SMA W70C](https://s.click.aliexpress.com/e/_c4C3ftJb) L1/L2/L5 antenna and [IPEX to SMA adapter](https://s.click.aliexpress.com/e/_c31hthKJ) provides very good results, and the antenna bundled with the GT-U16 (or sold seperately) provides good results.                                                                                                                                                                                   |
+| 1   | _(Optional)_ **RGB LED:**  Recommeded WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html)) or the KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex))                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 1   | _(Optional)_ 4×20 I²C LCD display with HD44780 controller with PCF8574 I²C backpack (3.3v) ([AliExpress](https://www.aliexpress.com/item/1005006829045609.html))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| 1   | _(Optional)_ Momentary push button for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 1   | _(Optional)_ USB C extension cable (with right angle end) ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx)) + two M3*8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| 1   | _(Optional)_ TF Card Reader (only needed for the ESP32-S31 Functional Coreboard-1; the WaveShare ESP32-P4-ETH series boards have a built in TF Card Reader) ([AliExpress](https://s.click.aliexpress.com/e/_c34w6E9D))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 1   | _(Optional)_ TF Card, formatted as FAT32, if you're using MQTT and want a larger queue, kept through power loss, should broker communications be down                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| —   | Miscellaneous: Ethernet cable, [female Dupont connection wires](https://s.click.aliexpress.com/e/_c3UwFX2R), small 4" .1" zip ties, solder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| —   | A PoE-capable switch, PoE injector, **or** USB-C power supply and USB-C cable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 
 
@@ -88,15 +75,16 @@ to at [printables.com](https://www.printables.com/@RobLatour_54648/models)
 > PoE injector) issue. In this case try a different USB charger or PoE injector, 
 > being careful to always use only one power-supply at a time.
 
-_(Also Optional)_ To cut down on wiring a PCB can be used. One designed
+_(Optional)_ To cut down on wiring a PCB can be used. One designed
 to work within this project's 3D printed enclosure is available in the
-[`PCB`](./PCB) folder. If your interested, please review the `Readme.md` file in
+[`PCB`](./PCB) folder. If your interested, please review the 
+[Readme.md](./PCB/Readme.md) file in
 that folder for more information.
 
 ## 3D Printed Case
 
-Various downloadable 3D printable enclosures, designed for use with either the 
-WaveShare ESP32-P4 series of boards (with our without a POE hat) or the Espressif
+Various downloadable 3D printable enclosures, designed for use with either  
+WaveShare's ESP32-P4 series of boards (with our without a POE hat) or Espressif's
 ESP32-S31 Functional CoreBoard-1, are included in the
 [`3D printable case/`](./3D%20printable%20case/) folder.  Different models
 are designed to work with different hardware combinations. Additional user
@@ -104,101 +92,48 @@ contributions are welcome.
 
 ## Wiring
 
-#### GPS module → ESP32-P4-ETH _(mandatory)_
+### ESP32-P4-ETH Series Wiring 
 
-| GPS pin | ESP32-P4-ETH pin |
-| ------- | ---------------- |
-| GND     | GND              |
-| VCC     | 3V3              |
-| PPS     | GPIO 20          |
-| TXD     | GPIO 21 (RX)     |
-| RXD     | GPIO 22 (TX)     |
+| Peripheral connection                  |                     | GPIO      |
+| -------------------------------------- | ------------------- | --------- |
+| GNSS receiver RX                       |                     | 22        |
+| GNSS receiver TX                       |                     | 21        |
+| GNSS PPS input                         |                     | 20        |
+| _(optional)_ LCD SDA                   |                     | 8         |
+| _(optional)_ LCD SCL/SLC               |                     | 7         |
+| _(optional)_ Uptime/reset button       |                     | 3         |
+| _(optional)_ Onboard WS2812 RGB LED    | 470&Omega; resistor | 4         |
+| _(optional)_ KY-016 blue / green / red |                     | 4 / 5 / 6 |
 
-**Pro Tip:** (Optionally) Adding a capacitor between the GNSS module's Vcc and GND power pins,
-placed as close as possible to those pins, can improve GNSS power supply stability. Use a
-100nf (aka 0.1μf, aka 104) ceramic capacitor, rated at least 50v, 
-such as [this one](https://www.aliexpress.com/item/1005004469852680.html).
+Please also see the section below entitled: 
+**Wiring for both the ESP32-P4-ETH Series and ESP32-S31 Function CoreBoard 1**.
 
-**Important:**
- 
-Some GNSS receivers and breakout boards provide a 3.3v PPS (Pulse-Per-Second) output pin
-while others provide a 5v PPS output pin.
-
-1. Only connect a 3.3v PPS pin to an ESP32 GPIO pin, never connect a 5v PPS pin to an ESP32 GPIO pin
-
-2. For the wire between the ESP32-P4's GPIO pin and the GNSS Receiver's PPS pin
-use as short and as well connect wire as possible; a standard copper Dupont wire
-will be fine assuming its gauge is between 24 AWG and 28 AWG
-
-3. The GNSS GND must be connected to the ESP32 GND
- 
- 
-Also of note, the above PPS, TX, and RX pin selections were changed in version 2.4 for better
-forward and backward compatibility between revisions of the ESP32-P4 chip.
-However, if an earlier version of the software has been working fine for you
-then you may be able to use the old pin specifications if you want to avoid
-rewiring your project. Please see the ESP32TimeServerSettings.h file for more
-information.
-
-#### Up time / Reset button → ESP32-P4-ETH _(optional)_
-
-| Button             | ESP32-P4-ETH pin |
-| ------------------ | ---------------- |
-| One terminal       | GND              |
-| The other terminal | GPIO 3           |
-
-
-#### WS2812 RGB LED _(optional)_
-
-| LCD pin |                     | ESP32-P4-ETH pin |
-| ------- | ------------------- | ---------------- |
-| GND     |                     | GND              |
-| DI      | 470&Omega; resistor | GPIO 4           |
-| 5v      |                     | V5 / VBUS        |
-> **Important** with the WS2812 a 470&Omega; resistor is require between the DI and GPIO 4 pin
-
-#### KY-016 RGB LED _(optional)_
-
-| LCD pin | ESP32-P4-ETH pin |
-| ------- | ---------------- |
-| GND     | GND              |
-| BLUE    | GPIO 4           |
-| GREEN   | GPIO 5           |
-| RED     | GPIO 6           |
-
-#### LCD 2004 (HD44780 + PCF8574 I²C backpack) → ESP32-P4-ETH _(optional)_
-
-| LCD pin | ESP32-P4-ETH pin |
-| ------- | ---------------- |
-| GND     | GND              |
-| VCC     | 3V3              |
-| SLC/SCL | GPIO 7           |
-| SDA     | GPIO 8           |
-
-Refer to the pin definitions in
-[`main/ESP32TimeServerSettings.h`](./main/ESP32TimeServerSettings.h).
-
-#### ESP32-S31 Function CoreBoard 1 wiring
+### ESP32-S31 Function CoreBoard 1 Wiring
 
 The following are GPIO numbers and the board's corresponding J2 header pin numbers,
 **Note board silk screen numbering (J2 pins) do not correspond with the GPIO pin numbering**:
 
-| Peripheral connection              | S31 GPIO     | J2 pin       |
-| ---------------------------------- | ------------ | ------------ |
-| GNSS receiver RX (MCU TX)          | 22           | D2           |
-| GNSS receiver TX (MCU RX)          | 21           | D1           |
-| GNSS PPS input                     | 20           | D0           |
-| LCD SDA                            | 38           | 22           |
-| LCD SCL                            | 39           | 21           |
-| Uptime/reset button                | 40           | 19           |
-| Onboard addressable LED            | 60           | 6            |
-| Optional KY-016 blue / green / red | 46 / 47 / 48 | 16 / 13 / 14 |
+| Peripheral connection                  | S31 GPIO     | J2 pin       |
+| -------------------------------------- | ------------ | ------------ |
+| GNSS receiver RX                       | 22           | D2           |
+| GNSS receiver TX                       | 21           | D1           |
+| GNSS PPS input                         | 20           | D0           |
+| _(optional)_ LCD SDA                   | 38           | 22           |
+| _(optional)_ LCD SCL                   | 39           | 21           |
+| _(optional)_ Uptime/reset button       | 40           | 19           |
+| _(optional)_ Onboard WS2812 RGB LED    | 60           | 6            |
+| _(optional)_ KY-016 blue / green / red | 46 / 47 / 48 | 16 / 13 / 14 |
 
-Use a common ground and **3.3 V** GNSS UART and PPS signals. Keep the PPS wire
-short. 
-**Only ever connect the LCD to a 3.3v power pin - never 5v.**  
+####  _(optional)_ external WS2812 RGB LED
 
-#### Optional external SPI TF card reader (S31)
+An external WS2812 RGB LED may be used in place of the onboard WS2812 RGB LED.
+
+To do this change the pin definition from 60 to 61 and use a 
+470&Omega; resistor. For more information, please see the section 
+**Wiring for both the ESP32-P4-ETH Series and ESP32-S31 Function CoreBoard 1**
+below.
+ 
+####  _(optional)_ external SPI TF card reader (S31)
 
 Use a reader designed for **3.3 V power and 3.3 V SPI signals**, with a FAT32
 microSD/TF card. This add-on provides the same persistent MQTT backlog as the
@@ -214,7 +149,13 @@ LED options, Ethernet, and internal PPS loopback retain their existing pins.
 | MISO/MOSO  | GPIO3          |
 | GND        | GND            |
 
+
 **Only ever connect the Card Reader to a 3.3v power pin - never 5v.**
+
+`MOSO` is sometimes a misprint for **MISO** (reader output, MCU input);
+confirm this in the reader's documentation.
+
+Keep the connecting wires to the TF Card reader short.
 
 **Power sharing:** If you are designing a setup with an LCD and external
 TF card reader and only one 3V3 header pin is available, after using 
@@ -222,14 +163,39 @@ the first for the GNSS receiver, then you can used a connecting
 wire from the remaining 3v3 header pin that splits and goes to the 
 power in for both the LCD and TF card reader.
 
-`MOSO` is sometimes a misprint for **MISO** (reader output, MCU input);
-confirm this in the reader's documentation. 
+### Wiring for both the ESP32-P4-ETH Series and ESP32-S31 Function CoreBoard 1
 
-Keep the connecting wires to the TF Card reader short.
+1. **Important:**  Some GNSS receivers and breakout boards provide a 3.3v PPS
+(Pulse-Per-Second) output pin while others provide a 5v PPS output pin.
 
-Insert the card before power-on; mounting is attempted once at startup.
-An absent, non-FAT32, or unusable card falls back to the existing RAM queue
+>1.1 **Only** connect a 3.3v PPS pin to an ESP32 GPIO pin, **never** connect a 5v PPS 
+pin to an ESP32 GPIO pin
+
+>1.2 For the wire between the ESP32-P4's GPIO pin and the GNSS Receiver's PPS pin
+use as short and as well connect wire as possible; a standard copper Dupont wire
+will be fine assuming its gauge is between 24 AWG and 28 AWG
+
+>1.3 The GNSS GND must be connected to the ESP32's GND
+
+2. **Important** for power **only** connect the LCD and/or KY-016 to 3.3v, **never** 5v
+
+3. **Important** An external WS2812 connects to the ESP32's 5v power pin.
+Because of this it is **very important** to connect a 470&Omega; resistor
+between the ESP32's GPIO pin and the WS2812's DI pin.
+
+4. All components above require a connection to any GND pin on the ESP32
+
+5. Pin definitions above are set in
+[`main/ESP32TimeServerSettings.h`](./main/ESP32TimeServerSettings.h).
+   
+6. If using the TF Card Reader, insert the card before power-on; mounting is attempted
+once at startup. An absent, non-FAT32, or unusable card falls back to the existing RAM queue
 without formatting the card.
+
+7. **Pro Tip:** (Optionally) Adding a capacitor between the GNSS module's 3.3v and GND power pins,
+placed as close as possible to those pins, can improve GNSS power supply stability. Use a
+100nf (aka 0.1μf, aka 104) ceramic capacitor, rated at least 50v, 
+such as [this one](https://www.aliexpress.com/item/1005004469852680.html).
 
 ---
 
@@ -307,7 +273,7 @@ cd ESP32TimeServer
 
 ### Setup Step 2 - Configuration
 
-All user-configurable settings — GPIO pins, GPS options, LCD options, button
+All user-configurable settings — GPIO pins, GNSS options, LCD options, button
 support, time zone, etc. — are centralized in:
 
 ```plaintext
@@ -315,11 +281,8 @@ main/ESP32TimeServerSettings.h
 ```
 
 Edit this file to match your desired hardware setup before building. The
-ESP-IDF target selected by the build profile chooses the P4 or S31 GPIO branch
-automatically; no separate board-name string selects the compiler target.
-For a UART console, `serialMonitorSpeed` sets its baud rate. USB Serial/JTAG
-does not use this value; UART1 is reserved for the GNSS receiver and cannot be
-selected as the console.
+ESP-IDF target selected by the build profile (more on this below) chooses 
+the GPIO pins to be used by the ESP32 automatically.
 
 > **Note:** The settings file indicates whether certain features are enabled.
 > These include support for an Uptime/Restart Button, a Liquid Crystal Display,
@@ -424,7 +387,7 @@ bypass those checks.
 
 ## Setting up your network / systems to make use of ESP32 Time Server
 
-To make use of ESP32TimeServer on your network /systems please see [`here`](misc/setup.md)
+To make use of ESP32TimeServer on your network / systems please see [`here`](misc/Setup.md)
 
 ---
 

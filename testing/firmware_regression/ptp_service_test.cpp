@@ -39,7 +39,13 @@ static constexpr unsigned pdMS_TO_TICKS(unsigned value) { return value; }
 struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
 struct ntp_reply_status_t { uint8_t stratum = 1; bool holdover = false; };
 static ntp_reply_status_t s_status;
-static ntp_reply_status_t get_ntp_reply_status() { return s_status; }
+static int64_t ptpL2HoldoverDurationUs = 180000000;
+static int64_t s_requested_holdover_us = -1;
+static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us)
+{
+    s_requested_holdover_us = holdover_duration_us;
+    return s_status.holdover && holdover_duration_us <= 0 ? ntp_reply_status_t{16, false} : s_status;
+}
 static std::atomic<bool> s_ethernet_connected{true}, s_ptp_clock_ready{true};
 static std::atomic<bool> s_ethernet_recovery_in_progress{false};
 static std::atomic<bool> s_model_valid{true}, s_model_rate_valid{true}, s_ptp_comp_valid{true};
@@ -156,6 +162,8 @@ struct ServiceEvent
     bool deliver = false;
     bool recovery = false;
     bool holdover = false;
+    int link = -1; // 0 = disconnect (invalidates the generation), 1 = reconnect
+    int ethernet_recovery = -1;
 };
 struct TaskComplete {};
 static std::vector<ServiceEvent> s_events;
@@ -170,6 +178,14 @@ static int xQueueReceive(QueueHandle_t, void *output, unsigned)
     s_status.holdover = event.holdover;
     if (event.recovery)
         s_ptp_clock_generation.fetch_add(2);
+    if (event.link >= 0)
+    {
+        s_ethernet_connected = event.link != 0;
+        if (event.link == 0)
+            s_ptp_clock_generation.fetch_add(2);
+    }
+    if (event.ethernet_recovery >= 0)
+        s_ethernet_recovery_in_progress = event.ethernet_recovery != 0;
     if (!event.deliver)
         return 0;
     std::memcpy(output, &event.received, sizeof(event.received));
@@ -245,6 +261,41 @@ static void run_service(std::vector<ServiceEvent> events)
     }
 }
 
+// Ranked startup listening must restart when frames can be received again, not when the outage began: a link
+// loss or Ethernet recovery longer than the listening interval must not let the server serve before it has
+// requalified a better master that is still announcing.
+static void test_listening_after_receive_outage(bool sign)
+{
+    const auto current = [sign](int64_t now_us, uint16_t sequence) {
+        auto event = announce_event(now_us, sequence, sign);
+        event.received.clock_generation = 4;
+        return event;
+    };
+    ServiceEvent link_down{7000000};
+    link_down.link = 0;
+    ServiceEvent link_up{20000000};
+    link_up.link = 1;
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down,
+                 {12000000}, link_up, {20500000}, current(21000000, 3), current(21500000, 4), {25000000}});
+    for (const int64_t sent_us : s_transmit_times)
+        assert(!PTP_L2_MASTER_SELECTION_ENABLED || sent_us < 20000000);
+    assert(!s_ptp_service_active);
+
+    ServiceEvent recovery_start{20000000};
+    recovery_start.link = 1;
+    recovery_start.ethernet_recovery = 1;
+    ServiceEvent recovery_end{26000000};
+    recovery_end.ethernet_recovery = 0;
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down,
+                 recovery_start, {25000000}, recovery_end, {26500000}, current(27000000, 3),
+                 current(27500000, 4), {30000000}});
+    for (const int64_t sent_us : s_transmit_times)
+        assert(!PTP_L2_MASTER_SELECTION_ENABLED || sent_us < 20000000);
+    assert(!s_ptp_service_active);
+    s_ethernet_connected = true;
+    s_ethernet_recovery_in_progress = false;
+}
+
 static void test_service_election()
 {
     const bool sign = signed_mode();
@@ -278,11 +329,17 @@ static void test_service_election()
                  {7000000, {}, false, true}, announce_event(8000000, 3, sign),
                  announce_event(10000000, 4, sign), {11000000}});
     assert((s_ptp_service_active.load() != 0) == bool(PTP_L2_MASTER_SELECTION_ENABLED));
+    test_listening_after_receive_outage(sign);
     ServiceEvent holdover{4000000};
     holdover.holdover = true;
+    ptpL2HoldoverDurationUs = 0;
     run_service({holdover});
     assert(!s_ptp_service_active && s_transmit_times.empty());
     assert(s_status.stratum == 1 && s_status.holdover);
+    ptpL2HoldoverDurationUs = 180000000;
+    run_service({holdover});
+    assert(s_ptp_service_active && !s_transmit_times.empty());
+    assert(s_requested_holdover_us == ptpL2HoldoverDurationUs);
 }
 
 static void test_linuxptp_delay_exchange()
@@ -335,18 +392,19 @@ int main()
     assert(start_ptp_l2_service() && s_task_creations == 1 && s_ptp_l2_worker_ready);
     const unsigned startup_warnings = s_fixture_warning_logs;
     const bool authenticated = signed_mode();
-    assert(ptp_time_qualified());
+    assert(ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_status.holdover = true;
-    assert(!ptp_time_qualified());
+    assert(ptp_time_qualified(ptpL2HoldoverDurationUs));
+    assert(!ptp_time_qualified(0));
     s_status.holdover = false;
     s_status.stratum = 16;
-    assert(!ptp_time_qualified());
+    assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_status.stratum = 1;
     s_model_rate_valid = false;
-    assert(!ptp_time_qualified());
+    assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_model_rate_valid = true;
     s_ptp_comp_valid = false;
-    assert(!ptp_time_qualified());
+    assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_ptp_comp_valid = true;
     uint8_t frame[PTP_L2_TX_FRAME_SIZE]{};
     ptp_l2_build_frame(frame, 0, 0x1234, PTP_L2_EVENT_SIZE);
@@ -369,10 +427,10 @@ int main()
         assert(frame[21] == 0x0c && frame[59] == 37 + change);
     }
     s_timescale_requalification_required = true;
-    assert(!ptp_time_qualified());
+    assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_timescale_requalification_required = false;
     s_leap_state.publish({});
-    assert(!ptp_time_qualified());
+    assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     for (const int64_t utc : {timescale::CONTINUOUS_UTC_START - 1, timescale::CONTINUOUS_UTC_START,
                              timescale::BULLETIN_EXPIRES_UTC + 86400})
     {
@@ -380,7 +438,7 @@ int main()
         assert(timescale::select_leap_seconds(utc, esp_timer_get_time(), {}, {}, policy));
         s_leap_state.publish(policy);
         s_test_tai_seconds = static_cast<time_t>(utc + 37);
-        assert(ptp_time_qualified());
+        assert(ptp_time_qualified(ptpL2HoldoverDurationUs));
         ptp_l2_build_frame(frame, 11, 3, PTP_L2_ANNOUNCE_SIZE);
         assert(frame[21] == 0x0c && frame[59] == 37);
     }
@@ -400,7 +458,7 @@ int main()
         assert(s_last_transmit_length == 60 && s_last_transmit[15] == 2);
     s_ethernet_recovery_in_progress = true;
     assert(!ptp_l2_transmit(frame, PTP_L2_EVENT_SIZE, sizeof(frame)));
-    assert(s_transmits == 1 && !ptp_time_qualified());
+    assert(s_transmits == 1 && !ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_ethernet_recovery_in_progress = false;
     s_ptp_l2_queue = reinterpret_cast<void *>(1);
     s_ptp_l2_worker_ready = true;

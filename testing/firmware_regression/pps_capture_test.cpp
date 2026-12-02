@@ -20,6 +20,7 @@ static constexpr int ESP_ERR_INVALID_STATE = 1;
 static constexpr int CHIP_ESP32P4 = 4;
 static constexpr int CHIP_ESP32S31 = 31;
 static constexpr int MCPWM_CAPTURE_CLK_SRC_DEFAULT = 0;
+static constexpr int GPIO_PULLDOWN_ONLY = 2;
 static constexpr uint32_t PPS_CAPTURE_RESOLUTION_HZ = 80000000;
 static constexpr int PPSPin = 33;
 static int PTPPPSLoopbackPin = 54;
@@ -55,7 +56,7 @@ static std::atomic<bool> s_ptp_loopback_active{false};
 static Channel channels[2];
 static int timer;
 static int core, interrupt_core, model, revision, allocations, registrations, enables, deletions, warnings;
-static int output_calls;
+static int output_calls, pull_mode_calls;
 static uint32_t capture_resolution;
 static bool reserved_output, pad_input, fail_allocation, fail_registration, fail_enable, fail_frequency;
 
@@ -124,6 +125,12 @@ static esp_err_t esp_eth_mac_set_pps_out_freq(esp_eth_mac_t *, int frequency)
     return fail_frequency ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 static esp_err_t gpio_input_enable(gpio_num_t) { pad_input = true; return ESP_OK; }
+static esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode)
+{
+    assert(pin == PPSPin && mode == GPIO_PULLDOWN_ONLY && allocations == 1 && enables == 0);
+    ++pull_mode_calls;
+    return ESP_OK;
+}
 
 #include "pps_capture_under_test.h"
 
@@ -135,7 +142,7 @@ static void reset()
     s_pps_capture_channel = s_ptp_pps_capture_channel = nullptr;
     s_ptp_pps_capture_enabled = s_ptp_pps_output_configured = false;
     s_ptp_loopback_active.store(false);
-    core = allocations = registrations = enables = deletions = warnings = output_calls = 0;
+    core = allocations = registrations = enables = deletions = warnings = output_calls = pull_mode_calls = 0;
     interrupt_core = -1;
 #if CONFIG_IDF_TARGET_ESP32P4
     model = CHIP_ESP32P4;
@@ -172,7 +179,7 @@ int main()
     {
         assert(!ptp_pps_output_available({CHIP_ESP32P4, 300}));
         setup_pps_input();
-        assert(s_ptp_pps_capture_channel == nullptr && warnings == 1);
+        assert(s_ptp_pps_capture_channel == nullptr && warnings == 1 && pull_mode_calls == 1);
         std::puts("PASS: P4 pre-v3 build cannot activate loopback on a newer chip");
         return 0;
     }
@@ -183,7 +190,7 @@ int main()
     assert(!ptp_pps_output_available({CHIP_ESP32P4, 300}));
 #endif
     setup_pps_input();
-    assert(registrations == 2 && interrupt_core == 0 && !channels[1].enabled);
+    assert(registrations == 2 && interrupt_core == 0 && !channels[1].enabled && pull_mode_calls == 1);
     core = 1;
     setup_ptp_pps_loopback(&mac);
     assert(s_ptp_loopback_active.load() && pad_input && enables == 2 && warnings == 0);

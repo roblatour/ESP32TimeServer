@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -12,6 +13,8 @@
 using EventBits_t = uint32_t;
 static constexpr EventBits_t ETH_GOT_IP_BIT = 1;
 #include "recovery_constants_under_test.h"
+static constexpr int64_t ntpHoldoverDurationUs = 120000000;
+static void log_timing_state_transition(const char *, int64_t, int8_t &, bool = false) {}
 static std::atomic<uint32_t> s_ntp_input_count{0};
 static std::atomic<uint32_t> s_ethernet_rx_frames{0};
 static std::atomic<int64_t> s_last_ntp_response_us{0}, s_first_ntp_input_us{0}, s_last_ntp_input_us{0};
@@ -41,6 +44,8 @@ static unsigned s_iterations = 0;
 static bool s_jump = false, s_disconnect = false, s_restore = false, s_active_input = false;
 static bool s_rx_active = false, s_recovered_then_dead = false;
 static bool s_active_replies = false, s_sustained_shedding = false, s_disconnect_during_recovery = false;
+static bool s_timing_drops = false, s_software_replies = false;
+static unsigned s_watchdog_deferrals = 0, s_verification_deferrals = 0;
 static int64_t s_restart_us = 0, s_recovery_duration_us = 0;
 struct SimulationDone {};
 struct Restart { std::string reason; };
@@ -49,9 +54,40 @@ static void controlled_restart(const char *reason)
     s_restart_us = s_now_us;
     throw Restart{reason};
 }
+static void vTaskDelay(uint32_t ms);
+static std::vector<int64_t> s_attempts;
+static ethernet_recovery_result_t s_result = ethernet_recovery_result_t::no_ip;
+static ethernet_recovery_result_t recover_ethernet_with_timeout()
+{
+    s_attempts.push_back(s_now_us);
+    s_now_us += s_recovery_duration_us;
+    if (s_disconnect_during_recovery)
+    {
+        s_physical_link = physical_link_status_t::down;
+        s_ethernet_connected = false;
+        s_last_physical_link_down_us = s_now_us;
+    }
+    if (s_result == ethernet_recovery_result_t::recovered)
+        s_hw_tx_timestamp_recovery_requested = false;
+    if (s_recovered_then_dead && s_attempts.size() > 1)
+        return ethernet_recovery_result_t::receive_unavailable;
+    return s_result;
+}
+template <typename... Args> static void log_message(const char *, const char *text, Args...)
+{
+    const std::string message{text};
+    if (message == "Ethernet watchdog recovery deferred: timing-state drops")
+        ++s_watchdog_deferrals;
+    if (message == "Ethernet recovery verification deferred: timing-state drops")
+        ++s_verification_deferrals;
+}
+#define ESP_LOGW(...) log_message(__VA_ARGS__)
+static const char *TAG = "test";
+#include "transport_under_test.h"
+
 static void vTaskDelay(uint32_t ms)
 {
-    if (++s_iterations > 300)
+    if (++s_iterations > 1400)
         throw SimulationDone{};
     s_now_us += s_jump ? 200000000 : static_cast<int64_t>(ms) * 1000;
     s_jump = false;
@@ -86,29 +122,11 @@ static void vTaskDelay(uint32_t ms)
     }
     if (s_sustained_shedding)
         s_last_load_shedding_us = s_now_us;
+    if (s_timing_drops)
+        s_last_ntp_timing_drop_us = s_now_us;
+    if (s_software_replies)
+        s_last_ntp_software_reply_us = s_last_ntp_response_us = s_now_us;
 }
-static std::vector<int64_t> s_attempts;
-static ethernet_recovery_result_t s_result = ethernet_recovery_result_t::no_ip;
-static ethernet_recovery_result_t recover_ethernet_with_timeout()
-{
-    s_attempts.push_back(s_now_us);
-    s_now_us += s_recovery_duration_us;
-    if (s_disconnect_during_recovery)
-    {
-        s_physical_link = physical_link_status_t::down;
-        s_ethernet_connected = false;
-        s_last_physical_link_down_us = s_now_us;
-    }
-    if (s_result == ethernet_recovery_result_t::recovered)
-        s_hw_tx_timestamp_recovery_requested = false;
-    if (s_recovered_then_dead && s_attempts.size() > 1)
-        return ethernet_recovery_result_t::receive_unavailable;
-    return s_result;
-}
-template <typename... Args> static void log_message(Args...) {}
-#define ESP_LOGW(...) log_message(__VA_ARGS__)
-static const char *TAG = "test";
-#include "transport_under_test.h"
 
 static void reset()
 {
@@ -131,6 +149,9 @@ static void reset()
     s_physical_link = physical_link_status_t::up;
     s_mqtt_connected = false;
     s_hw_tx_timestamp_recovery_requested = false;
+    s_last_ntp_timing_drop_us = s_last_ntp_software_reply_us = 0;
+    s_timing_drops = s_software_replies = false;
+    s_watchdog_deferrals = s_verification_deferrals = 0;
     s_ntp_transport_health = ntp_transport_health_t::idle;
     s_result = ethernet_recovery_result_t::no_ip;
     s_jump = s_disconnect = s_restore = s_active_input = false;
@@ -229,5 +250,26 @@ int main()
     s_last_ntp_input_us = s_last_ntp_response_us = s_now_us;
     s_active_input = s_rx_active = s_active_replies = s_sustained_shedding = true;
     assert(!run() && s_attempts.empty());
+    reset();
+    s_bits = ETH_GOT_IP_BIT;
+    s_active_input = s_timing_drops = true;
+    assert(!run() && s_attempts.empty() && s_watchdog_deferrals == 3);
+    assert(s_ntp_transport_health == ntp_transport_health_t::healthy);
+    reset();
+    s_bits = ETH_GOT_IP_BIT;
+    s_last_ntp_timing_drop_us = s_now_us; // an old timing drop must not mask a genuine silent transport
+    assert(run() && s_attempts.size() == 1 && s_attempts[0] == 135000000);
+    for (bool timing_drops : {false, true})
+    {
+        reset();
+        s_bits = ETH_GOT_IP_BIT;
+        s_result = ethernet_recovery_result_t::recovered;
+        s_hw_tx_timestamp_recovery_requested = true;
+        s_active_input = true;
+        s_timing_drops = timing_drops;
+        s_software_replies = !timing_drops;
+        assert(!run() && s_attempts.size() == 1 && s_verification_deferrals == (timing_drops ? 1U : 0U));
+    }
     std::puts("PASS: first failed attempt restarts immediately, no-MQTT/no-input detection, stale link, healthy shedding, cable loss");
+    std::puts("PASS: recent timing drops and software replies defer recovery verification; expired drops do not hide network failure");
 }

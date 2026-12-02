@@ -51,7 +51,13 @@ static ptp::FollowerTable<96, 100> s_ptp_followers{30000000};
 static portMUX_TYPE s_ptp_followers_mux = portMUX_INITIALIZER_UNLOCKED;
 struct ntp_reply_status_t { uint8_t stratum = 1; bool holdover = false; };
 static ntp_reply_status_t s_status;
-static ntp_reply_status_t get_ntp_reply_status() { return s_status; }
+static int64_t ptpL3UdpHoldoverDurationUs = 0;
+static int64_t s_requested_holdover_us = -1;
+static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us)
+{
+    s_requested_holdover_us = holdover_duration_us;
+    return s_status.holdover && holdover_duration_us <= 0 ? ntp_reply_status_t{16, false} : s_status;
+}
 static bool timestamp_is_valid(const eth_mac_time_t *value)
 {
     return value != nullptr && value->seconds != 0 && value->nanoseconds < 1000000000;
@@ -130,6 +136,18 @@ static esp_err_t esp_netif_get_ip6_linklocal(void *, esp_ip6_addr_t *address)
     return ESP_OK;
 }
 static esp_err_t esp_eth_ioctl(esp_eth_handle_t, int, uint8_t *mac) { memcpy(mac, LOCAL_MAC, 6); return ESP_OK; }
+struct esp_eth_mac_t { esp_err_t (*add_mac_filter)(esp_eth_mac_t *, uint8_t *); };
+static unsigned s_filter_adds = 0;
+static uint8_t s_added_filter[6];
+static esp_err_t s_filter_result = ESP_OK;
+static esp_err_t test_add_mac_filter(esp_eth_mac_t *, uint8_t *mac)
+{
+    memcpy(s_added_filter, mac, 6);
+    ++s_filter_adds;
+    return s_filter_result;
+}
+static esp_eth_mac_t s_eth_mac{test_add_mac_filter};
+static esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac) { *mac = &s_eth_mac; return ESP_OK; }
 static QueueHandle_t xQueueCreate(unsigned, size_t) { return reinterpret_cast<void *>(1); }
 static void vQueueDelete(QueueHandle_t) {}
 static int xTaskCreatePinnedToCore(void (*)(void *), const char *, size_t, void *, int, void *, int) { return pdPASS; }
@@ -193,7 +211,12 @@ static Event request(unsigned family, int64_t now, uint8_t type = 1)
 int main()
 {
     set_test_leap(s_now_us);
+    // A failed IPv6 all-nodes filter registration must keep the service down.
+    s_filter_result = ESP_ERR_INVALID_STATE;
+    assert(!start_ptp_l3_udp_service() && !s_ptp_l3_udp_worker_ready);
+    s_filter_result = ESP_OK;
     assert(start_ptp_l3_udp_service() && s_ptp_l3_udp_worker_ready);
+    assert(s_filter_adds == 2 && memcmp(s_added_filter, ptp_l3_udp::IPV6_ALL_NODES_MAC, 6) == 0);
     for (unsigned family = 0; family < 2; ++family)
     {
         const auto event = request(family, s_now_us);
@@ -277,6 +300,15 @@ int main()
     s_ptp_service_active = 1;
     run_events({down});
     assert(s_ptp_service_active == 1); // UDP withdrawal must not clear the Layer 2 activity bit.
+    s_ptp_service_active = 0;
+    Event lost{26000000}; lost.holdover = true;
+    ptpL3UdpHoldoverDurationUs = 180000000;
+    run_events({{20000000}, {25000000}, lost});
+    assert(s_ptp_service_active == 2 && s_requested_holdover_us == ptpL3UdpHoldoverDurationUs);
+    ptpL3UdpHoldoverDurationUs = 0;
+    lost.now = 27000000;
+    run_events({{26500000}, lost});
+    assert(s_ptp_service_active == 0);
     ptp_l3_udp_family_t failure{};
     memcpy(failure.source, LOCAL_IP6, 16);
     s_fail_option = IPV6_JOIN_GROUP;

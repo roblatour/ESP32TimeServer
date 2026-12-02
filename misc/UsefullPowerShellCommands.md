@@ -25,20 +25,26 @@ precedes `ESP32TimeServer.bin` may vary depending on your ESP32-P4 chip version.
 For more information, please see the [README.md](/README.md) file, `Setup Step 3 - Build`.
 
 
-
 ```cmd
-python tools\ote_upload.py -i ESP32TimeServer.local -p 3232 -f build_s31\ESP32TimeServer.bin
+python tools\ote_upload.py -i ESP32TimeServer.local -p 3232 -a password -f build_s31\ESP32TimeServer.bin
 ```
 
 or
 
 ```cmd
-python tools\ote_upload.py -i x.x.x.x -p 3232 -f build_s31\ESP32TimeServer.bin
+python tools\ote_upload.py -i x.x.x.x -p 3232 -a password -f build_s31\ESP32TimeServer.bin
 ```
 
 Notes:
 
-1. build directories are:
+1. if no arguments are provided the script's help will be shown.
+   
+2. if the '-a' argument is excluded the script will prompt you to manually enter 
+the running device's OTE password.
+   
+3. updates use unencrypted HTTP on TCP port 3232; use a trusted LAN or VPN only.
+
+4. build directories are:
 | Chip revision                  | Profile  | Build directory |
 | ------------------------------ | -------- | --------------- |
 | P4 before v3.0                 | `pre_v3` | `build_pre_v3`  |
@@ -46,17 +52,14 @@ Notes:
 | P4 v3.1 or later               | `v3_1`   | `build_v3_1`    |
 | ESP32-S31 Function CoreBoard 1 | `s31`    | `build_s31`     |
 
-2. These commands prompt for the running device's OTE password. Native updates
-use unencrypted HTTP on TCP port 3232; use a trusted LAN or VPN only.
-
-3. The OTE will appear to completed from the command line sooner than 
+5. The OTE will appear to completed from the command line sooner than 
 will be actually the case (despite the message that says
 'restarting in 5 seconds'). If you have an LCD on the ESP32TimeServer you will
 be able to see its progress as it continues the update process, if not the 
 update should complete within the next 30 seconds after which time the
 ESP32TimeServer will auto reboot. 
 
-4. For a device still running ArduinoOTA, use `tools\espota.py` once to install
+6. For a device still running ArduinoOTA, use `tools\espota.py` once to install
 the native firmware, or flash by USB. See [native OTE](native_ote.md) for the
 legacy migration command and IPv6 examples.
 

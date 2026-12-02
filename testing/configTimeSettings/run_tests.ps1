@@ -82,31 +82,35 @@ try {
     Assert-Case 'help states the fixed NTP port' @('-help') 0 'Native W32Time NTP always uses UDP port 123'
     Assert-Case 'help states the virtual machine limitation' @('-help') 0 'This script is unable to work on a Virtual Machine'
     Assert-Case 'duplicate equal operation' @('-backup','-BACKUP') 1 'command line argument was duplicated'
-    Assert-Case 'duplicate operation with different values' @('-set','NTP','-serveraddress1','192.0.2.1','-set','PTP') 1 'command line argument was duplicated'
-    Assert-Case 'duplicate equal peer' @('-set','NTP','-serveraddress1','192.0.2.1','-SERVERADDRESS1','192.0.2.1') 1 'command line argument was duplicated'
-    Assert-Case 'duplicate peer with different values' @('-set','NTP','-serveraddress1','192.0.2.1','-serveraddress1','192.0.2.2') 1 'command line argument was duplicated'
+    Assert-Case 'duplicate operation with different values' @('-set','NTP','192.0.2.1','-set','PTP') 1 'command line argument was duplicated'
     Assert-Case 'help aliases are one logical parameter' @('-help','-?') 1 'command line argument was duplicated'
     Assert-Case 'help cannot combine with an operation' @('-help','-backup') 1 'exactly one operation'
     Assert-Case 'abbreviations are rejected' @('-inv','192.0.2.1') 1 'unknown parameter'
     Assert-Case 'double-dash aliases are rejected' @('--backup') 1 'unknown parameter'
     Assert-Case 'unexpected positional token is rejected' @('backup') 1 'unexpected positional token'
-    Assert-Case 'NTP server is required' @('-set','NTP') 1 '-serveraddress1 is required'
-    Assert-Case 'peer-number gap is rejected' @('-set','NTP','-serveraddress1','192.0.2.1','-serveraddress3','192.0.2.2') 1 '-serveraddress3 requires -serveraddress2'
+    Assert-Case 'NTP server is required' @('-set','NTP') 1 '-set NTP requires one to four IPv4 or IPv6 server addresses immediately after NTP'
+    Assert-Case 'NTP rejects an empty address' @('-set','NTP','192.0.2.1',' ') 1 '-set NTP requires non-empty server addresses'
+    Assert-Case 'NTP rejects more than four addresses' @('-set','NTP','192.0.2.1','2001:db8::2','192.0.2.3','2001:db8::4','192.0.2.5') 1 '-set NTP accepts at most four server addresses'
     foreach ($n in 1..4) {
-        Assert-Case "removed port$n option is rejected" @('-set','NTP','-serveraddress1','192.0.2.1',"-port$n",'123') 1 "unknown parameter '-port$n'"
+        Assert-Case "removed serveraddress$n option is rejected" @('-set','NTP',"-serveraddress$n",'192.0.2.1') 1 "unknown parameter '-serveraddress$n'"
     }
-    Assert-Case 'nonstandard port option is rejected' @('-set','NTP','-serveraddress1','192.0.2.1','-port1','80') 1 "unknown parameter '-port1'"
+    Assert-Case 'old NTP option after positional peers is rejected' @('-set','NTP','192.0.2.1','-serveraddress2','2001:db8::2') 1 "unknown parameter '-serveraddress2'"
+    Assert-Case 'NTP peers cannot follow another operation' @('-set','NTP','192.0.2.1','-help','2001:db8::2') 1 'unexpected positional token'
+    foreach ($n in 1..4) {
+        Assert-Case "removed port$n option is rejected" @('-set','NTP','192.0.2.1',"-port$n",'123') 1 "unknown parameter '-port$n'"
+    }
+    Assert-Case 'nonstandard port option is rejected' @('-set','NTP','192.0.2.1','-port1','80') 1 "unknown parameter '-port1'"
     Assert-Case 'NTP peer cannot be a DNS name' @('-inventory','time.example.org') 1 'must be an IPv4 unicast literal'
     Assert-Case 'ambiguous IPv4 with leading zero is rejected' @('-inventory','010.0.0.1') 1 'must be an IPv4 unicast literal'
     Assert-Case 'IPv4 shorthand is rejected' @('-inventory','192.0.2') 1 'must be an IPv4 unicast literal'
     Assert-Case 'IPv4 loopback is rejected' @('-inventory','127.0.0.1') 1 'must be an IPv4 unicast literal'
     Assert-Case 'IPv4 multicast is rejected' @('-inventory','239.1.2.3') 1 'must be an IPv4 unicast literal'
     Assert-Case 'IPv4 unspecified range is rejected' @('-inventory','0.1.2.3') 1 'must be an IPv4 unicast literal'
-    Assert-Case 'PTP cannot be combined with NTP peer arguments' @('-set','PTP','192.0.2.1','-serveraddress1','192.0.2.2') 1 'NTP peer parameters cannot be combined with PTP'
+    Assert-Case 'PTP rejects removed NTP peer arguments' @('-set','PTP','192.0.2.1','-serveraddress1','192.0.2.2') 1 "unknown parameter '-serveraddress1'"
     Assert-Case 'removed -nic option is rejected' @('-set','PTP','192.0.2.1','-nic','Ethernet') 1 "parameter '-nic' is no longer supported"
     Assert-Case 'readiness requires a server address' @('-readiness') 1 "parameter '-readiness' requires a non-empty value"
     Assert-Case 'readiness cannot combine with another operation' @('-readiness','192.0.2.1','-inventory','192.0.2.1') 1 'exactly one operation'
-    Assert-Case 'readiness rejects NTP peer parameters' @('-readiness','192.0.2.1','-serveraddress1','192.0.2.1') 1 "parameter '-serveraddress1' is not valid for -readiness"
+    Assert-Case 'readiness rejects removed NTP peer parameters' @('-readiness','192.0.2.1','-serveraddress1','192.0.2.1') 1 "unknown parameter '-serveraddress1'"
     Assert-Case 'readiness rejects a DNS name' @('-readiness','time.example.org') 1 'must be an IPv4 unicast literal'
     Assert-Case 'PTP requires a positional server' @('-set','PTP') 1 '-set PTP requires an IPv4 server address immediately after PTP'
     Assert-Case 'old PTP server option is rejected' @('-set','PTP','-serveraddress','192.0.2.1') 1 '-set PTP requires an IPv4 server address immediately after PTP'
@@ -132,8 +136,9 @@ try {
     Assert-Case 'URL is rejected as a server' @('-inventory','https://192.0.2.1') 1 'must be an IPv4 unicast literal'
 
     $help = Invoke-Utility @('-help')
-    if ($help.ExitCode -ne 0 -or $help.Output -match '(?i)-port\d*\b') {
-        throw 'help still advertises a removed port option'
+    if ($help.ExitCode -ne 0 -or $help.Output -match '(?i)-(port\d*|serveraddress\d+)\b' -or
+        $help.Output -notmatch [regex]::Escape('-set NTP 192.168.7.24 2001:db8::24')) {
+        throw 'help does not advertise positional NTP addresses or still advertises a removed option'
     }
     $helpLines = $help.Output.TrimEnd() -split '\r?\n'
     $footer = @($helpLines[($helpLines.Length - 4)..($helpLines.Length - 1)]) -join "`n"
@@ -145,7 +150,7 @@ try {
     ) -join "`n"
     if ($footer -cne $expectedFooter) { throw 'help footer did not match the required final lines' }
     $passed++
-    Write-Output 'PASS: help does not advertise configurable ports and preserves the footer'
+    Write-Output 'PASS: help advertises positional NTP addresses without removed options and preserves the footer'
 
     $vmCases = @(
         [pscustomobject]@{ Name = 'no arguments'; Arguments = [string[]]@() }
@@ -155,7 +160,7 @@ try {
         [pscustomobject]@{ Name = 'restore'; Arguments = [string[]]@('-restore','configtimebackup_2026_11_05_11_20_30.bak') }
         [pscustomobject]@{ Name = 'inventory'; Arguments = [string[]]@('-inventory','192.0.2.1') }
         [pscustomobject]@{ Name = 'readiness'; Arguments = [string[]]@('-readiness','192.0.2.1') }
-        [pscustomobject]@{ Name = 'NTP'; Arguments = [string[]]@('-set','NTP','-serveraddress1','192.0.2.1') }
+        [pscustomobject]@{ Name = 'NTP'; Arguments = [string[]]@('-set','NTP','192.0.2.1') }
         [pscustomobject]@{ Name = 'PTP'; Arguments = [string[]]@('-set','PTP','192.0.2.1') }
         [pscustomobject]@{ Name = 'invalid arguments'; Arguments = [string[]]@('-unknown') }
     )
@@ -223,17 +228,22 @@ try {
             '192.0.2.1,0x8 2001:db8::2,0x8 192.0.2.3,0x8 2001:db8::4,0x8'
         )
         for ($count = 1; $count -le 4; $count++) {
-            $tokens = @('-set','NTP')
+            $tokens = @('-SET','ntp')
             $peers = @()
             for ($n = 1; $n -le $count; $n++) {
-                $tokens += @("-serveraddress$n", $addresses[$n - 1])
+                $tokens += $addresses[$n - 1]
                 $peer = Test-Address $addresses[$n - 1]
                 if ($null -eq $peer) { throw "valid NTP peer $n was rejected" }
                 $peers += $peer
             }
             $parsed = Parse-Arguments $tokens
-            if ($parsed['set'] -ne 'NTP' -or $parsed.Count -ne ($count + 1)) {
-                throw "portless parsing failed for $count NTP peers"
+            if ($parsed['set'] -cne 'NTP' -or $parsed.Count -ne ($count + 1)) {
+                throw "positional parsing failed for $count NTP peers"
+            }
+            for ($n = 1; $n -le $count; $n++) {
+                if ($parsed["serveraddress$n"] -cne $addresses[$n - 1]) {
+                    throw "positional parsing changed peer $n for $count NTP peers"
+                }
             }
             $peerList = @(Get-NtpPeerTokens $peers) -join ' '
             if ($peerList -cne $expectedPeerLists[$count - 1]) {
@@ -244,7 +254,7 @@ try {
             throw 'an IPv4 address with an appended port was accepted'
         }
         $passed++
-        Write-Output 'PASS: one to four portless NTP peers preserve W32Time flags and default-port syntax'
+        Write-Output 'PASS: one to four positional NTP peers preserve address order, W32Time flags, and default-port syntax'
         foreach ($invalid in @('time.example.org','::','::1','ff02::1','fe80::1','[2001:db8::1]',
             '[2001:db8::1]:123','2001:db8::1,0x8','2001:db8::gg','::ffff:127.0.0.1',
             '::ffff:7f00:1','::ffff:239.1.2.3','::ffff:0.0.0.0','::ffff:192.000.2.1',
@@ -1061,10 +1071,7 @@ try {
             Reset-PtpSet
             $script:ntpPingPeers = @()
             $script:ntpExpectedList = $case.Expected
-            $tokens = @('-set','NTP')
-            for ($n = 0; $n -lt $case.Addresses.Count; $n++) {
-                $tokens += @("-serveraddress$($n + 1)", $case.Addresses[$n])
-            }
+            $tokens = @('-set','NTP') + $case.Addresses
             $result = Invoke-NtpSetCase $tokens
             if ($result -cne 'OK' -or $script:ptpSet.Backups.Count -ne 1 -or
                 -not $script:ptpSet.Restarted -or $script:ptpSet.Restored -ne 0 -or
@@ -1076,24 +1083,25 @@ try {
         }
         foreach ($invalid in @('time.example.org','[2001:db8::24]','::ffff:127.0.0.1','fe80::24%999999')) {
             Reset-PtpSet
-            $result = Invoke-NtpSetCase @('-set','NTP','-serveraddress1',$invalid)
+            $result = Invoke-NtpSetCase @('-set','NTP',$invalid)
             if ($result -notmatch '^STOP 1: .* is not an allowed literal unicast address' -or
                 $script:ptpSet.Backups.Count -ne 0 -or $script:ptpSet.Registry.Count -ne 0) {
                 throw "invalid NTP peer was not rejected before writes: $invalid; $result"
             }
         }
         foreach ($addresses in @(
+            @('192.0.2.1','192.0.2.1'),
             @('2001:db8::24','2001:0DB8:0:0:0:0:0:24'),
             @('fe80::24%23','fe80::24%Ethernet Test'))) {
             Reset-PtpSet
-            $result = Invoke-NtpSetCase @('-set','NTP','-serveraddress1',$addresses[0],'-serveraddress2',$addresses[1])
+            $result = Invoke-NtpSetCase @('-set','NTP',$addresses[0],$addresses[1])
             if ($result -notmatch '^STOP 1: duplicate NTP peer' -or $script:ptpSet.Backups.Count -ne 0) {
-                throw "equivalent IPv6 NTP peers were not rejected before backup: $result"
+                throw "duplicate NTP peers were not rejected before backup: $result"
             }
         }
         Reset-PtpSet
         $script:ntpPingSuccess = $false
-        $result = Invoke-NtpSetCase @('-set','NTP','-serveraddress1','2001:db8::24')
+        $result = Invoke-NtpSetCase @('-set','NTP','2001:db8::24')
         if ($result -notmatch '^STOP 3: .* did not answer any of three 1000 ms ICMP Echo requests' -or
             $script:ptpSet.Backups.Count -ne 0 -or $script:ptpSet.Registry.Count -ne 0) {
             throw "unreachable IPv6 NTP peer was not rejected before writes: $result"

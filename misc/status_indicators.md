@@ -8,7 +8,7 @@
 |                      |                 |                                                                    |
 | ESP32 Time Server    | Green           | The server is operating normally                                   |
 | ESP32 Time Server[3] | Green flashing  | There are queued MQTT items                                        |
-| ESP32 Time Server[H] | Yellow flashing | PPS holdover, until 180 seconds after the last accepted PPS        |
+| ESP32 Time Server[H] | Yellow flashing | NTP or PTP PPS holdover, within that service's configured duration |
 | ESP32 Time Server[5] | Yellow          | PPS missing                                                        |
 | ESP32 Time Server[6] | Yellow          | GNSS missing or invalid                                            |
 | ESP32 Time Server[7] | Yellow          | GNSS sync stale                                                    |

@@ -89,11 +89,11 @@ const variants = [
   },
   { name: "ptp-selection-capacity-limit", flags: { PTP_L2_FOREIGN_MASTER_CAPACITY: 32 } },
   {
-    name: "invalid-ptp-selection", flags: { PTP_L2_MASTER_SELECTION_ENABLED: 2 },
+    name: "invalid-ptp-selection", flags: { PTP_L2_SERVER_ENABLED: 1, PTP_L2_MASTER_SELECTION_ENABLED: 2 },
     rejected: true, error: /Invalid PTP master-selection settings/
   },
   {
-    name: "invalid-ptp-selection-capacity", flags: { PTP_L2_FOREIGN_MASTER_CAPACITY: 0 },
+    name: "invalid-ptp-selection-capacity", flags: { PTP_L2_SERVER_ENABLED: 1, PTP_L2_FOREIGN_MASTER_CAPACITY: 0 },
     rejected: true, error: /Invalid PTP master-selection settings/
   },
   { name: "ptp-auth-mixed", flags: { PTP_L2_AUTHENTICATION_ENABLED: 1 } },

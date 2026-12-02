@@ -13,7 +13,13 @@ static constexpr int lcdColumns = TEST_LCD_COLUMNS;
 static constexpr size_t IP_ADDRESS_TEXT_SIZE = 46;
 using EventBits_t = uint32_t;
 static constexpr EventBits_t ETH_CONNECTED_BIT = 1, ETH_GOT_IP_BIT = 2, ETH_GOT_ROUTABLE_IP6_BIT = 8;
-enum class ipv6_address_priority_t : uint8_t { none, link_local, unique_local, global_unicast };
+enum class ipv6_address_priority_t : uint8_t
+{
+    none,
+    link_local,
+    unique_local,
+    global_unicast
+};
 struct network_address_snapshot_t
 {
     char selected[IP_ADDRESS_TEXT_SIZE], ipv4[16], ipv6[IP_ADDRESS_TEXT_SIZE];
@@ -37,8 +43,10 @@ static int s_mac_result = ESP_OK;
 static unsigned s_mac_reads = 0, s_errors = 0;
 static const char *TAG = "test";
 [[maybe_unused]] static const char *esp_err_to_name(int) { return "injected error"; }
-template <typename... Args> static void log_error(Args...) { ++s_errors; }
-template <typename... Args> static void log_info(Args...) {}
+template <typename... Args>
+static void log_error(Args...) { ++s_errors; }
+template <typename... Args>
+static void log_info(Args...) {}
 #define ESP_LOGE(...) log_error(__VA_ARGS__)
 #define ESP_LOGI(...) log_info(__VA_ARGS__)
 [[maybe_unused]] static esp_err_t esp_eth_ioctl(void *handle, int command, uint8_t *mac)
@@ -52,9 +60,10 @@ template <typename... Args> static void log_info(Args...) {}
 #if STARTUP_HEALTH_TEST_ENABLED
 static unsigned s_health_starts = 0, s_ntp_tests = 0, s_ptp_tests = 0;
 static void start_startup_health_check() { ++s_health_starts; }
+[[maybe_unused]] static void report_startup_health_check_header() {}
 #if PTP_L2_SERVER_ENABLED
 static std::atomic<bool> s_ptp_l2_worker_ready{true}, s_ptp_clock_ready{true};
-static void report_startup_health_ptp_readiness(bool ready)
+static void report_startup_health_ntp_readiness(bool ready)
 {
     assert(ready);
     ++s_ptp_tests;
@@ -80,8 +89,13 @@ static void ulTaskNotifyTake(int, uint32_t) {}
 
 #if !NTP_SERVER_ENABLED
 using esp_eth_handle_t = void *;
-struct esp_netif_t {};
-struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
+struct esp_netif_t
+{
+};
+struct eth_mac_time_t
+{
+    uint32_t seconds, nanoseconds;
+};
 static std::atomic<uint32_t> s_ethernet_rx_frames{0};
 static unsigned s_ptp_frames = 0, s_released_frames = 0, s_forwarded_frames = 0;
 static bool ptp_l2_receive_frame(const uint8_t *frame, uint32_t, const eth_mac_time_t *)

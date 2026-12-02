@@ -102,9 +102,12 @@ All supported rows require receiver-provided UTC and PPS.
 - Recent valid GNSS and PPS, model validity, and protocol-specific readiness
   remain necessary. An offset policy is not a replacement for a working clock.
 - Without PPS there is no new qualified startup service. After PPS loss, NTP
-  retains only its existing learned-rate holdover, for at most the configured
-  180 seconds after the last accepted PPS, with increasing dispersion. **PTP has
-  no holdover** and withdraws when its strict qualification is lost.
+  retains only its learned-rate holdover, for at most `ntpHoldoverDurationUs`
+  (default 180 seconds) after holdover begins, with increasing
+  dispersion. PTP L2 and PTP L3 UDP continue on the learned PHC rate only until
+  their independent `ptpL2HoldoverDurationUs` and `ptpL3UdpHoldoverDurationUs`
+  limits (default 180 seconds each), then withdraw. A duration of 0 disables
+  holdover for that service.
 
 A non-u-blox receiver can therefore use its supported NMEA output and PPS. This
 change does not add parsers for arbitrary proprietary binary messages or prove
@@ -197,8 +200,8 @@ Host tests exercise:
   and continued operation after the old list's expiration.
 - Synthetic positive/negative pre-transition events, UTC repetition/deletion,
   historical timestamps, wire flags/offsets, and compensated T3 boundaries.
-- Existing NTP holdover, PTP withdrawal, protocol feature variants, and both PHC
-  modes.
+- NTP holdover, independent PTP L2/L3 UDP holdover and withdrawal, protocol
+  feature variants, and both PHC modes.
 
 See the [testing guide](../testing/README.md) for the host and firmware compiler
 commands. A clean ESP-IDF build and host/syntax tests do **not** prove physical
