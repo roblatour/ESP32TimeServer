@@ -485,13 +485,13 @@ namespace gnss
 
     Status Receiver::configure_legacy_nmea(uint32_t timeout_ms)
     {
-        static constexpr uint8_t messages[][2] = {
-            {0xf0, 0x00}, // GGA
-            {0xf0, 0x01}, // GLL
-            {0xf0, 0x02}, // GSA
-            {0xf0, 0x03}, // GSV
-            {0xf0, 0x04}, // RMC
-            {0xf0, 0x05}, // VTG
+        static constexpr uint8_t messages[][3] = {
+            {0xf0, 0x00, 0}, // GGA disabled
+            {0xf0, 0x01, 0}, // GLL disabled
+            {0xf0, 0x02, 1}, // GSA enabled
+            {0xf0, 0x03, 0}, // GSV disabled
+            {0xf0, 0x04, 1}, // RMC enabled
+            {0xf0, 0x05, 0}, // VTG disabled
         };
         const int64_t deadline = deadline_after(timeout_ms);
         bool configured = false;
@@ -499,7 +499,7 @@ namespace gnss
         {
             if (esp_timer_get_time() >= deadline)
                 break;
-            const uint8_t payload[] = {message[0], message[1], 1};
+            const uint8_t payload[] = {message[0], message[1], message[2]};
             if (transact(CLASS_CFG, CFG_MSG, payload, sizeof(payload), true, deadline) == Status::ok)
                 configured = true;
         }
