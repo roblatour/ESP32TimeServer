@@ -21,7 +21,7 @@ the project has been enhanced to support
 
 -	ESP32TimeServer is a **Stratum 1** time server that uses a GNSS receiver to pull precise time directly from **North American and European satellites**
 -	The program relays time to devices on your network using individually, or in any combination, **Network Time (NTP v3/4/Interleaved), Precision Time Layer 2 (L2), or Precision Time Layer 3 (L3) UDP Multicast protocols**
--	It supports **NTPv4 symmetric-key and PTP L2 authentication**
+- **NTPv4 symmetric-key and PTP L2 authentication** are both supported
 -	**Pulse per second** hardware events provide for ongoing sub-millisecond accuracy
 -	**Hardware time stamping** greatly improves precision reporting across a network
 -	IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or customized MAC address are all supported
