@@ -9,6 +9,7 @@
 #include "ntp_auth.h"
 #include "ptp_l2_auth.h"
 #include "ptp_l2_protocol.h"
+#include "webui_key_settings_stub.h"
 
 [[maybe_unused]] static std::array<uint8_t, 128> message(uint8_t type, size_t length)
 {
@@ -125,8 +126,21 @@ int main()
         assert(size == entry[1] + PTP_L2_AUTH_TLV_SIZE);
         assert(ptp_l2_auth_verify(outgoing.data(), size) == ptp_l2_auth_result_t::valid);
     }
-    // A second configured key is accepted for inbound rotation; TX stays on key 1.
+    // A second configured key is accepted for inbound rotation; TX uses key 1 until the active ID changes.
     assert(ptp_l2_auth_verify(ROTATED_PTP_PACKET, sizeof(ROTATED_PTP_PACKET)) == ptp_l2_auth_result_t::valid);
+    // A live active-key change takes effect on the next signed message without reinitialization.
+    webui::host_ptp_active_key = 2;
+    auto rotated = message(1, 44);
+    size_t rotated_length = 44;
+    assert(ptp_l2_auth_append(rotated.data(), rotated.size(), &rotated_length));
+    assert(rotated_length == sizeof(ROTATED_PTP_PACKET) &&
+           std::memcmp(rotated.data(), ROTATED_PTP_PACKET, sizeof(ROTATED_PTP_PACKET)) == 0);
+    webui::host_ptp_active_key = 99;
+    auto missing = message(1, 44);
+    size_t missing_length = 44;
+    assert(!ptp_l2_auth_append(missing.data(), missing.size(), &missing_length) && missing_length == 44);
+    webui::host_ptp_active_key = 1;
+    std::puts("PASS: PTP signing follows a live active-key change on the next message");
 
     std::array<uint8_t, 128> frame{};
     const uint8_t multicast[] = {1, 0x1b, 0x19, 0, 0, 0};
@@ -155,6 +169,34 @@ int main()
     assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, &key_id) == ntp_auth_result_t::valid && key_id == 1);
     ntp[71] ^= 1;
     assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, nullptr) == ntp_auth_result_t::invalid_mac);
+    const symmetric_key_t renamed[] = {{7, "abcdefghijklmnopqrstuvwxyz123456"}};
+    ntp_auth_set_keys(renamed, 1);
+    assert(ntp_auth_ready() && ntp_auth_default_key_id() == 7 && ntp_auth_key_count() == 1);
+    ntp_length = 48;
+    assert(!ntp_auth_append_response(ntp.data(), ntp.size(), &ntp_length, 1));
+    assert(ntp_auth_append_response(ntp.data(), ntp.size(), &ntp_length, 7));
+    assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, &key_id) == ntp_auth_result_t::valid && key_id == 7);
+    const symmetric_key_t replaced[] = {{7, "123456abcdefghijklmnopqrstuvwxyz"}};
+    ntp_auth_set_keys(replaced, 1);
+    assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, nullptr) == ntp_auth_result_t::invalid_mac);
+    ntp_length = 48;
+    assert(ntp_auth_append_response(ntp.data(), ntp.size(), &ntp_length, 7));
+    assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, nullptr) == ntp_auth_result_t::valid);
+    ntp_auth_set_keys(nullptr, 0);
+    assert(!ntp_auth_available() && ntp_auth_ready() && ntp_auth_key_count() == 0);
+    ntp_auth_set_keys(renamed, 1);
+    assert(ntp_auth_available());
+    const symmetric_key_t four_keys[] = {
+        {11, "abcdefghijklmnopqrstuvwxyz123456"}, {12, "123456abcdefghijklmnopqrstuvwxyz"},
+        {13, "abcdefghijklmnopqrstuvwxyz123456"}, {14, "123456abcdefghijklmnopqrstuvwxyz"}};
+    ntp_auth_set_keys(four_keys, 4);
+    assert(ntp_auth_key_count() == 4);
+    for (uint32_t id = 11; id <= 14; ++id)
+    {
+        ntp_length = 48;
+        assert(ntp_auth_append_response(ntp.data(), ntp.size(), &ntp_length, id));
+        assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, &key_id) == ntp_auth_result_t::valid && key_id == id);
+    }
     std::printf("PASS: independent NTP required=%d / PTP required=%d, HMAC vectors, all message types, key rotation, tampering and bounds\n",
                 NTP_AUTHENTICATION_REQUIRED, PTP_L2_AUTHENTICATION_REQUIRED);
 #endif

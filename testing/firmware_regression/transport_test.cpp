@@ -13,7 +13,9 @@
 using EventBits_t = uint32_t;
 static constexpr EventBits_t ETH_GOT_IP_BIT = 1;
 #include "recovery_constants_under_test.h"
-static constexpr int64_t ntpHoldoverDurationUs = 120000000;
+// PTP services are compiled in and disabled at runtime here; their health inputs stay idle.
+static std::atomic<bool> s_ptp_l3_udp_worker_ready{false}, s_ptp_l3_udp_timestamp_fault{false}, s_ptp_clock_ready{true};
+static std::atomic<bool> s_ptp_l2_worker_ready{false}, s_ptp_l2_tx_healthy{true}, s_ptp_l2_rx_healthy{true};
 static void log_timing_state_transition(const char *, int64_t, int8_t &, bool = false) {}
 static std::atomic<uint32_t> s_ntp_input_count{0};
 static std::atomic<uint32_t> s_ethernet_rx_frames{0};
@@ -174,6 +176,7 @@ static bool run()
 }
 int main()
 {
+    ntpHoldoverDurationUs = 120000000;
     for (const auto result : {ethernet_recovery_result_t::no_ip,
                               ethernet_recovery_result_t::receive_unavailable,
                               ethernet_recovery_result_t::retry_later,

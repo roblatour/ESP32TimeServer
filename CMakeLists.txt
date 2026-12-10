@@ -13,7 +13,7 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Each build directory resolves its own target-specific component graph.
 idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_BINARY_DIR}/dependencies.lock")
 project(ESP32TimeServer
-        VERSION 4.1.0
+        VERSION 4.2.0
         SPDX_LICENSE MIT
         DESCRIPTION "ESP32 NTP and PTP Stratum 1 Time Server for your home network"
 )

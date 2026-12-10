@@ -1,6 +1,6 @@
 #pragma once
 #include <cstdint>
-#define OTE_UPDATES_ENABLED 1
+inline bool oteUpdatesEnabled = true;
 #define CONFIG_LWIP_IPV6 1
 #ifndef TEST_PREFER_IPVX
 #define TEST_PREFER_IPVX 0

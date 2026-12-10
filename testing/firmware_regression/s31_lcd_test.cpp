@@ -5,7 +5,8 @@
 #include <string>
 
 #define CONFIG_IDF_TARGET_ESP32P4 0
-#define DEBUG_ENABLED 1
+#define debugEnabled 1
+#define LIQUID_CRYSTAL_DISPLAY_ENABLED 1
 #define portMAX_DELAY 0xffffffffu
 
 using esp_err_t = int;
@@ -16,11 +17,19 @@ static constexpr uint8_t lcdI2CAddressPrimary = 0x27, lcdI2CAddressSecondary = 0
 static constexpr const char *TAG = "lcd-test";
 enum hd44780_geometry_t
 {
-    HD44780_GEOMETRY_8X2, HD44780_GEOMETRY_16X2, HD44780_GEOMETRY_16X4,
-    HD44780_GEOMETRY_20X2, HD44780_GEOMETRY_20X4, HD44780_GEOMETRY_40X2
+    HD44780_GEOMETRY_8X2,
+    HD44780_GEOMETRY_16X2,
+    HD44780_GEOMETRY_16X4,
+    HD44780_GEOMETRY_20X2,
+    HD44780_GEOMETRY_20X4,
+    HD44780_GEOMETRY_40X2
 };
-struct hd44780_t {};
-struct lcd_bus_hd44780_t {};
+struct hd44780_t
+{
+};
+struct lcd_bus_hd44780_t
+{
+};
 static hd44780_t lcd_object, *s_lcd = nullptr;
 static lcd_bus_hd44780_t bus_object, *s_lcd_bus = nullptr;
 static uint8_t s_lcd_addr = 0;
@@ -39,8 +48,16 @@ static void record_log(const char *, const char *, ...) { ++logs; }
 #define ESP_LOGE(tag, ...) record_log(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) record_log(tag, __VA_ARGS__)
 static const char *esp_err_to_name(esp_err_t) { return "injected error"; }
-static int xSemaphoreTake(int *, unsigned) { ++takes; return 1; }
-static int xSemaphoreGive(int *) { ++gives; return 1; }
+static int xSemaphoreTake(int *, unsigned)
+{
+    ++takes;
+    return 1;
+}
+static int xSemaphoreGive(int *)
+{
+    ++gives;
+    return 1;
+}
 
 static lcd_bus_hd44780_t *lcd_bus_pcf8574_i2c_create(int port, uint8_t address, int sda, int scl, uint32_t speed)
 {

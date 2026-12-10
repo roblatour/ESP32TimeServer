@@ -56,6 +56,13 @@ public:
     {
     }
 
+    void configure_before_start(bool enabled, int64_t timeout_us, int64_t startup_wait_us)
+    {
+        enabled_ = enabled;
+        timeout_us_ = static_cast<uint64_t>(timeout_us);
+        startup_wait_us_ = static_cast<uint64_t>(startup_wait_us);
+    }
+
     void reset(const MasterDataset &local, int64_t now_us)
     {
         local_ = local;

@@ -9,9 +9,14 @@
 #define MQTT_ENABLED 1
 using esp_err_t = int;
 using esp_eth_handle_t = void *;
-struct esp_netif_t {};
+struct esp_netif_t
+{
+};
 static esp_netif_t s_netif;
-struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
+struct eth_mac_time_t
+{
+    uint32_t seconds, nanoseconds;
+};
 static constexpr int ESP_OK = 0, pdTRUE = 1, pdFALSE = 0;
 static constexpr bool IPV4_ENABLED = true, IPV6_ENABLED = true;
 static constexpr size_t UDP_HEADER_SIZE = 8, HARDWARE_NTP_REQUEST_BUFFER_SIZE = 200;
@@ -108,6 +113,21 @@ static bool is_ipv6_ntp_request(const uint8_t *frame, uint32_t, size_t *ip_offse
 }
 static bool hardware_ntp_frame_is_acceptable(const uint8_t *, bool, size_t, size_t) { return true; }
 static bool timestamp_is_valid(const eth_mac_time_t *timestamp) { return timestamp != nullptr; }
+static uint32_t s_ptp_l2_frames = 0, s_ptp_l3_frames = 0;
+static bool ptp_l2_receive_frame(const uint8_t *frame, uint32_t, const eth_mac_time_t *)
+{
+    if (frame[12] != 0x88 || frame[13] != 0xF7)
+        return false;
+    ++s_ptp_l2_frames;
+    return true;
+}
+static bool ptp_l3_udp_receive_frame(const uint8_t *frame, uint32_t, const eth_mac_time_t *)
+{
+    if (frame[12] != 0x08 || frame[13] != 0x00 || frame[1] != 0x13)
+        return false;
+    ++s_ptp_l3_frames;
+    return true;
+}
 #include "load_under_test.h"
 #define free release_received_frame
 #include "ingress_under_test.h"
@@ -124,9 +144,49 @@ static void reset()
     s_timed_worker = false;
     s_pending = s_completed = s_peak_pending = s_pool_pressure_drops = 0;
     s_next_completion_us = 0;
+    s_ptp_l2_frames = s_ptp_l3_frames = 0;
+}
+
+// Services are selected at runtime, so one image must route each frame type by the current flags.
+static void test_runtime_service_routing()
+{
+    uint8_t frame[80]{};
+    eth_mac_time_t timestamp{1, 0};
+    reset();
+    ntpServerEnabled = false;
+    ptpL2ServerEnabled = true;
+    ptpL3ServerEnabled = false;
+    // L2-only: no lwIP interface, so non-PTP traffic is released and PTP frames are consumed.
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), nullptr, &timestamp) == ESP_OK);
+    assert(s_received_freed == 1 && s_ptp_l2_frames == 0 && s_forwarded == 0);
+    frame[12] = 0x88;
+    frame[13] = 0xF7;
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), nullptr, &timestamp) == ESP_OK);
+    assert(s_received_freed == 2 && s_ptp_l2_frames == 1 && s_forwarded == 0 && s_ethernet_rx_frames == 2);
+    // A disabled L2 service must not consume PTP frames; with NTP disabled an NTP request goes to lwIP.
+    ptpL2ServerEnabled = false;
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), &s_netif, &timestamp) == ESP_OK);
+    assert(s_ptp_l2_frames == 1 && s_forwarded == 1);
+    frame[0] = 4;
+    frame[2 + UDP_HEADER_SIZE] = 0x23;
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), &s_netif, &timestamp) == ESP_OK);
+    assert(s_forwarded == 2 && s_enqueued == 0 && s_ntp_input_count == 0);
+    // L3 UDP frames reach the L3 service only while it is enabled.
+    std::memset(frame, 0, sizeof(frame));
+    frame[1] = 0x13;
+    frame[12] = 0x08;
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), &s_netif, &timestamp) == ESP_OK);
+    assert(s_ptp_l3_frames == 0 && s_forwarded == 3);
+    ptpL3ServerEnabled = true;
+    assert(ntp_ethernet_input(nullptr, frame, sizeof(frame), &s_netif, &timestamp) == ESP_OK);
+    assert(s_ptp_l3_frames == 1 && s_forwarded == 3 && s_received_freed == 3);
+    ntpServerEnabled = true;
+    ptpL3ServerEnabled = false;
+    std::puts("PASS: runtime NTP, PTP L2 and PTP L3 UDP Multicast enable flags route ingress frames");
 }
 int main()
 {
+    test_runtime_service_routing();
     for (const uint8_t family : {uint8_t{4}, uint8_t{6}})
     {
         for (uint32_t offered : {9000U, 10000U, 11000U, 13000U, 50000U})

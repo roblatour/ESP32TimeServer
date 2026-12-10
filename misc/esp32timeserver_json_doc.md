@@ -7,8 +7,8 @@ When MQTT is enabled a JSON message will be published to `<MQTT_TOPIC>/report`
 every `MQTT_Reporting_Period` seconds. Other configuration settings determine
 the reporting content as described in more detail below.
 
-Additionally, near the end of this document there is a description of 
-controlled restart events and an example of a MQTT message for one.
+Additionally, near the end of this document there is a description of controlled
+restart events and an example of a MQTT message for one.
 
 ## Example report
 
@@ -17,99 +17,99 @@ capture from validated hardware.
 
 ```json
 {
-    "current": {
-        "time": "2026-08-30T13:49:53-0400",
-        "uptime": 2187,
-        "ethernet_up": true,
-        "gnss_synchronized": true,
-        "gnss_synchronized_indicators": {
-            "locked": true,
-            "timing": true,
-            "gps_valid": true,
-            "sync_fresh": true,
-            "sanity_check_passed": true
-        },
-        "pps_disciplined": true,
-        "pps_disciplined_indicators": {
-            "pps_signals_present": true,
-            "discipline_active": true,
-            "pps_synchronized": true
-        },
-        "satellites": 21,
-        "memory": {
-            "malloc_cap_dma": 115088,
-            "free_heap": 154668,
-            "minimum_free_heap": 148520,
-            "largest_free_8bit_block": 106496
-        }
+  "current": {
+    "time": "2026-08-30T13:49:53-0400",
+    "uptime": 2187,
+    "ethernet_up": true,
+    "gnss_synchronized": true,
+    "gnss_synchronized_indicators": {
+      "locked": true,
+      "timing": true,
+      "gps_valid": true,
+      "sync_fresh": true,
+      "sanity_check_passed": true
     },
-    "queued_messages": {
-        "held": 0,
-        "discarded": 0
+    "pps_disciplined": true,
+    "pps_disciplined_indicators": {
+      "pps_signals_present": true,
+      "discipline_active": true,
+      "pps_synchronized": true
     },
-    "this_period": {
-        "ethernet_up_secs": 120,
-        "pps_pulses": 120,
-        "gnss_locked_secs": 120,
-        "satellites": {
-            "min": 15,
-            "max": 23
-        },
-        "ntp": {
-            "requests": {
-                "valid": 4,
-                "invalid": 0,
-                "load_shedding": false,
-                "telemetry_dropped": 0,
-                "max_per_second": 1
-            },
-            "responses": {
-                "synchronized_and_disciplined": 4,
-                "gnss_unsynchronized": 0,
-                "pps_undisciplined": 0
-            },
-            "clients": [
-                {
-                    "address": "192.168.1.1",
-                    "requests": 2
-                },
-                {
-                    "address": "192.168.1.10",
-                    "requests": 1
-                },
-                {
-                    "address": "192.168.1.15",
-                    "requests": 1
-                }
-            ],
-            "clients_overflown": false
-        },
-        "ptp": {
-            "followers": {
-                "current": 1,
-                "min": 0,
-                "max": 2
-            },
-            "clients": [
-                {
-                    "mac": "00:f1:b2:d2:ca:9a",
-                    "active_entire_period": true
-                },
-                {
-                    "mac": "00:f1:b2:d2:ca:9b",
-                    "active_entire_period": false
-                }
-            ],
-            "follower_overflow_drops": 0
-        }
-    },
-    "historical": {
-        "gnss_receiver_last": {
-            "synchronized_and_disciplined": "2026-08-30T13:49:33-0400",
-            "gnss_unsynchronized": "",
-            "pps_undisciplined": ""
-        }
+    "satellites": 21,
+    "memory": {
+      "malloc_cap_dma": 115088,
+      "free_heap": 154668,
+      "minimum_free_heap": 148520,
+      "largest_free_8bit_block": 106496
     }
+  },
+  "queued_messages": {
+    "held": 0,
+    "discarded": 0
+  },
+  "this_period": {
+    "ethernet_up_secs": 120,
+    "pps_pulses": 120,
+    "gnss_locked_secs": 120,
+    "satellites": {
+      "min": 15,
+      "max": 23
+    },
+    "ntp": {
+      "requests": {
+        "valid": 4,
+        "invalid": 0,
+        "load_shedding": false,
+        "telemetry_dropped": 0,
+        "max_per_second": 1
+      },
+      "responses": {
+        "synchronized_and_disciplined": 4,
+        "gnss_unsynchronized": 0,
+        "pps_undisciplined": 0
+      },
+      "clients": [
+        {
+          "address": "192.168.1.1",
+          "requests": 2
+        },
+        {
+          "address": "192.168.1.10",
+          "requests": 1
+        },
+        {
+          "address": "192.168.1.15",
+          "requests": 1
+        }
+      ],
+      "clients_overflown": false
+    },
+    "ptp": {
+      "followers": {
+        "current": 1,
+        "min": 0,
+        "max": 2
+      },
+      "clients": [
+        {
+          "mac": "00:f1:b2:d2:ca:9a",
+          "active_entire_period": true
+        },
+        {
+          "mac": "00:f1:b2:d2:ca:9b",
+          "active_entire_period": false
+        }
+      ],
+      "follower_overflow_drops": 0
+    }
+  },
+  "historical": {
+    "gnss_receiver_last": {
+      "synchronized_and_disciplined": "2026-08-30T13:49:33-0400",
+      "gnss_unsynchronized": "",
+      "pps_undisciplined": ""
+    }
+  }
 }
 ```
 
@@ -167,10 +167,10 @@ Counters in this object are reset after they are included in a report.
   reporting period.
 - **`ntp.requests.invalid`**: Number of invalid NTP requests received during the
   reporting period.
-- **`load_shedding`**: If the server is being overwhelmed with NTP requests
-  (in the magnitude of several thousand per second) it may need to actively 
-  ignore some of them, if this happened this value will be true, 
-  otherwise it will be false. 
+- **`load_shedding`**: If the server is being overwhelmed with NTP requests (in
+  the magnitude of several thousand per second) it may need to actively ignore
+  some of them, if this happened this value will be true, otherwise it will be
+  false.
 - **`telemetry_dropped`**: Number of valid NTP requests whose optional MQTT
   client telemetry event could not be queued, usually because the event queue
   was full during a high request-rate burst. These requests were still received,
@@ -193,11 +193,11 @@ setting is enabled.
 
 ### `this_period.ptp.followers`
 
-Included when MQTT and either `PTP_L2_SERVER_ENABLED` or
-`PTP_L3_SERVER_ENABLED` are enabled. All enabled PTP transports contribute
-to this same object. Place `ptp` immediately after `ntp` in combined reports.
-PTP-only reports need no `ntp` object; disabling PTP
-omits the entire `ptp` object rather than supplying artificial zero counts.
+Included when MQTT and either `ptpL2ServerEnabled` or `ptpL3ServerEnabled` are
+enabled. All enabled PTP transports contribute to this same object. Place `ptp`
+immediately after `ntp` in combined reports. PTP-only reports need no `ntp`
+object; disabling PTP omits the entire `ptp` object rather than supplying
+artificial zero counts.
 
 - **`current`**: Distinct recently active E2E requesters observed through
   accepted `Delay_Req` messages at the report snapshot.
@@ -206,14 +206,14 @@ omits the entire `ptp` object rather than supplying artificial zero counts.
 
 An identity consists of transport, domain, `clockIdentity`, and `portNumber`.
 Layer 2, UDP/IPv4, and UDP/IPv6 are distinct transports; the same peer on
-multiple transports contributes multiple identities. Repeated
-requests refresh an identity without increasing its count. The bounded table
-defaults to 32 entries for Layer 2 (`PTP_L2_FOLLOWER_CAPACITY`) and 32 per
-enabled UDP family (`PTP_L3_UDP_FOLLOWER_CAPACITY`). Expiry defaults to 30
-seconds, selected by `PTP_L2_FOLLOWER_TIMEOUT_SECONDS` or
-`PTP_L3_UDP_FOLLOWER_TIMEOUT_SECONDS`. When full, refresh
-existing identities but ignore new ones. Passive multicast listeners are not
-visible; these counts do not prove master selection or clock synchronization.
+multiple transports contributes multiple identities. Repeated requests refresh
+an identity without increasing its count. The bounded table defaults to 32
+entries for Layer 2 (`ptpL2FollowerCapacity`) and 32 per enabled UDP family
+(`ptpL3UdpFollowerCapacity`). Expiry defaults to 30 seconds, selected by
+`ptpL2FollowerTimeoutSeconds` or `ptpL3UdpFollowerTimeoutSeconds`. When full,
+refresh existing identities but ignore new ones. Passive multicast listeners are
+not visible; these counts do not prove master selection or clock
+synchronization.
 
 **`this_period.ptp.follower_overflow_drops`** counts accepted request
 observations unable to add a new identity during the period, saturating at
@@ -224,11 +224,10 @@ this diagnostic at report generation, not on each delivery retry.
 Unexpired identities persist across reporting boundaries; link loss, clock/
 qualification loss, service stop, and reboot clear affected identities.
 Transport-specific election or address loss does not clear other transports.
-Joins, expiry,
-and clears update extrema even between snapshots. Atomically snapshot the three
-values, maintaining `min <= current <= max`, then seed the next period's extrema
-with its starting active count. No observed identities throughout a period
-means genuine `0/0/0`, not unavailable data.
+Joins, expiry, and clears update extrema even between snapshots. Atomically
+snapshot the three values, maintaining `min <= current <= max`, then seed the
+next period's extrema with its starting active count. No observed identities
+throughout a period means genuine `0/0/0`, not unavailable data.
 
 Freeze these values in the generated report. Later delivery from RAM or TF
 queues must not substitute live counts, reset identities, or roll the reporting
@@ -238,7 +237,7 @@ Detailed PTP request/reply totals are not included.
 ### `this_period.ptp.clients`
 
 Included whenever MQTT and PTP are enabled, independently of
-`MQTT_CLIENT_REPORTING_ENABLED` (which controls NTP client details).
+`mqttClientReportingEnabled` (which controls NTP client details).
 
 - **`mac`**: The Ethernet source MAC from accepted follower requests, formatted
   as six lowercase, zero-padded hexadecimal octets. This is not inferred from
@@ -253,18 +252,18 @@ Included whenever MQTT and PTP are enabled, independently of
 
 The array contains at most `MQTT_PTP_CLIENT_REPORT_LIMIT` unique MACs (default
 96, set in the settings file; it must cover the summed enabled Layer 2 and
-per-family UDP identity capacities). Every entire-period MAC is retained
-(at most 96 with all three default transports).
-Remaining entries are admitted in first-observed order; once full,
-additional MACs are omitted from reporting, without affecting PTP service.
-Departed MACs remain listed until the report boundary, and repeated
-departures/rejoins never duplicate a record. `follower_overflow_drops` concerns
-the active identity table, not this reporting limit. Client records are frozen
-with the rest of the report for queued delivery.
+per-family UDP identity capacities). Every entire-period MAC is retained (at
+most 96 with all three default transports). Remaining entries are admitted in
+first-observed order; once full, additional MACs are omitted from reporting,
+without affecting PTP service. Departed MACs remain listed until the report
+boundary, and repeated departures/rejoins never duplicate a record.
+`follower_overflow_drops` concerns the active identity table, not this reporting
+limit. Client records are frozen with the rest of the report for queued
+delivery.
 
 ### `current.memory`
 
-Included when `MQTT_MEMORY_REPORTING_ENABLED` is `1` (Enabled).
+Included when `mqttMemoryReportingEnabled` is `true` (Enabled).
 
 All values are byte counts. `malloc_cap_dma` reports free heap memory that
 matches the ESP-IDF DMA allocation capability. `free_heap` is the total
@@ -294,7 +293,7 @@ MQTT_QOS values and the limitations associated with queueing.
 
 ### `this_period.ntp.clients` and `this_period.ntp.clients_overflown`
 
-Included when NTP is enabled and `MQTT_CLIENT_REPORTING_ENABLED` is `1`
+Included when NTP is enabled and `mqttClientReportingEnabled` is `true`
 (Enabled). These fields have moved inside `ntp`; consumers must update their
 previous `this_period.clients` and `this_period.clients_overflown` paths.
 
@@ -309,13 +308,13 @@ previous `this_period.clients` and `this_period.clients_overflown` paths.
   IPv6 combined, set in the settings file) are held for reporting, with or
   without a TF card. Client information is held and reported on a first come
   first serve basis. If more unique clients are active in a reporting period,
-  their NTP requests are still processed and counted, but the additional
-  clients are not listed in the MQTT message; instead the overflow flag is set
-  to true. This flag is reset after reporting for the next reporting period.
+  their NTP requests are still processed and counted, but the additional clients
+  are not listed in the MQTT message; instead the overflow flag is set to true.
+  This flag is reset after reporting for the next reporting period.
 
 ### `historical`
 
-Included when `MQTT_HISTORICAL_REPORTING_ENABLED` is `1` (Enabled).
+Included when `mqttHistoricalReportingEnabled` is `true` (Enabled).
 
 under `gnss_receiver_last`:
 
@@ -332,8 +331,9 @@ available.
 
 ### `Symmetric key authentication details`
 
-When both NTP_AUTHENTICATION_ENABLED **and** MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED are enabled then use:
- 
+When both ntpAuthenticationEnabled **and**
+mqttDistinguishAuthenticatedReportingEnabled are enabled then use:
+
 ```json
  "ntp": {
             "requests": {
@@ -350,7 +350,9 @@ When both NTP_AUTHENTICATION_ENABLED **and** MQTT_DISTINGUISH_AUTHENTICATED_REPO
                 "max_per_second": 1
             },
 ```
-as a replacement for 
+
+as a replacement for
+
 ```json
  "ntp": {
             "requests": {
@@ -361,20 +363,28 @@ as a replacement for
                 "max_per_second": 1
             },
 ```
+
 as shown above.
 
 ## Controlled restart messages
 
 Controlled restarts are triggered in specific events:
+
 1. A manual restart was requested via uptime/restart button ("manual_restart")
-2. An Over the Ethernet firmware update was requested ("over_the_ethernet_update")
-3. There were more consecutive time syncs failures than the allowable threshold permits ("more_than_x_consecutive_time_sync_failures")
-4. The time sync update failed the sanity check and the option to reboot for such an event was true ("time_sync_failed_sanity_check")
-5. The Ethernet transport layer was stalled (became overwhelmed) while processing incoming requests - usually on a scale of over 10K, or more, requests per second over an extended time frame ("ethernet_transport_stalled")
+2. An Over the Ethernet firmware update was requested
+   ("over_the_ethernet_update")
+3. There were more consecutive time syncs failures than the allowable threshold
+   permits ("more_than_x_consecutive_time_sync_failures")
+4. The time sync update failed the sanity check and the option to reboot for
+   such an event was true ("time_sync_failed_sanity_check")
+5. The Ethernet transport layer was stalled (became overwhelmed) while
+   processing incoming requests - usually on a scale of over 10K, or more,
+   requests per second over an extended time frame
+   ("ethernet_transport_stalled")
 
 ```json
 {
-    "event": "controlled_restart",
-    "reason": "manual_restart"
+  "event": "controlled_restart",
+  "reason": "manual_restart"
 }
 ```

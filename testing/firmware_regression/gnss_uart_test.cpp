@@ -16,9 +16,8 @@
 #include "gnss_uart.h"
 #include "soc/soc_caps.h"
 
-#define DEBUG_ENABLED 0
+#define debugEnabled 0
 #define MQTT_ENABLED 1
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 0
 
 static constexpr const char *TAG = "gnss-test";
 static constexpr int TXPin = 16, RXPin = 17;
@@ -53,7 +52,10 @@ static gnss::TimeSolution s_gnss_time_solution{};
 static uint32_t s_detected_gnss_baud = 0;
 static bool s_gnss_required_assume_success = false;
 static constexpr size_t lcdColumns = 20;
-struct gnss_identity_t { bool valid = false; };
+struct gnss_identity_t
+{
+    bool valid = false;
+};
 static gnss_identity_t query_gnss_identity() { return {true}; }
 static void display_line(uint8_t, const char *) {}
 
@@ -416,6 +418,13 @@ static void test_application_paths()
     const gnss_probe_result_t probe = probe_gnss_uart(9600);
     assert(!probe.saw_data && !probe.transport_error && s_now_us - probe_start == 1650000);
 
+    const std::string mode_gsv = checked_sentence("GPGSV,1,1,01,01,00,000,00") + "\r\n";
+    nmea_sentence_buffer_t mode_filter{};
+    bool complete_gsv = false;
+    for (const char byte : mode_gsv)
+        complete_gsv = mode_filter.consume(byte) || complete_gsv;
+    assert(complete_gsv &&
+           (mode_filter.kind == nmea_sentence_buffer_t::kind_t::gsv) == !ubloxCompliantGnssReceiverEnabled);
     const std::string located_rmc = "$GPRMC,123456.00,A,4916.4500,N,12311.1200,W,0.06,2.1,011126,,,A*00\r\n";
     nmea_sentence_buffer_t filtered{};
     bool complete = false;
@@ -447,9 +456,11 @@ static void test_application_paths()
     s_now_us = (static_cast<int64_t>(UINT32_MAX) - 5000) * 1000;
     const std::string gsv = checked_sentence("GPGSV,1,1,01,01,00,000,00");
     process_nmea_gsv_sentence(gsv.c_str());
-    const auto published = [] {
+    const auto published = []
+    {
         return std::count_if(std::begin(s_nmea_gsv_groups), std::end(s_nmea_gsv_groups),
-                             [](const nmea_gsv_group_t &group) { return group.published; });
+                             [](const nmea_gsv_group_t &group)
+                             { return group.published; });
     };
     assert(s_satellite_count == 1 && published() == 1);
     const uint32_t received_ms = uptime_ms();
@@ -458,6 +469,7 @@ static void test_application_paths()
     expire_nmea_gsv_groups(received_ms + 10001U);
     assert(published() == 0);
 
+    webuiButtonRestartHoldSeconds.store(holdUpTimeRestartButtonForThisManySecondsToTriggerAReset, std::memory_order_release);
     s_now_us = (static_cast<int64_t>(UINT32_MAX) - 1000) * 1000;
     s_button_pressed = true;
     assert(check_uptime_request());

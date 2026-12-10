@@ -104,10 +104,10 @@ All supported rows require receiver-provided UTC and PPS.
 - Without PPS there is no new qualified startup service. After PPS loss, NTP
   retains only its learned-rate holdover, for at most `ntpHoldoverDurationUs`
   (default 180 seconds) after holdover begins, with increasing
-  dispersion. PTP L2 and PTP L3 UDP continue on the learned PHC rate only until
-  their independent `ptpL2HoldoverDurationUs` and `ptpL3UdpHoldoverDurationUs`
-  limits (default 180 seconds each), then withdraw. A duration of 0 disables
-  holdover for that service.
+  dispersion. PTP L2 and PTP L3 UDP Multicast continue on the learned PHC 
+  rate only until their independent `ptpL2HoldoverDurationUs` and
+  `ptpL3UdpHoldoverDurationUs` limits (default 180 seconds each), then
+  withdraw. A duration of 0 disables holdover for that service.
 
 A non-u-blox receiver can therefore use its supported NMEA output and PPS. This
 change does not add parsers for arbitrary proprietary binary messages or prove
@@ -173,7 +173,7 @@ POSIX UTC must not consume them without conversion.
 The PHC frequency owner and sampling architecture are unchanged. Source
 selection, calibration, servo updates, and holdover add no periodic NVS writes.
 Source changes and policy conflicts use timing diagnostics gated by
-`DEBUG_ENABLED`.
+`debugEnabled`.
 
 The policy is **embedded firmware data**, not an automatic online update
 service. Before the effective date, maintainers should check new IERS/BIPM

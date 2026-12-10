@@ -1,4 +1,4 @@
-// ESP32 Time Server v4
+// ESP32 Time Server v4.2
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -19,10 +19,10 @@ static constexpr char MQTTPassword[] = "";
 // For more information on setting up NTP symmetric keys, please see the 'NTP server and authenticated clients' section in misc/setup.md
 
 // Empty array for NTP symmetric keys when none are configured:
-// static constexpr std::array<symmetric_key_t, 0> symmetric_keys {};
+// static constexpr std::array<symmetric_key_t, 0> ntp_symmetric_keys {};
 
 // Example NTP symmetric key configuration:
-static constexpr symmetric_key_t symmetric_keys[] = {
+static constexpr symmetric_key_t ntp_symmetric_keys[] = {
     {1, "abcdefghijklmnopqrstuvwxyz123456"},
 };
 

@@ -16,6 +16,10 @@ CONFIG_LIBC_NEWLIB=y
 # ============================================================================
 CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
 
+# Main task (app_main) stack: startup loads, decodes and validates WebUI settings
+# and starts every service. The ESP-IDF default of 3584 bytes left little headroom.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
 # allows up to 64 NTP requests to be serviced concurrently
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
 CONFIG_LWIP_MAX_SOCKETS=16

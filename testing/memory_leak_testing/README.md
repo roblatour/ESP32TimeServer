@@ -2,9 +2,10 @@
 
 ## Prerequisites
 
-- Have an MQTT broker running (such as [Eclipse Mosquitto](https://mosquitto.org/))
-- Have a way to connect to it to see published results 
-  (such as [MQTT Explorer](https://mqtt-explorer.com/))
+- Have an MQTT broker running (such as
+  [Eclipse Mosquitto](https://mosquitto.org/))
+- Have a way to connect to it to see published results (such as
+  [MQTT Explorer](https://mqtt-explorer.com/))
 
 ## Setup
 
@@ -12,60 +13,65 @@
 
    In the `ESP32TimeServerSettings.h` file set:
 
-   - `MQTT_ENABLED` to `1` (Enabled)
-   - `MQTT_MEMORY_REPORTING_ENABLED` to `1` (Enabled)
+   - `mqttEnabled` to `true` (Enabled)
+   - `mqttMemoryReportingEnabled` to `true` (Enabled)
    - Set the values for:
      - `MQTTServerIPAddress[]`
      - `MQTTPort`
      - `MQTTUsername`
      - `MQTTPassword`
      - `MQTTBrokerRetain` to `1`
-     - `MQTTReportingPeriod` to a workable time frame for examining results, 
-        such as `120` (2 minutes)
+     - `MQTTReportingPeriod` to a workable time frame for examining results,
+       such as `120` (2 minutes)
 
 1. **Build, flash and physically set up the ESP32TimeServer**
 
-2. **View the published results with a tool such as MQTT Explorer**
+1. **View the published results with a tool such as MQTT Explorer**
 
-   The reported values in the memory section should be expected to change over 
-   the first few publications, but then generally remain constant over time. 
+   The reported values in the memory section should be expected to change over
+   the first few publications, but then generally remain constant over time.
    Having that said, minor amounts of ebb and flow are ok, but a general
    trending decrease in any of the reported values over time is not.
 
-
 ## Pro tip
 
-With Mosquitto installed ( https://mosquitto.org/ ) here's an example CLI 
-command which may be used to monitor esp32TimeServer's publications and 
-write (append) them to a file:
+With Mosquitto installed ( https://mosquitto.org/ ) here's an example CLI
+command which may be used to monitor esp32TimeServer's publications and write
+(append) them to a file:
 
 ### Windows:
+
 ```bash
 "c:\program files\mosquitto\mosquitto_sub" -h MQTTServerIPAddress -u MQTTUsername -P MQTTPassword -t "ESP32TimeServer/report" -k 60 >> json_records.txt
 ```
 
 ### Linux
+
 ```bash
 mosquitto_sub -h MQTTServerIPAddress -u MQTTUsername -P MQTTPassword -t "ESP32TimeServer report" -k 60 >> json_records.txt
 ```
-( On most Linux distributions, mosquitto_sub is installed into /usr/bin/mosquitto_sub )
+
+( On most Linux distributions, mosquitto_sub is installed into
+/usr/bin/mosquitto_sub )
 
 ### macOS
+
 ```bash
 mosquitto_sub -h MQTTServerIPAddress -u MQTTUsername -P MQTTPassword -t "ESP32TimeServer/report" -k 60 >> json_records.txt
 ```
-( If installed via Homebrew, the path is typically /usr/local/bin/mosquitto_sub 
+
+( If installed via Homebrew, the path is typically /usr/local/bin/mosquitto_sub
 or /opt/homebrew/bin/mosquitto_sub on Apple Silicon. You can check with:
+
 ```bash
 which mosquitto_sub
 ```
 
-Where MQTTServerIPAddress, MQTTUsername, and MQTTPassword are the 
-values for these fields in the `ESP32TimeServerSettings.h` file.
+Where MQTTServerIPAddress, MQTTUsername, and MQTTPassword are the values for
+these fields in the `ESP32TimeServerSettings.h` file.
 
-Here too is a python script which may be used to create a comma separated 
-values (.csv) file from the output of the above (for import to program 
-such as Excel):
+Here too is a python script which may be used to create a comma separated values
+(.csv) file from the output of the above (for import to program such as Excel):
 
 ```python
 #
@@ -129,5 +135,3 @@ with open(OUTPUT_FILE, "w", newline="") as csvfile:
 
 print("CSV written to", OUTPUT_FILE)
 ```
-
-

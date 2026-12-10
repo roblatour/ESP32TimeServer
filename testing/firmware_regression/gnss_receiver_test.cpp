@@ -43,7 +43,6 @@ namespace
     Bytes module_payload;
     Bytes leap_payload(24, 0);
 
-#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
     const char *TAG = "gnss-test";
     std::vector<std::string> info_logs, warning_logs;
 
@@ -57,7 +56,6 @@ namespace
     }
 #define ESP_LOGI(...) record_log(false, __VA_ARGS__)
 #define ESP_LOGW(...) record_log(true, __VA_ARGS__)
-#endif
 
     uint32_t read_u32(const uint8_t *bytes)
     {
@@ -222,10 +220,8 @@ namespace
         inject_pvt = wrong_key_first = delayed_stale_ack = reject_set = false;
         ignore_set = drop_set_ack = drop_get_response = false;
         fail_next_writes = write_attempts = 0;
-#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
         info_logs.clear();
         warning_logs.clear();
-#endif
         write_limit = SIZE_MAX;
         unique_payload = {2, 0, 0, 0, 0x01, 0xab, 0x23, 0xcd, 0x45, 0xef};
         module_payload.assign(40, 0);
@@ -261,8 +257,7 @@ namespace
         configure_stationary_mode(receiver, first_sync);
         assert(commands.empty() && !first_sync);
 
-#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED
-        for (int scenario = 0; scenario < 6; ++scenario)
+        for (int scenario = 0; ubloxCompliantGnssReceiverEnabled && scenario < 6; ++scenario)
         {
             reset_fixture();
             receiver.reset();
@@ -300,11 +295,13 @@ namespace
                 assert(commands.size() == 2);
             }
         }
-#else
-        first_sync = true;
-        configure_stationary_mode(receiver, first_sync);
-        assert(commands.empty() && !first_sync);
-#endif
+        if (!ubloxCompliantGnssReceiverEnabled)
+        {
+            reset_fixture();
+            first_sync = true;
+            configure_stationary_mode(receiver, first_sync);
+            assert(commands.empty() && !first_sync);
+        }
         std::puts("PASS: application stationary-mode gating and production receiver readback");
     }
 

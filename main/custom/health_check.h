@@ -19,7 +19,7 @@
 // These tests include:
 //
 // Part 1: checks the readiness of the NTP service
-// Only runs when NTP_SERVER_ENABLED is enabled.
+// Only runs when the NTP service is selected at startup (ntpServerEnabled).
 //
 // Part 2: the program sends itself NTPv3 and NTPv4 (standard and interleaved ) requests via IPv4 and IPv6,
 // using loop back and assigned addresses,
@@ -28,7 +28,7 @@
 // process and reply to them using standard and RFC 9769-compatible interleaved  responses,
 //
 // Part 4: it verifying the responses to ensure proper operations and reports a pass/fail result.
-// Parts 2-4 and NTP-related MQTT checks only run when NTP_SERVER_ENABLED is enabled.
+// Parts 2-4 and NTP-related MQTT checks only run when the NTP service is selected at startup (ntpServerEnabled).
 //
 // Additionally, this activity is reflected in regular receive/send/client stats within MQTT reporting. .
 //
@@ -108,12 +108,8 @@ reply and doesn’t blindly accept time data that has been changed in transit.
 #if STARTUP_HEALTH_TEST_ENABLED
 void start_startup_health_check();
 void report_startup_health_check_header();
-#if PTP_ENABLED
 void report_startup_health_ntp_readiness(bool ready);
-#endif
-#endif
 
-#if STARTUP_HEALTH_TEST_ENABLED && NTP_SERVER_ENABLED
 #include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -139,7 +135,6 @@ struct startup_health_context_t
     bool (*network_ready)();
     bool (*time_ready)();
     int (*ipv6_scope_id)();
-#if MQTT_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
     const QueueHandle_t &mqtt_event_queue;
     const SemaphoreHandle_t &mqtt_stats_mutex;
     uint32_t mqtt_publish_delay_ms;
@@ -153,7 +148,6 @@ struct startup_health_context_t
     const std::atomic<uint32_t> &ntp_responses_synchronized_and_disciplined;
     const std::atomic<uint32_t> &ntp_responses;
     bool (*has_expected_client_requests)(const char *, sa_family_t, uint32_t);
-#endif
 };
 
 extern const startup_health_context_t s_startup_health_context;

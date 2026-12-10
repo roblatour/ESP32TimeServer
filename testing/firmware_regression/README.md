@@ -3,10 +3,9 @@
 ## Windows setup
 
 Install Node.js, Python 3.9 or later, and Visual Studio with the **Desktop
-development with C++** workload. ESP-IDF v6.1's Python environment is
-suitable for the profile-helper tests. Include the MSVC x64/x86 build tools and
-a Windows SDK. The confirmed
-Visual Studio Community installation path is
+development with C++** workload. ESP-IDF v6.1's Python environment is suitable
+for the profile-helper tests. Include the MSVC x64/x86 build tools and a Windows
+SDK. The confirmed Visual Studio Community installation path is
 `C:\Program Files\Microsoft Visual Studio\18\Community`.
 
 Run the following in **Command Prompt**, not directly in PowerShell, to load the
@@ -37,12 +36,14 @@ Run from `.\testing\firmware_regression`:
 ```cmd
 node .\run_all.js C:\Temp\ESP32TimeServer-regression
 ```
-In the example above `C:\Temp\ESP32TimeServer-regression` is where the results of the 
-tests will be stored ( in a file called `results.txt` ). Here is an example [results.txt](./example_results.txt) report. 
+
+In the example above `C:\Temp\ESP32TimeServer-regression` is where the results
+of the tests will be stored ( in a file called `results.txt` ). Here is an
+example [results.txt](./example_results.txt) report.
 
 Optional arguments are `--build-dir <idf-build-directory>` and `--overwrite`.
 All relative arguments are resolved from the directory where you run the
-command. 
+command.
 
 The output directory must be outside the source tree. In the example above, the
 combined log is `C:\Temp\ESP32TimeServer-regression\results.txt`. Generated
@@ -54,9 +55,26 @@ progress in the console, but not live compiler output.
 By default, the runner executes the full suite of tests in
 `.\testing\firmware_regression\run.js`, plus the additional `--network-only`
 tests for `DEBUG=1` network modes. The full suite already includes the
-authentication and PTP-focused tests, the isolated profile-helper tests, and
-the native GNSS UART and startup tests, so those suites are not run again
+authentication and PTP-focused tests, the isolated profile-helper tests, and the
+native GNSS UART and startup tests, so those suites are not run again
 separately.
+
+For focused MQTT live-policy validation, use the existing runner with
+`node .\run.js <output-directory> --mqtt-only` in the same compiler environment.
+This covers owner/readiness failures, live reconnects and rapid toggles,
+reporting options and limits, QoS backlog reuse, TF startup, and destination
+isolation. The owner and destination cases also run as part of the normal suite.
+
+Runtime time-service settings (for example `ntpServerEnabled` or
+`ptpL2HoldoverDurationUs`) come from a generated `runtime_settings_fixture.h`
+that `run.js` force-includes in every C++ host test. Its initial values follow
+the legacy `/D` macro of the same setting (for example `/DNTP_SERVER_ENABLED=0`)
+when one is supplied; tests can also assign the variables directly. Optional
+features (MQTT and its reporting options, OTE, the LCD, the RGB LED modules and
+the restart button) are runtime variables in the same fixture, with the firmware
+header defaults. A test selects one with the former macro name, either as a `/D`
+option or as a `#define` in the test source; `run.js` forwards such a `#define`
+to the compiler so the fixture sees it.
 
 The GNSS tests drive the production UART and native UBX parser with synthetic
 timing/configuration frames, reject oversized identity-version numbers, and
@@ -67,54 +85,125 @@ the production setup function and cover P4 SDMMC and enabled/disabled S31 SPI,
 QoS 0/1/2, both debug modes, driver/mount/FAT32/directory/probe failures,
 resource cleanup, RAM fallback, and persistent backlog restoration. These host
 checks do not validate physical readers, power capacity, or timing during I/O.
-MQTT storage tests also cover `MQTT_USE_TF_CARD`, dynamic allocation only when
+MQTT storage tests also cover `mqttUseTFCard`, dynamic allocation only when
 needed, runtime read/write/directory failures, bounded full-card eviction,
 allocation failure and heap-reserve thresholds. Fallback allocation is attempted
 once per boot and never uses PSRAM: it must leave at least 64 KB of internal
-8-bit heap and a 16 KB contiguous block. If those guards fail, or heap allocation
-is configured to abort on failure, MQTT queuing is disabled without disabling
-publishing or time services. Failed-card backlog remains on the card for a
-subsequent boot; Q/q status persists until restart, below existing timekeeping
-and network faults but above MQTT backlog/broker status. A card unavailable at
-startup, or intentionally disabled or unsupported TF storage, uses RAM without a
-TF-failure indicator.
-Native OTE tests are separate; see
+8-bit heap and a 16 KB contiguous block. If those guards fail, or heap
+allocation is configured to abort on failure, MQTT queuing is disabled without
+disabling publishing or time services. Failed-card backlog remains on the card
+for a subsequent boot; Q/q status persists until restart, below existing
+timekeeping and network faults but above MQTT backlog/broker status. A card
+unavailable at startup, or intentionally disabled or unsupported TF storage,
+uses RAM without a TF-failure indicator. Native OTE tests are separate; see
 `testing/ote/run_native_ote_tests.ps1` for the host harness covering wrong-chip,
-incompatible-revision, and truncated-image rejection. It discovers Visual
-Studio with `vswhere`, or uses `VSROOT` if explicitly set.
+incompatible-revision, and truncated-image rejection. It discovers Visual Studio
+with `vswhere`, or uses `VSROOT` if explicitly set.
 
 The MAC regression verifies that `MACAddress` configures the Ethernet interface
 MAC directly, rejects malformed, multicast and all-zero addresses, and that
 reporting uses the six-byte Ethernet-driver readback. A guarded buffer checks
-the six-byte read boundary, while source extraction rejects use of the
-expanded eFuse MAC API in this path.
+the six-byte read boundary, while source extraction rejects use of the expanded
+eFuse MAC API in this path.
+
+Startup logging checks the full lowercase WebUI hostname URL, including
+one-character and maximum-length hostnames, with WebUI enabled and disabled.
 
 MQTT checks parse generated NTP-only, PTP-only, and combined JSON, including
 NTP-nested client details, a typical ten-IPv4-client report, and full client
 lists of maximum-length IPv6 addresses at the configured limits. A worst-case
-report (every counter at its maximum, every optional block present) must fit
-the computed report buffer and the RAM queue. Queue tests cover FIFO order,
-wrap markers, drop-oldest and oversized reports. PTP checks cover actual MAC
-formatting, identity deduplication, period continuity, expiry/clear/rejoin,
-the MAC report limit with continuous clients retained, frozen
-snapshots, and exact/undersized serialization buffers. Physical delivery and
-task stack high-water measurements still require hardware validation.
+report (every counter at its maximum, every optional block present) must fit the
+computed report buffer and the RAM queue. Queue tests cover FIFO order, wrap
+markers, drop-oldest and oversized reports. PTP checks cover actual MAC
+formatting, identity deduplication, period continuity, expiry/clear/rejoin, the
+MAC report limit with continuous clients retained, frozen snapshots, and
+exact/undersized serialization buffers. Physical delivery and task stack
+high-water measurements still require hardware validation.
 
 The UDP PTP harness exercises production framing and task code with mocked
 sockets and Ethernet timestamps: multicast addresses and checksums, truncation,
 separate IPv4/IPv6 event/general bindings, IPv6-only sockets and interface
 membership, the IPv6 all-nodes EMAC filter needed for MLD query visibility
 (including fail-closed startup when registration fails), two-step
-Sync/Follow_Up, E2E responses, queue overflow, independent
-elections, stale PHC epochs, configured holdover continuation and zero-duration
-withdrawal, and socket cleanup. Shared
-MQTT PTP objects include all enabled transports. See
+Sync/Follow_Up, E2E responses, queue overflow, independent elections, stale PHC
+epochs, configured holdover continuation and zero-duration withdrawal, and
+socket cleanup. Shared MQTT PTP objects include all enabled transports. See
 [PTP transports](../../misc/PTP_transports.md) for on-device release gates.
 
 If the output directory already contains results, the runner asks before
 replacing them. The default answer is no. In a noninteractive invocation, pass
 `--overwrite` to permit replacement. Declining leaves the existing log
 untouched. Pressing Ctrl+C can leave a partial `results.txt`.
+
+For focused WebUI settings, access and bounded snapshot tests, run
+`node .\run.js C:\Temp\ESP32TimeServer-webui --webui-only` from the same Visual
+Studio environment. These tests exercise the production record parser and the
+settings, logout, key and certificate handlers, with host substitutes for
+storage, authentication and certificate verification where needed. They do not
+verify physical flash power-loss recovery or the on-device HTTPS server.
+Static-asset checks cover both clock favicon URLs before login, their SVG
+content type, the page's icon link and the existing page, CSS, script and help.
+Live-setting tests cover commit failure isolation, PTP policy generations,
+authentication constraints, MQTT snapshots, local display publication and POSIX
+time-zone validation. OTE checks cover live enable/disable, password replacement
+and removal, readiness failures, and failed-save isolation. GNSS refresh bounds
+accept 1 and 60 minutes and reject 0 and 61. JavaScript checks retain both
+themes after sign-out and share password reveal/mask and recap behavior with
+OTE. Load-shedding proposals are tested at 99, 100, the firmware ceiling and one
+above it; they remain staged while mixed MQTT changes apply live. Schema 1
+records round-trip with fixed field numbers, require every schema 1 field, skip
+unknown field numbers, reject duplicates, and retain records of any other schema
+unchanged. They also cover assigned IPv4 and all IPv6 scopes (including missing
+and multiple addresses), live 0/5..60-minute session timeouts with stored 1..4
+and 61 rejected, controlled WebUI restart with session invalidation and RGB
+module selection. The external switch tests cover fail-closed GPIO setup,
+interrupt-driven debounce, and session invalidation after listener shutdown. The
+JavaScript action regression checks that unavailable apply/restart/cancel
+buttons cannot open confirmations, while stored restart changes and valid
+proposals remain actionable. It also checks that the renamed Web User Interface
+group retains its settings, HTTPS entries and expanded state across refreshes.
+Board/peripheral tests check disabled, WS2812 and KY-016 cathode/anode output,
+including inverted anode off duty. JavaScript checks also cover the timeout
+helper text and bounds, idle logout on Settings, zero-timeout behavior, bounded
+user activity and the Logon transition after an accepted restart. Receiver-mode
+checks reject changes to the build-only setting without saving other proposed
+changes. The NMEA baud setting remains editable and is staged until restart.
+GNSS tests compile both receiver modes to check stationary-command and NMEA GSV
+filtering behavior.
+
+Service-selection checks cover live NTP/L2/UDP enable and disable, all-off
+operation, failed-save isolation and initialization readiness. PTP task tests
+cover initially disabled activation, fresh election listening, rapid-cycle
+stale-request rejection, UDP socket withdrawal/rejoin and preservation of the
+other transport's activity. Ethernet recovery restores filters for prepared
+workers even while their service is disabled. Firmware prepares service workers
+once and retains their resources; on-device heap/stack margins, packet cutoff,
+multicast membership and timing accuracy still need hardware verification. Live
+timing checks apply the three holdover durations without restart only after a
+durable commit (a failed save leaves the running values unchanged), store 0 for
+PTP holdover when the free-running servo is unavailable, and keep other timing
+fields staged. JavaScript checks cover seconds-based holdover display and input
+bounds, exact conversion to microsecond proposals, disabled holdover, fractional
+seconds and unchanged stored values. Active PTP key checks apply the ID live
+while the stored ring matches the running ring, stage it with a pending ring
+change, and apply it when the ring returns to the running ring. The
+authentication test checks that the next signed PTP message uses a newly
+selected key and that an unknown active ID fails closed.
+
+NTP key checks cover four stacked four-row sources, read-only source values,
+ID-only retention, replacement and removal, one password-free HTTPS reveal/mask
+control for all 16 values, and live publication only after a successful durable
+save. Authentication vectors verify that new keys work immediately and removed
+or replaced keys stop verifying. NTP holdover dispersion growth is checked for
+build-only rejection and is never stored. History checks cover sample-time
+satellite capture, serialization of zero/unavailable counts, and the six-column
+display order.
+Live response checks also verify UTC request-age mapping against the displayed
+device-time snapshot, requests arriving during a slow response, unavailable time,
+and preservation of the original 60-second history sample timestamps.
+NTP row checks retain event timestamps across different polling phases and
+exercise separate repeated-IP requests, newest-first IP/time pairing, oldest-row
+eviction and ring wrap using the production request recorder.
 
 ## Results and exit status
 
@@ -152,14 +241,25 @@ The selected build directory must match the board profile. The variant checks
 are compiler syntax checks, not full builds or links of NTP-only, PTP-only, and
 combined firmware. They use the shareable settings template and synthetic test
 credentials rather than copying the active deployment settings into their
-output. If `--build-dir` is omitted, compiler-variant checks are
-reported as `SKIP`; that run is not full firmware validation. All-three-disabled configuration must be rejected. UDP-only and all-transport
-builds cover every IP-enabled `PreferIPvX` mode; UDP PTP rejects mode 7.
-The checks also reject Layer-2-only/no-OTE/no-MQTT
-builds unless `PreferIPvX=7`, and reject mode 7 when NTP, OTE, or MQTT is
-enabled. They do not establish on-device PTP interoperability or timing
-accuracy; see [PTP transports](../../misc/PTP_transports.md) for hardware
-release gates.
+output. The variants also check the always-compiled WebUI backend with all
+transports enabled, NMEA with NTP but no MQTT, and Layer 2 only. If
+`--build-dir` is omitted, compiler-variant checks are reported as `SKIP`; that
+run is not full firmware validation. The NTP, PTP L2 and PTP L3 UDP Multicast
+enable, authentication, domain, interval, priority, timeout and holdover
+settings are runtime variables, so every variant compiles all three services;
+the variants change only their initial values. All services disabled is a valid
+saved/live selection in IP-enabled modes. Invalid initial values (required
+authentication without authentication, an out-of-range domain, or NTP or UDP PTP
+in mode 7) must compile and are corrected at startup. MQTT, its reporting
+options, OTE, the LCD, both RGB LED modules and the restart button are also
+runtime variables: every variant compiles them, and mode 7 with OTE or MQTT
+enabled compiles and turns them off at startup. Both GNSS receiver modes are
+checked; the NMEA variants set the compile-time constant
+`ubloxCompliantGnssReceiverEnabled` to `false`. UDP-only and all-transport
+builds cover every IP-enabled `PreferIPvX` mode. The checks still reject
+build-time errors such as out-of-range PTP capacities. They do not establish
+on-device PTP interoperability or timing accuracy; see
+[PTP transports](../../misc/PTP_transports.md) for hardware release gates.
 
 To run the syntax checker directly after loading ESP-IDF, instead of using the
 runner's `--build-dir` option:
@@ -169,7 +269,20 @@ node .\testing\firmware_regression\check_build_variants.js ^
   .\build-esp32p4-rev-3-1 C:\Temp\ESP32TimeServer-variants
 ```
 
-Replace the build directory for a different board profile. This check is not a
+`debugEnabled` is a `static constexpr bool`; its console guards use
+`if constexpr` so disabled diagnostics are eliminated at compile time. Set it
+to `true` in the settings header to enable them. The
+`CALCULATE_STACK_SIZES_ENABLED` macro is also configured there and forces
+`debugEnabled` to `true` while measuring stacks. Compiler variants cover both
+debug values and the stack-measurement override.
+The host suite also checks both values, links a disabled debug branch without
+its debug-only function definition, and verifies that stack measurement forces
+debug processing on. Run just these cases with
+`node .\run.js <output-directory> --debug-only`.
+
+Run the check before building a different target in the same checkout: Component
+Manager can prune target-specific headers from `managed_components/`. Replace
+the build directory for a different board profile. This check is not a
 substitute for building and linking NTP-only, PTP-only, and combined firmware.
 Run it for each fresh P4 revision and S31 build after loading the matching
 ESP-IDF environment; S31 compiler checks do not establish physical timing
@@ -180,16 +293,16 @@ can remove the other target's packages from the shared `managed_components`
 directory even when build directories and lock files are separate.
 
 After each target build, check its native GNSS component graph, link map,
-application and bootloader chip/revision, flash settings, and partition fit.
-For example:
+application and bootloader chip/revision, flash settings, and partition fit. For
+example:
 
 ```cmd
 node .\testing\firmware_regression\check_build_graph.js .\build_s31 s31
 ```
 
-Use `pre_v3`, `v3_0`, or `v3_1` with the corresponding P4 build directory.
-CI runs the same graph/image check for all four profiles. The host suite also
-tests the audit itself, including paths containing retired dependency names and
+Use `pre_v3`, `v3_0`, or `v3_1` with the corresponding P4 build directory. CI
+runs the same graph/image check for all four profiles. The host suite also tests
+the audit itself, including paths containing retired dependency names and
 injected retired components, compile inputs, link artifacts, and wrong-chip
 application/bootloader images.
 
@@ -209,19 +322,18 @@ path from that subdirectory duplicates the path and causes `MODULE_NOT_FOUND`.
 The output directory holds generated harnesses and executables, not firmware
 sources. The suite covers the 3.0.5 NTP cache, one-use interleaved cookies,
 holdover (including zero and short positive durations measured from holdover
-start, and expiry), timestamps, ingress/load
-limits, recovery, GNSS, and restart paths in both debug modes. PTP tests cover
-the restricted L2 parser, bounded follower lifecycle, service qualification with
-and without PTP holdover, wire headers, shared
-transmit handling, recovery-aware ingress, and shared timestamp conversion in
-free-running and legacy PHC modes. MQTT tests parse the actual generated JSON
-for all three protocol modes, including follower snapshots and buffer bounds.
-PPS capture tests enforce same-core MCPWM callback registration while allowing
-cross-core Ethernet activation, and cover optional-loopback failures and
-recovery. Timing-outage tests cover the PPS input pull-down, GNSS-confirmed
-PPS reacquisition, the locked phase limit, both PTP step guards, IPv4 and
-IPv6 NTP software receive timestamp fallback, and Ethernet watchdog deferral
-for timing-state drops.
+start, and expiry), timestamps, ingress/load limits, recovery, GNSS, and restart
+paths in both debug modes. PTP tests cover the restricted L2 parser, bounded
+follower lifecycle, service qualification with and without PTP holdover, wire
+headers, shared transmit handling, recovery-aware ingress, and shared timestamp
+conversion in free-running and legacy PHC modes. MQTT tests parse the actual
+generated JSON for all three protocol modes, including follower snapshots and
+buffer bounds. PPS capture tests enforce same-core MCPWM callback registration
+while allowing cross-core Ethernet activation, and cover optional-loopback
+failures and recovery. Timing-outage tests cover the PPS input pull-down,
+GNSS-confirmed PPS reacquisition, the locked phase limit, both PTP step guards,
+IPv4 and IPv6 NTP software receive timestamp fallback, and Ethernet watchdog
+deferral for timing-state drops.
 
 Leap-second tests cover synthetic insertion/deletion, exact UTC/TAI boundaries,
 NTP repetition/skipping, announcement windows, dynamic offsets, stale/invalid
@@ -262,8 +374,8 @@ This focused suite checks unsigned v2.0 version/control/length fields for every
 outgoing message in optional keyless mode, rejection of signed/tampered input
 before selection or Delay_Resp generation, no PTP task publication for invalid
 policies, and no unsigned resend on signing failure. Link-generation recovery,
-UTC metadata and GNSS/holdover qualification remain covered. Keys and
-crypto failures use isolated public fixtures, not deployment secrets.
+UTC metadata and GNSS/holdover qualification remain covered. Keys and crypto
+failures use isolated public fixtures, not deployment secrets.
 
 To run only the Ethernet/static-IP tests in both debug modes:
 
@@ -281,7 +393,9 @@ gating. IPv6 tests enforce netif link-up before link-local creation with DHCP,
 static IPv4, and reconnection. Display tests cover startup before the Ethernet
 driver exists, retry after MAC-read errors, successful MAC caching, and the
 combined NTP/PTP 15-second address rotation in both debug modes. The full suite
-checks release of non-PTP traffic without an IP interface.
+checks release of non-PTP traffic without an IP interface, routing of NTP, PTP
+L2 and PTP L3 UDP Multicast frames by the runtime service flags, and restoration
+of the enabled PTP multicast filters after Ethernet recovery.
 
 See [PTP authentication setup](../../misc/PTP_authentication_setup.md) for
 LinuxPTP configuration and pending device interoperability/accuracy tests.
@@ -294,6 +408,6 @@ selection settings and unsigned/mixed/required authentication. It checks
 better/inferior masters, invalid authentication, standby Delay_Resp suppression
 and failover, stale-generation messages, ranked startup listening restarting
 when reception resumes after a link outage or Ethernet recovery longer than the
-listening interval, and PTP L2 holdover: service continues
-within `ptpL2HoldoverDurationUs` and withdraws when it is 0. Host substitutes
-for hardware timestamps do not establish physical accuracy.
+listening interval, and PTP L2 holdover: service continues within
+`ptpL2HoldoverDurationUs` and withdraws when it is 0. Host substitutes for
+hardware timestamps do not establish physical accuracy.

@@ -35,6 +35,16 @@ namespace ptp
         bool active_entire_period = false;
     };
 
+    struct ActiveFollower
+    {
+        uint8_t mac[6];
+        uint8_t identity[10];
+        uint8_t source_ip[16]{};
+        uint8_t source_ip_length = 0;
+        int64_t last_seen_us;
+        uint8_t transport;
+    };
+
     template <size_t ClientLimit = DEFAULT_CLIENT_REPORT_LIMIT>
     struct BasicSnapshot
     {
@@ -97,9 +107,15 @@ namespace ptp
         {
         }
 
+        void set_default_timeout(int64_t timeout_us)
+        {
+            timeout_us_ = timeout_us > 0 ? static_cast<uint64_t>(timeout_us) : 0;
+        }
+
         bool observe(uint8_t domain, const uint8_t *source_port_identity, int64_t now_us,
                      const uint8_t *source_mac, uint8_t transport = 0, int64_t timeout_us = 0,
-                     size_t transport_capacity = Capacity)
+                     size_t transport_capacity = Capacity, const uint8_t *source_ip = nullptr,
+                     size_t source_ip_length = 0)
         {
             expire(now_us);
             if (source_port_identity == nullptr || source_mac == nullptr)
@@ -129,6 +145,7 @@ namespace ptp
                     }
                     entry.last_seen_us = now_us;
                     entry.timeout_us = timeout_us > 0 ? static_cast<uint64_t>(timeout_us) : timeout_us_;
+                    set_source_ip(entry, source_ip, source_ip_length);
                     return true;
                 }
             }
@@ -145,6 +162,7 @@ namespace ptp
             available->timeout_us = timeout_us > 0 ? static_cast<uint64_t>(timeout_us) : timeout_us_;
             std::memcpy(available->identity, source_port_identity, sizeof(available->identity));
             std::memcpy(available->mac, source_mac, sizeof(available->mac));
+            set_source_ip(*available, source_ip, source_ip_length);
             available->last_seen_us = now_us;
             available->active = true;
             ++snapshot_.current;
@@ -207,6 +225,27 @@ namespace ptp
             return result;
         }
 
+        size_t copy_active(int64_t now_us, ActiveFollower *out, size_t limit) const
+        {
+            size_t count = 0;
+            for (const auto &entry : entries_)
+            {
+                if (count == limit)
+                    break;
+                if (!entry.active || now_us < entry.last_seen_us ||
+                    static_cast<uint64_t>(now_us) - static_cast<uint64_t>(entry.last_seen_us) >= entry.timeout_us)
+                    continue;
+                auto &copy = out[count++];
+                std::memcpy(copy.mac, entry.mac, sizeof(copy.mac));
+                std::memcpy(copy.identity, entry.identity, sizeof(copy.identity));
+                std::memcpy(copy.source_ip, entry.source_ip, sizeof(copy.source_ip));
+                copy.source_ip_length = entry.source_ip_length;
+                copy.last_seen_us = entry.last_seen_us;
+                copy.transport = entry.transport;
+            }
+            return count;
+        }
+
     private:
         struct Entry
         {
@@ -215,9 +254,21 @@ namespace ptp
             uint64_t timeout_us = 0;
             uint8_t identity[10]{};
             uint8_t mac[6]{};
+            uint8_t source_ip[16]{};
+            uint8_t source_ip_length = 0;
             int64_t last_seen_us = 0;
             bool active = false;
         };
+
+        static void set_source_ip(Entry &entry, const uint8_t *source_ip, size_t source_ip_length)
+        {
+            std::memset(entry.source_ip, 0, sizeof(entry.source_ip));
+            entry.source_ip_length = source_ip != nullptr && (source_ip_length == 4 || source_ip_length == 16)
+                                         ? static_cast<uint8_t>(source_ip_length)
+                                         : 0;
+            if (entry.source_ip_length != 0)
+                std::memcpy(entry.source_ip, source_ip, entry.source_ip_length);
+        }
 
         void note_client(const uint8_t *mac, bool entire_period)
         {

@@ -125,7 +125,7 @@ this indicates the ESP32-P4 has booted and is now running the code flashed to it
 I (53834) main_cpp: ***********************************************
 I (53835) main_cpp: * Open for business: 2026-09-16T20:51:20-0400 *
 I (53836) main_cpp: ***********************************************
-W (53841) main_cpp: DEBUG_ENABLED is disabled in the settings file; this will be the last console message from main_cpp
+W (53841) main_cpp: debugEnabled is disabled in the settings file; this will be the last console message from main_cpp
 I (53852) main_task: Returned from app_main()
 ```
 

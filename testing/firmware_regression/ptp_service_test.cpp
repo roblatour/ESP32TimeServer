@@ -16,13 +16,12 @@
 #ifndef PTP_L2_AUTHENTICATION_ENABLED
 #define PTP_L2_AUTHENTICATION_ENABLED 0
 #endif
-#if PTP_L2_AUTHENTICATION_ENABLED
+// Authentication is compiled in all firmware builds; PTP_L2_AUTHENTICATION_ENABLED only selects its runtime default.
 #include "auth_settings.h"
 #include "auth_crypto_fixture.h"
-#endif
 #include "esp_log.h"
 
-#define DEBUG_ENABLED 0
+#define debugEnabled 0
 static int64_t s_now_us = 1000000;
 static int64_t esp_timer_get_time() { return s_now_us; }
 
@@ -30,16 +29,18 @@ using QueueHandle_t = void *;
 using esp_eth_handle_t = void *;
 using esp_err_t = int;
 static constexpr int ESP_OK = 0, ESP_ERR_INVALID_STATE = 1;
-static constexpr int PTP_L2_DOMAIN = 0, PTP_L2_LOG_SYNC_INTERVAL = 0, PTP_L2_LOG_ANNOUNCE_INTERVAL = 1;
-static constexpr int PTP_L2_PRIORITY1 = 128, PTP_L2_PRIORITY2 = 128;
-static constexpr int PTP_L2_FOLLOWER_TIMEOUT_SECONDS = 30, PTP_L2_FOLLOWER_CAPACITY = 32;
-static constexpr int PTP_L2_FOREIGN_MASTER_CAPACITY = 8, PTP_L2_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS = 10;
 static const char *TAG = "ptp";
 static constexpr unsigned pdMS_TO_TICKS(unsigned value) { return value; }
-struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
-struct ntp_reply_status_t { uint8_t stratum = 1; bool holdover = false; };
+struct eth_mac_time_t
+{
+    uint32_t seconds, nanoseconds;
+};
+struct ntp_reply_status_t
+{
+    uint8_t stratum = 1;
+    bool holdover = false;
+};
 static ntp_reply_status_t s_status;
-static int64_t ptpL2HoldoverDurationUs = 180000000;
 static int64_t s_requested_holdover_us = -1;
 static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us)
 {
@@ -61,6 +62,7 @@ static uint8_t s_last_transmit[128]{};
 static size_t s_last_transmit_length = 0;
 static bool s_queue_full = false;
 static std::vector<int64_t> s_transmit_times;
+static void (*s_on_transmit)() = nullptr;
 static int xQueueReceive(QueueHandle_t, void *, unsigned);
 static bool timestamp_is_valid(const eth_mac_time_t *timestamp)
 {
@@ -84,13 +86,15 @@ static int xQueueSend(QueueHandle_t, const void *, unsigned)
     return s_queue_full ? 0 : pdTRUE;
 }
 static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *timestamp, unsigned count,
-                                            uint8_t *frame, uint32_t length)
+                                             uint8_t *frame, uint32_t length)
 {
     assert(count == 2 && length >= 60);
     ++s_transmits;
     std::memcpy(s_last_transmit, frame, length);
     s_last_transmit_length = length;
     s_transmit_times.push_back(esp_timer_get_time());
+    if (s_on_transmit != nullptr)
+        s_on_transmit();
     if (timestamp != nullptr)
         *timestamp = {1700000000U, 1234};
     return ESP_OK;
@@ -102,9 +106,10 @@ struct esp_eth_mac_t
 {
     esp_err_t (*add_mac_filter)(esp_eth_mac_t *, uint8_t *);
 };
-static esp_eth_mac_t s_mac{[](esp_eth_mac_t *, uint8_t *) { return ESP_OK; }};
+static esp_eth_mac_t s_mac{[](esp_eth_mac_t *, uint8_t *)
+                           { return ESP_OK; }};
 static constexpr int ETH_CMD_G_MAC_ADDR = 1, pdPASS = 1;
-static constexpr unsigned PTP_L2_REQUEST_QUEUE_DEPTH = 8, PTP_L2_Service_Task_Stack_Size = 4096;
+static constexpr unsigned PTP_L2_Service_Task_Stack_Size = 4096;
 static unsigned s_task_creations = 0;
 static esp_err_t esp_eth_ioctl(esp_eth_handle_t, int, uint8_t *mac)
 {
@@ -148,8 +153,11 @@ static void append_test_authentication(uint8_t *message, size_t capacity, size_t
     assert(capacity - length >= PTP_L2_AUTH_TLV_SIZE);
     uint8_t *tlv = message + length;
     std::memset(tlv, 0, PTP_L2_AUTH_TLV_SIZE);
-    tlv[0] = 0x80; tlv[1] = 9; tlv[3] = 22;
-    tlv[4] = PTP_L2_AUTHENTICATION_SPP; tlv[9] = 1;
+    tlv[0] = 0x80;
+    tlv[1] = 9;
+    tlv[3] = 22;
+    tlv[4] = PTP_L2_AUTHENTICATION_SPP;
+    tlv[9] = 1;
     length += PTP_L2_AUTH_TLV_SIZE;
     ptp_write_u16(message + 2, static_cast<uint16_t>(length));
 }
@@ -164,8 +172,14 @@ struct ServiceEvent
     bool holdover = false;
     int link = -1; // 0 = disconnect (invalidates the generation), 1 = reconnect
     int ethernet_recovery = -1;
+    int enabled = -1;
+    bool cycle = false;
+    void (*configure)() = nullptr;
+    int publishing = -1;
 };
-struct TaskComplete {};
+struct TaskComplete
+{
+};
 static std::vector<ServiceEvent> s_events;
 static size_t s_event_index = 0;
 
@@ -176,6 +190,20 @@ static int xQueueReceive(QueueHandle_t, void *output, unsigned)
     const auto &event = s_events[s_event_index++];
     s_now_us = event.time_us;
     s_status.holdover = event.holdover;
+    if (event.publishing >= 0)
+        webui::stub_ptp_policy_updates[1] = event.publishing != 0;
+    if (event.configure != nullptr)
+    {
+        event.configure();
+        ++webui::stub_service_generations[1];
+    }
+    if (event.enabled >= 0)
+    {
+        ptpL2ServerEnabled = event.enabled != 0;
+        ++webui::stub_service_generations[1];
+    }
+    if (event.cycle)
+        webui::stub_service_generations[1] += 2;
     if (event.recovery)
         s_ptp_clock_generation.fetch_add(2);
     if (event.link >= 0)
@@ -239,13 +267,16 @@ static ServiceEvent delay_event(int64_t now_us, bool sign = signed_mode(), uint8
     return event;
 }
 
-static void run_service(std::vector<ServiceEvent> events)
+static void run_service(std::vector<ServiceEvent> events, bool initially_enabled = true)
 {
     s_events = std::move(events);
     s_event_index = 0;
     s_now_us = 0;
     s_transmit_times.clear();
     s_ptp_clock_generation = 2;
+    ptpL2ServerEnabled = initially_enabled;
+    webui::stub_service_generations[1] = 0;
+    webui::stub_ptp_policy_updates[1] = false;
     s_ptp_l2_tx_healthy = true;
     s_ptp_l2_rx_healthy = true;
     s_status = {};
@@ -266,7 +297,8 @@ static void run_service(std::vector<ServiceEvent> events)
 // requalified a better master that is still announcing.
 static void test_listening_after_receive_outage(bool sign)
 {
-    const auto current = [sign](int64_t now_us, uint16_t sequence) {
+    const auto current = [sign](int64_t now_us, uint16_t sequence)
+    {
         auto event = announce_event(now_us, sequence, sign);
         event.received.clock_generation = 4;
         return event;
@@ -275,8 +307,7 @@ static void test_listening_after_receive_outage(bool sign)
     link_down.link = 0;
     ServiceEvent link_up{20000000};
     link_up.link = 1;
-    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down,
-                 {12000000}, link_up, {20500000}, current(21000000, 3), current(21500000, 4), {25000000}});
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down, {12000000}, link_up, {20500000}, current(21000000, 3), current(21500000, 4), {25000000}});
     for (const int64_t sent_us : s_transmit_times)
         assert(!PTP_L2_MASTER_SELECTION_ENABLED || sent_us < 20000000);
     assert(!s_ptp_service_active);
@@ -286,9 +317,7 @@ static void test_listening_after_receive_outage(bool sign)
     recovery_start.ethernet_recovery = 1;
     ServiceEvent recovery_end{26000000};
     recovery_end.ethernet_recovery = 0;
-    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down,
-                 recovery_start, {25000000}, recovery_end, {26500000}, current(27000000, 3),
-                 current(27500000, 4), {30000000}});
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), link_down, recovery_start, {25000000}, recovery_end, {26500000}, current(27000000, 3), current(27500000, 4), {30000000}});
     for (const int64_t sent_us : s_transmit_times)
         assert(!PTP_L2_MASTER_SELECTION_ENABLED || sent_us < 20000000);
     assert(!s_ptp_service_active);
@@ -305,12 +334,10 @@ static void test_service_election()
     for (const int64_t sent_us : s_transmit_times)
         assert(sent_us < (PTP_L2_MASTER_SELECTION_ENABLED ? 6000000 : 5000000));
     const uint32_t old_responses = s_ptp_delay_responses.load();
-    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign),
-                 delay_event(7000000), delay_event(17000000)});
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), delay_event(7000000), delay_event(17000000)});
     assert(s_ptp_service_active);
     assert(s_ptp_delay_responses.load() == old_responses + 1);
-    run_service({{4000000}, announce_event(5000000, 1, sign, false, 129),
-                 announce_event(6000000, 2, sign, false, 129), {7000000}});
+    run_service({{4000000}, announce_event(5000000, 1, sign, false, 129), announce_event(6000000, 2, sign, false, 129), {7000000}});
     assert((s_ptp_service_active.load() != 0) == bool(PTP_L2_MASTER_SELECTION_ENABLED));
 
 #if PTP_L2_AUTHENTICATION_ENABLED
@@ -325,9 +352,7 @@ static void test_service_election()
     assert((s_ptp_service_active.load() != 0) == bool(PTP_L2_AUTHENTICATION_REQUIRED));
 #endif
 
-    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign),
-                 {7000000, {}, false, true}, announce_event(8000000, 3, sign),
-                 announce_event(10000000, 4, sign), {11000000}});
+    run_service({{4000000}, announce_event(5000000, 1, sign), announce_event(6000000, 2, sign), {7000000, {}, false, true}, announce_event(8000000, 3, sign), announce_event(10000000, 4, sign), {11000000}});
     assert((s_ptp_service_active.load() != 0) == bool(PTP_L2_MASTER_SELECTION_ENABLED));
     test_listening_after_receive_outage(sign);
     ServiceEvent holdover{4000000};
@@ -373,8 +398,164 @@ static void test_linuxptp_delay_exchange()
     }
 }
 
+static void test_live_selection()
+{
+    ServiceEvent enable{8000000};
+    enable.enabled = 1;
+    run_service({{4000000}, enable, {9000000}, {13000000}}, false);
+    assert(!s_transmit_times.empty() && (s_ptp_service_active.load() & 1u) != 0);
+    for (const int64_t sent_us : s_transmit_times)
+        assert(sent_us >= (PTP_L2_MASTER_SELECTION_ENABLED ? 12000000 : 8000000));
+    ServiceEvent disable = delay_event(8000000);
+    disable.enabled = 0;
+    s_ptp_service_active = 2;
+    run_service({{4000000}, delay_event(5000000), disable, {9000000}});
+    for (const int64_t sent_us : s_transmit_times)
+        assert(sent_us < 8000000);
+    assert(s_ptp_service_active == 2 && s_ptp_followers.snapshot_and_reset(s_now_us).current == 0);
+    const uint32_t responses = s_ptp_delay_responses;
+    ServiceEvent cycle = delay_event(8000000);
+    cycle.cycle = true;
+    run_service({{4000000}, announce_event(5000000, 1, signed_mode()), announce_event(6000000, 2, signed_mode()), cycle, {9000000}, {13000000}});
+    assert(s_ptp_delay_responses == responses);
+    assert((s_ptp_service_active.load() & 1u) != 0);
+    for (const int64_t sent_us : s_transmit_times)
+        assert(!PTP_L2_MASTER_SELECTION_ENABLED || sent_us < 8000000 || sent_us >= 12000000);
+    assert(s_ptp_clock_generation == 2);
+    s_on_transmit = []
+    {
+        ptpL2ServerEnabled = false;
+        ++webui::stub_service_generations[1];
+        s_on_transmit = nullptr;
+    };
+    run_service({{4000000}, {5000000}});
+    assert(!ptpL2ServerEnabled && s_ptp_l2_tx_healthy && s_ptp_l2_rx_healthy && s_ptp_clock_generation == 2);
+    s_ptp_service_active = 0;
+    std::puts("PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset");
+}
+
+static void test_live_protocol_settings()
+{
+    const int domain = ptpL2Domain, sync = ptpL2LogSyncInterval, announce = ptpL2LogAnnounceInterval;
+    const int priority1 = ptpL2Priority1, priority2 = ptpL2Priority2;
+    const int follower = ptpL2FollowerTimeoutSeconds, foreign = ptpL2ForeignAnnounceTimeoutSeconds;
+    const bool ranked = ptpL2MasterSelectionEnabled;
+    ServiceEvent change{8000000};
+    change.configure = []
+    {
+        ptpL2Domain = 7;
+        ptpL2LogSyncInterval = 2;
+        ptpL2LogAnnounceInterval = 3;
+        ptpL2Priority1 = 200;
+        ptpL2Priority2 = 201;
+        ptpL2FollowerTimeoutSeconds = 1;
+        ptpL2ForeignAnnounceTimeoutSeconds = 1;
+        ptpL2MasterSelectionEnabled = false;
+    };
+    run_service({{4000000}, change, {9000000}, {12000000}});
+    assert(s_ptp_service_active == 1);
+    assert(std::count(s_transmit_times.begin(), s_transmit_times.end(), 9000000) == 0);
+    assert(std::count(s_transmit_times.begin(), s_transmit_times.end(), 12000000) == 2);
+    assert(s_last_transmit[18] == 7 && s_last_transmit[47] == 2);
+    uint8_t frame[PTP_L2_TX_FRAME_SIZE]{};
+    ptp_l2_build_frame(frame, 11, 1, PTP_L2_ANNOUNCE_SIZE);
+    assert(frame[61] == 200 && frame[66] == 201 && frame[47] == 3);
+    auto first = announce_event(9000000, 1, signed_mode(), false, 199);
+    first.received.service_generation = 1;
+    auto second = announce_event(9100000, 2, signed_mode(), false, 199);
+    second.received.service_generation = 1;
+    run_service({{4000000}, change, first, second, {10200000}});
+    assert(s_ptp_service_active == 1); // New one-second foreign timeout, not the boot timeout.
+    auto delay = delay_event(9000000);
+    delay.received.service_generation = 1;
+    run_service({{4000000}, change, delay, {10100000}});
+    assert(s_ptp_followers.snapshot_and_reset(s_now_us).current == 0);
+    change.configure = []
+    {
+        ptpL2MasterSelectionEnabled = true;
+        ptpL2LogAnnounceInterval = 2;
+    };
+    run_service({{4000000}, change, {15000000}});
+    assert(s_ptp_service_active == 0); // New ranked listening interval is eight seconds.
+    run_service({{4000000}, change, {16000000}});
+    assert(s_ptp_service_active == 1);
+    ServiceEvent publishing = delay_event(8000000);
+    publishing.publishing = 1;
+    ServiceEvent published{10000000};
+    published.publishing = 0;
+    const uint32_t responses = s_ptp_delay_responses;
+    run_service({{4000000}, publishing, {9000000}, published});
+    assert(s_ptp_delay_responses == responses);
+    for (const auto time : s_transmit_times)
+        assert(time < 8000000 || time >= 10000000);
+    ptpL2MasterSelectionEnabled = false;
+    s_on_transmit = []
+    {
+        ptpL2Domain = 8;
+        ++webui::stub_service_generations[1];
+        s_on_transmit = nullptr;
+    };
+    run_service({{4000000}});
+    assert(s_transmit_times.size() == 1 && s_ptp_l2_tx_healthy);
+    ptpL2Domain = domain;
+    ptpL2LogSyncInterval = sync;
+    ptpL2LogAnnounceInterval = announce;
+    ptpL2Priority1 = priority1;
+    ptpL2Priority2 = priority2;
+    ptpL2FollowerTimeoutSeconds = follower;
+    ptpL2ForeignAnnounceTimeoutSeconds = foreign;
+    ptpL2MasterSelectionEnabled = ranked;
+    std::puts("PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration");
+}
+
+static void test_live_authentication_policy()
+{
+    if (!ptp_l2_auth_available())
+        return;
+    const bool enabled = ptpL2AuthenticationEnabled, required = ptpL2AuthenticationRequired;
+    const int spp = ptpL2AuthenticationSpp;
+    ptpL2AuthenticationEnabled = false;
+    ptpL2AuthenticationRequired = false;
+    auto request = delay_event(4500000, false);
+    const uint32_t before = s_ptp_delay_responses;
+    ServiceEvent change{4000000};
+    change.configure = []
+    {
+        ptpL2AuthenticationEnabled = true;
+        ptpL2AuthenticationRequired = true;
+        ptpL2AuthenticationSpp = 9;
+        ptpL2MasterSelectionEnabled = false;
+    };
+    const bool ranked = ptpL2MasterSelectionEnabled;
+    request.received.service_generation = 1;
+    run_service({change, request});
+    assert(s_ptp_delay_responses == before);
+    assert(s_last_transmit[15] == 0x12 && s_last_transmit[s_last_transmit_length - PTP_L2_AUTH_TLV_SIZE + 4] == 9);
+    auto signed_request = delay_event(4500000, true);
+#if !PTP_L2_AUTHENTICATION_ENABLED
+    // The disabled-default variant still prepares keys and can sign after activation.
+    uint8_t *message = signed_request.received.data + 14;
+    size_t length = 44;
+    message[1] = 0x12;
+    assert(ptp_l2_auth_append(message, sizeof(signed_request.received.data) - 14, &length));
+    signed_request.received.length = static_cast<uint8_t>(length + 14);
+#endif
+    signed_request.received.service_generation = 1;
+    run_service({change, signed_request});
+    assert(s_ptp_delay_responses == before + 1);
+    ptpL2AuthenticationSpp = spp;
+    ptp::ParsedMessage parsed{};
+    assert(ptp_l2_parse_received_frame(signed_request.received.data, signed_request.received.length, parsed) ==
+           ptp::MessageKind::Invalid);
+    ptpL2AuthenticationEnabled = enabled;
+    ptpL2AuthenticationRequired = required;
+    ptpL2MasterSelectionEnabled = ranked;
+    std::puts("PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection");
+}
+
 int main()
 {
+    ptpL2ServerEnabled = true;
     set_test_leap(esp_timer_get_time());
 #if PTP_L2_AUTHENTICATION_ENABLED
     if (!ptp_l2_auth_initialize())
@@ -432,7 +613,7 @@ int main()
     s_leap_state.publish({});
     assert(!ptp_time_qualified(ptpL2HoldoverDurationUs));
     for (const int64_t utc : {timescale::CONTINUOUS_UTC_START - 1, timescale::CONTINUOUS_UTC_START,
-                             timescale::BULLETIN_EXPIRES_UTC + 86400})
+                              timescale::BULLETIN_EXPIRES_UTC + 86400})
     {
         timescale::LeapSeconds policy{};
         assert(timescale::select_leap_seconds(utc, esp_timer_get_time(), {}, {}, policy));
@@ -463,6 +644,12 @@ int main()
     s_ptp_l2_queue = reinterpret_cast<void *>(1);
     s_ptp_l2_worker_ready = true;
     const eth_mac_time_t timestamp{1700000000U, 1234};
+    webui::stub_ptp_policy_updates[1] = true;
+    assert(ptp_l2_receive_frame(frame, sizeof(frame), &timestamp) && s_queue_sends == 0);
+    frame[13] = 0;
+    assert(!ptp_l2_receive_frame(frame, sizeof(frame), &timestamp));
+    frame[13] = 0xf7;
+    webui::stub_ptp_policy_updates[1] = false;
     assert(ptp_l2_receive_frame(frame, sizeof(frame), &timestamp));
     assert(s_queue_sends == 1);
     frame[13] = 0;
@@ -486,7 +673,9 @@ int main()
     for (const auto &entry : {std::array<size_t, 2>{0, 44}, {8, 44}, {9, 54}, {11, 64}})
     {
         ptp_l2_build_frame(frame, static_cast<uint8_t>(entry[0]), 17, static_cast<uint16_t>(entry[1]));
-        const uint8_t legacy_control = entry[0] == 0 ? 0 : entry[0] == 8 ? 2 : entry[0] == 9 ? 3 : 5;
+        const uint8_t legacy_control = entry[0] == 0 ? 0 : entry[0] == 8 ? 2
+                                                       : entry[0] == 9   ? 3
+                                                                         : 5;
         assert(frame[46] == (authenticated ? 0 : legacy_control));
         assert(frame[15] == (authenticated ? 0x12 : 2));
         assert(ptp_l2_transmit(frame, entry[1], sizeof(frame)));
@@ -538,7 +727,10 @@ int main()
     s_fixture_crypto_failure = false;
 #endif
     test_service_election();
+    test_live_selection();
     test_linuxptp_delay_exchange();
+    test_live_protocol_settings();
+    test_live_authentication_policy();
     assert(s_fixture_warning_logs == startup_warnings);
 #if PTP_L2_AUTHENTICATION_ENABLED
     assert(s_fixture_init_calls == (authenticated ? 1U : 0U));

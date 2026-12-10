@@ -51,7 +51,7 @@ directory with the newly selected one:
 
 If the previous `idf.buildPath` cannot be read or contains an unsupported
 `${...}` variable, the script treats the directory as changed and shows the
-reload step. Colors are omitted when output is redirected or when the `NO_COLOR`
+reload step. Colours are omitted when output is redirected or when the `NO_COLOR`
 environment variable is set.
 
 ## Automatic detection

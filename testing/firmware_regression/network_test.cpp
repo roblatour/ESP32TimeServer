@@ -123,13 +123,11 @@ static bool set_network_ipv6_address(int)
     return s_routable;
 }
 static void display_selected_ip_address(int) {}
-#if DEBUG_ENABLED
 struct network_address_snapshot_t
 {
     char ipv6[8];
 };
-static network_address_snapshot_t get_network_address_snapshot() { return {}; }
-#endif
+[[maybe_unused]] static network_address_snapshot_t get_network_address_snapshot() { return {}; }
 static const char *StaticIPAddress = "", *Gateway = "", *SubnetMask = "", *PrimaryDNS = "", *SecondaryDNS = "";
 static std::vector<std::string> s_configuration_calls;
 static uint32_t s_dns_addresses[2]{};
@@ -244,6 +242,7 @@ static esp_err_t esp_eth_update_input_path_info(esp_eth_handle_t, esp_err_t (*in
     s_stack_calls.emplace_back("l2_input");
     return ESP_OK;
 }
+static void ptp_invalidate_service() {}
 #include "network_under_test.h"
 
 static void start_ethernet_driver()

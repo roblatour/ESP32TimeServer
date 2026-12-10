@@ -33,9 +33,6 @@ static constexpr size_t UDP_HEADER_SIZE = 8, NTP_PACKET_SIZE = 48, NTP_MAX_PACKE
 static constexpr uint64_t NTP_EPOCH_OFFSET = 2208988800ULL;
 static constexpr int8_t NTP_PRECISION_EXPONENT = -24;
 static constexpr uint32_t NTP_ROOT_DISPERSION = 2;
-static constexpr uint32_t periodicGNSSRefreshEveryThisNumberOfMinutes = 5;
-static constexpr int64_t ntpHoldoverDurationUs = 120000000;
-static constexpr uint32_t ntpHoldoverDispersionPpm = 200;
 static std::atomic<bool> s_time_has_been_set{true}, s_time_setting_in_progress{false};
 static std::atomic<bool> s_ntp_reference_valid{true}, s_ptp_clock_ready{true}, s_ptp_comp_valid{true};
 static std::atomic<uint64_t> s_ntp_reference_time_64{1234};
@@ -47,14 +44,21 @@ static std::atomic<int64_t> s_ptpmap_ref_raw_ns{0}, s_ptpmap_ref_offset_ns{0};
 static std::atomic<int64_t> s_ptpmap_rate_old_mppb{0}, s_ptpmap_rate_new_mppb{0};
 static constexpr int64_t ptpmap_max_age_ns = 3600000000000LL;
 static constexpr int64_t ptpmap_max_rate_mppb = 500000000LL;
-struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
+struct eth_mac_time_t
+{
+    uint32_t seconds, nanoseconds;
+};
 #define PTP_FREE_RUNNING 1
 
 using nvs_handle_t = int;
 using esp_err_t = int;
 static constexpr int ESP_OK = 0, ESP_ERR_NVS_NOT_FOUND = 1, ESP_ERR_NVS_INVALID_LENGTH = 2;
 static constexpr int NVS_READONLY = 0, NVS_READWRITE = 1;
-struct latency_calibration_t { uint32_t fingerprint; int32_t ns; };
+struct latency_calibration_t
+{
+    uint32_t fingerprint;
+    int32_t ns;
+};
 static std::map<std::string, std::vector<uint8_t>> s_nvs;
 static std::string s_namespace;
 static unsigned s_nvs_sets = 0, s_nvs_commits = 0;
@@ -62,7 +66,8 @@ static esp_err_t s_nvs_error = ESP_OK;
 static const char *esp_err_to_name(esp_err_t) { return "injected error"; }
 static esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle)
 {
-    if (s_nvs_error) return s_nvs_error;
+    if (s_nvs_error)
+        return s_nvs_error;
     s_namespace = name;
     *handle = 1;
     return mode == NVS_READONLY && s_nvs.count(name) == 0 ? ESP_ERR_NVS_NOT_FOUND : ESP_OK;
@@ -70,9 +75,11 @@ static esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle)
 static void nvs_close(nvs_handle_t) {}
 static esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *data, size_t *length)
 {
-    if (s_nvs.count(s_namespace) == 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (s_nvs.count(s_namespace) == 0)
+        return ESP_ERR_NVS_NOT_FOUND;
     const auto &value = s_nvs.at(s_namespace);
-    if (*length < value.size()) return ESP_ERR_NVS_INVALID_LENGTH;
+    if (*length < value.size())
+        return ESP_ERR_NVS_INVALID_LENGTH;
     std::memcpy(data, value.data(), value.size());
     *length = value.size();
     return ESP_OK;
@@ -84,7 +91,11 @@ static esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *data, size
     s_nvs[s_namespace] = std::vector<uint8_t>(bytes, bytes + length);
     return ESP_OK;
 }
-static esp_err_t nvs_commit(nvs_handle_t) { ++s_nvs_commits; return ESP_OK; }
+static esp_err_t nvs_commit(nvs_handle_t)
+{
+    ++s_nvs_commits;
+    return ESP_OK;
+}
 
 #include "firmware_under_test.h"
 
@@ -105,7 +116,45 @@ static esp_err_t transmit_with_hw_timestamp(esp_eth_handle_t, uint8_t *frame, si
     *tx_time = 0; // no mapped hardware T3 while compensation is invalid
     return ESP_OK;
 }
+#include "ntp_auth.h"
+// The handlers always compile NTP authentication; this fixture runs with it disabled at runtime.
+ntp_auth_result_t ntp_auth_verify_request(const uint8_t *, size_t, uint8_t, uint32_t *)
+{
+    assert(!ntpAuthenticationEnabled);
+    return ntp_auth_result_t::unauthenticated;
+}
+bool ntp_auth_append_response(uint8_t *, size_t, size_t *, uint32_t)
+{
+    assert(false);
+    return false;
+}
 #define NTP_HW_TX_TIMESTAMPS 1
+// MQTT accounting is always compiled; this fixture runs with MQTT disabled at runtime.
+struct sockaddr_storage
+{
+    uint16_t ss_family;
+    uint8_t data[30];
+};
+struct sockaddr_in
+{
+    uint16_t sin_family, sin_port;
+    uint32_t sin_addr;
+};
+struct sockaddr_in6
+{
+    uint16_t sin6_family, sin6_port;
+    uint32_t sin6_scope_id;
+    in6_addr sin6_addr;
+};
+struct esp_netif_t;
+static uint16_t htons(uint16_t value) { return static_cast<uint16_t>((value << 8) | (value >> 8)); }
+static int esp_netif_get_netif_impl_index(esp_netif_t *) { return 0; }
+static std::atomic<uint32_t> s_ntp_requests_this_second{0}, s_ntp_valid_requests{0}, s_ntp_invalid_requests{0},
+    s_ntp_authenticated_valid_requests{0}, s_ntp_unauthenticated_valid_requests{0},
+    s_ntp_authenticated_invalid_requests{0}, s_ntp_unauthenticated_invalid_requests{0}, s_ntp_responses{0},
+    s_ntp_responses_synchronized_and_disciplined{0}, s_ntp_responses_gnss_unsynchronized{0},
+    s_ntp_responses_pps_undisciplined{0};
+static void mqtt_enqueue_ntp_request(const sockaddr_storage &) { assert(false); }
 #pragma warning(push)
 #pragma warning(disable : 4100 4189) // unused parameters and locals in MQTT-disabled handler variants
 #include "hardware_ntp_handlers_under_test.h"
@@ -336,8 +385,17 @@ static void test_ntp_software_receive_fallback()
     s_ntp_last_successful_sync_us = s_ntp_last_gnss_valid_us = s_ntp_last_pps_seen_us = s_now_us;
     s_ntp_pps_active = s_ntp_gnss_timing_valid = true;
     assert(get_ntp_reply_status().stratum == 1 && !get_ntp_reply_status().holdover);
+    // A live GNSS refresh change moves the stale threshold (three intervals) at the next reply.
+    s_ntp_last_successful_sync_us = s_now_us - 4LL * 60LL * 1000000LL;
+    assert(get_ntp_reply_status().stratum == 1);
+    periodicGNSSRefreshEveryThisNumberOfMinutes = 1;
+    assert(get_ntp_reply_status().stratum == 16);
+    periodicGNSSRefreshEveryThisNumberOfMinutes = 5;
+    s_ntp_last_successful_sync_us = s_now_us;
+    assert(get_ntp_reply_status().stratum == 1);
     s_now_us += Gnss_Validity_Timeout_Us + 1;
-    const auto count = [](ntp_drop_reason_t reason) { return s_ntp_drop_counts[static_cast<size_t>(reason)].load(); };
+    const auto count = [](ntp_drop_reason_t reason)
+    { return s_ntp_drop_counts[static_cast<size_t>(reason)].load(); };
     eth_mac_time_t stamp{1000000000, 10};
     const auto holdover = get_ntp_reply_status();
     assert(holdover.stratum == 1 && holdover.holdover && holdover.root_dispersion > NTP_ROOT_DISPERSION);
@@ -359,20 +417,33 @@ static void test_ntp_software_receive_fallback()
         s_sent_ntp_frame.clear();
         if (ipv6)
         {
-            frame[12] = 0x86; frame[13] = 0xdd;
-            ip[0] = 0x60; ip[5] = static_cast<uint8_t>(udp_size); ip[6] = IPPROTO_UDP;
-            ip[8] = 0x20; ip[23] = 2; ip[24] = 0x20; ip[39] = 3;
+            frame[12] = 0x86;
+            frame[13] = 0xdd;
+            ip[0] = 0x60;
+            ip[5] = static_cast<uint8_t>(udp_size);
+            ip[6] = IPPROTO_UDP;
+            ip[8] = 0x20;
+            ip[23] = 2;
+            ip[24] = 0x20;
+            ip[39] = 3;
             const uint16_t checksum = ipv6_udp_checksum(ip + 8, ip + 24, udp, udp_size);
-            udp[6] = static_cast<uint8_t>(checksum >> 8); udp[7] = static_cast<uint8_t>(checksum);
+            udp[6] = static_cast<uint8_t>(checksum >> 8);
+            udp[7] = static_cast<uint8_t>(checksum);
             assert(process_hardware_ipv6_ntp_request(nullptr, frame, size, nullptr, &stamp) == ESP_OK);
         }
         else
         {
             frame[12] = 8;
-            ip[0] = 0x45; ip[3] = static_cast<uint8_t>(ip_size + udp_size); ip[9] = IPPROTO_UDP;
-            ip[12] = 10; ip[15] = 2; ip[16] = 10; ip[19] = 3;
+            ip[0] = 0x45;
+            ip[3] = static_cast<uint8_t>(ip_size + udp_size);
+            ip[9] = IPPROTO_UDP;
+            ip[12] = 10;
+            ip[15] = 2;
+            ip[16] = 10;
+            ip[19] = 3;
             const uint16_t checksum = internet_checksum(ip, ip_size);
-            ip[10] = static_cast<uint8_t>(checksum >> 8); ip[11] = static_cast<uint8_t>(checksum);
+            ip[10] = static_cast<uint8_t>(checksum >> 8);
+            ip[11] = static_cast<uint8_t>(checksum);
             assert(process_hardware_ntp_request(nullptr, frame, size, nullptr, &stamp) == ESP_OK);
         }
         assert(s_sent_ntp_frame.empty() || s_sent_ntp_frame.size() == size);
@@ -386,7 +457,7 @@ static void test_ntp_software_receive_fallback()
         assert(reply && read_ntp_timestamp(reply, 32) != 0 && read_ntp_timestamp(reply, 40) != 0);
         assert(count(fallback) == 1 && count(dropped) == 0 && s_last_ntp_timing_drop_us == 0);
         const uint32_t dispersion = (uint32_t(reply[8]) << 24) | (uint32_t(reply[9]) << 16) |
-                                     (uint32_t(reply[10]) << 8) | reply[11];
+                                    (uint32_t(reply[10]) << 8) | reply[11];
         assert(reply[1] == 1 && reply[0] >> 6 == holdover.leap_indicator);
         assert(static_cast<int8_t>(reply[3]) == -10 && dispersion == holdover.root_dispersion + 64);
 
@@ -396,6 +467,14 @@ static void test_ntp_software_receive_fallback()
         s_ntp_sanity_mismatch = false;
     }
     assert(count(ntp_drop_reason_t::rt_ptp_comp_invalid) == 4);
+    for (const bool ipv6 : {false, true})
+    {
+        ntpServerEnabled = false;
+        assert(exchange_packet(ipv6) == nullptr);
+        ntpServerEnabled = true;
+        assert(exchange_packet(ipv6) != nullptr);
+    }
+    std::puts("PASS: live NTP disable/re-enable gates IPv4 and IPv6 hardware replies without restarting");
     s_now_us += timescale::MAX_AGE_US + 1;
     assert(exchange_packet(false) == nullptr && exchange_packet(true) == nullptr);
     assert(s_last_ntp_timing_drop_us == s_now_us);
@@ -554,45 +633,76 @@ static void test_leap_replies()
 static void test_frames()
 {
     uint8_t frame[90]{};
-    frame[0] = 2; frame[6] = 4; frame[12] = 8;
+    frame[0] = 2;
+    frame[6] = 4;
+    frame[12] = 8;
     auto *ip = frame + ETH_HEADER_SIZE;
     auto *udp = ip + IPV4_HEADER_SIZE;
-    ip[0] = 0x45; ip[3] = 76; ip[9] = IPPROTO_UDP;
-    ip[12] = 192; ip[13] = 168; ip[14] = 1; ip[15] = 2;
-    ip[16] = 192; ip[17] = 168; ip[18] = 1; ip[19] = 3;
+    ip[0] = 0x45;
+    ip[3] = 76;
+    ip[9] = IPPROTO_UDP;
+    ip[12] = 192;
+    ip[13] = 168;
+    ip[14] = 1;
+    ip[15] = 2;
+    ip[16] = 192;
+    ip[17] = 168;
+    ip[18] = 1;
+    ip[19] = 3;
     uint32_t own = 0;
     std::memcpy(&own, ip + 16, sizeof(own));
     s_own_ipv4_address_be = own;
-    udp[0] = 0xc0; udp[1] = 0x12; udp[3] = 123; udp[5] = 56;
+    udp[0] = 0xc0;
+    udp[1] = 0x12;
+    udp[3] = 123;
+    udp[5] = 56;
     const auto checksum = internet_checksum(ip, 20);
-    ip[10] = uint8_t(checksum >> 8); ip[11] = uint8_t(checksum);
+    ip[10] = uint8_t(checksum >> 8);
+    ip[11] = uint8_t(checksum);
     size_t ip_offset = 0, udp_offset = 0;
     assert(is_ipv4_ntp_request(frame, sizeof(frame), &ip_offset, &udp_offset));
     assert(hardware_ntp_frame_is_acceptable(frame, true, ip_offset, udp_offset));
     frame[0] = 1;
     assert(!hardware_ntp_frame_is_acceptable(frame, true, ip_offset, udp_offset));
-    frame[0] = 2; ip[6] = 0x20;
+    frame[0] = 2;
+    ip[6] = 0x20;
     assert(!is_ipv4_ntp_request(frame, sizeof(frame), &ip_offset, &udp_offset));
-    ip[6] = 0; ip[10] ^= 1;
+    ip[6] = 0;
+    ip[10] ^= 1;
     assert(!is_ipv4_ntp_request(frame, sizeof(frame), &ip_offset, &udp_offset));
 
     uint8_t frame6[110]{};
-    frame6[0] = 2; frame6[6] = 4; frame6[12] = 0x86; frame6[13] = 0xdd;
-    ip = frame6 + ETH_HEADER_SIZE; udp = ip + IPV6_HEADER_SIZE;
-    ip[0] = 0x60; ip[5] = 56; ip[6] = IPPROTO_UDP;
-    ip[8] = 0x20; ip[23] = 2; ip[24] = 0x20; ip[39] = 3;
-    udp[0] = 0xc0; udp[1] = 0x12; udp[3] = 123; udp[5] = 56;
+    frame6[0] = 2;
+    frame6[6] = 4;
+    frame6[12] = 0x86;
+    frame6[13] = 0xdd;
+    ip = frame6 + ETH_HEADER_SIZE;
+    udp = ip + IPV6_HEADER_SIZE;
+    ip[0] = 0x60;
+    ip[5] = 56;
+    ip[6] = IPPROTO_UDP;
+    ip[8] = 0x20;
+    ip[23] = 2;
+    ip[24] = 0x20;
+    ip[39] = 3;
+    udp[0] = 0xc0;
+    udp[1] = 0x12;
+    udp[3] = 123;
+    udp[5] = 56;
     uint32_t words[4]{};
     std::memcpy(words, ip + 24, sizeof(words));
-    for (int i = 0; i < 4; ++i) s_own_ipv6_addresses[0][i] = words[i];
+    for (int i = 0; i < 4; ++i)
+        s_own_ipv6_addresses[0][i] = words[i];
     s_own_ipv6_count = 1;
     const auto checksum6 = ipv6_udp_checksum(ip + 8, ip + 24, udp, 56);
-    udp[6] = uint8_t(checksum6 >> 8); udp[7] = uint8_t(checksum6);
+    udp[6] = uint8_t(checksum6 >> 8);
+    udp[7] = uint8_t(checksum6);
     assert(is_ipv6_ntp_request(frame6, sizeof(frame6), &ip_offset, &udp_offset));
     assert(hardware_ntp_frame_is_acceptable(frame6, false, ip_offset, udp_offset));
     ip[39] = 4;
     assert(!hardware_ntp_frame_is_acceptable(frame6, false, ip_offset, udp_offset));
-    ip[39] = 3; udp[6] ^= 1;
+    ip[39] = 3;
+    udp[6] ^= 1;
     assert(!hardware_ntp_frame_is_acceptable(frame6, false, ip_offset, udp_offset));
 }
 
@@ -620,7 +730,7 @@ static void test_nvs_and_logging()
     TIMING_LOGI(TAG, "info");
     TIMING_LOGW(TAG, "warning");
     TIMING_LOGE(TAG, "error");
-    assert(s_logs == (DEBUG_ENABLED ? 3u : 0u));
+    assert(s_logs == (debugEnabled ? 3u : 0u));
     char payload[8]{};
     size_t length = json_append(payload, sizeof(payload), 0, "%s", "1234567");
     assert(length == 7 && payload[7] == '\0');
@@ -632,6 +742,8 @@ static void test_nvs_and_logging()
 
 int main()
 {
+    ntpAuthenticationEnabled = false;
+    ntpHoldoverDurationUs = 120000000;
     test_cache();
     test_ntp_reply_poll();
     test_holdover_transition();
@@ -644,5 +756,5 @@ int main()
     test_leap_replies();
     test_frames();
     test_nvs_and_logging();
-    std::printf("PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=%d\n", DEBUG_ENABLED);
+    std::printf("PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=%d\n", debugEnabled);
 }

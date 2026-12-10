@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "symmetric_key.h"
 
 static constexpr size_t NTP_AUTH_KEY_ID_SIZE = 4;
 static constexpr size_t NTP_AUTH_DIGEST_SIZE = 20;
@@ -37,6 +38,9 @@ struct ntp_auth_key_t
 
 bool ntp_auth_initialize();
 bool ntp_auth_available();
+bool ntp_auth_ready();
+// Receives a validated ring after its settings have been durably committed.
+void ntp_auth_set_keys(const symmetric_key_t *keys, size_t count);
 size_t ntp_auth_key_count();
 bool ntp_auth_key_hex(size_t index, uint32_t *key_id, char *output, size_t output_size);
 uint32_t ntp_auth_default_key_id();

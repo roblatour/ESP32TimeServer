@@ -7,9 +7,21 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 
-#define DEBUG_ENABLED 0
+#define debugEnabled 0
+#define PTP_FREE_RUNNING 1
 #define CONFIG_ESP_CONSOLE_UART_NUM 0
 #define pdTRUE 1
+
+enum esp_log_level_t
+{
+    ESP_LOG_NONE,
+};
+static std::vector<std::string> s_silenced_log_tags;
+static void esp_log_level_set(const char *tag, esp_log_level_t level)
+{
+    if (level == ESP_LOG_NONE)
+        s_silenced_log_tags.emplace_back(tag);
+}
 
 static constexpr const char *TAG = "startup-test";
 static constexpr int serialMonitorSpeed = 57600;
@@ -23,7 +35,9 @@ static bool s_psram_initialized = false, s_psram_test_ok = true;
 static uart_port_t s_console_port = UART_NUM_1;
 static uint32_t s_console_baud = 0;
 
-struct esp_partition_t {};
+struct esp_partition_t
+{
+};
 enum esp_ota_img_states_t
 {
     ESP_OTA_IMG_VALID,
@@ -90,8 +104,30 @@ esp_err_t esp_ota_mark_app_valid_cancel_rollback()
     return s_mark_error;
 }
 
+static constexpr int PreferIPvX = 4;
+static bool L2_ONLY = true, IPV4_ENABLED = false, IPV6_ENABLED = false;
+
+#include "webui_host_stub.h"
+
+static webui::TimingSettings s_webui_timing;
+static void apply_webui_time_service_settings() { s_events.emplace_back("webui-settings"); }
+static void apply_webui_feature_settings() { s_events.emplace_back("webui-features"); }
+static void webui_format_date_time(std::time_t, char *output, size_t size) { std::snprintf(output, size, "%s", ""); }
+static esp_netif_obj *webui_ready_ethernet() { return nullptr; }
+static webui::Status webui_status() { return {}; }
+static size_t webui_followers(int64_t, ptp::ActiveFollower *, size_t) { return 0; }
 static void check_NTP_and_PTP_settings() { s_events.emplace_back("settings"); }
-static void validate_board_configuration() { s_events.emplace_back("board"); }
+static int check_feature_settings(bool)
+{
+    s_events.emplace_back("features");
+    return -1;
+}
+static uint32_t validate_board_configuration()
+{
+    s_events.emplace_back("board");
+    return 103;
+}
+static void controlled_restart(const char *) {}
 static void setup_pps_input() { s_events.emplace_back("pps"); }
 static void write_opening_messages_to_the_console();
 static void setup_mqtt_tf_queue() { s_events.emplace_back("tf"); }
@@ -239,9 +275,16 @@ static void test_startup_order()
     s_ota_error = ESP_OK;
     s_ota_state = ESP_OTA_IMG_VALID;
     s_psram_initialized = false;
+    const unsigned webui_starts = webui::stub_starts;
+    s_silenced_log_tags.clear();
     app_main();
-    assert(s_events.size() >= 7 && s_events[0] == "settings" && s_events[1] == "board" && s_events[2] == "pps");
-    size_t index = 3;
+    assert(webui::stub_starts == webui_starts + 1);
+    // Without debugEnabled, startup silences the HTTPS server's transport logs before anything else runs.
+    assert((s_silenced_log_tags == std::vector<std::string>{"esp_https_server", "esp-tls-mbedtls", "httpd"}));
+    assert(webui::stub_ptp_holdover_supported == 1);
+    assert(!L2_ONLY && IPV4_ENABLED && IPV6_ENABLED);
+    assert(s_events.size() >= 8 && s_events[0] == "board" && s_events[1] == "pps");
+    size_t index = 2;
 #if CONFIG_SPIRAM && !CONFIG_SPIRAM_BOOT_INIT
     assert(s_events[index++] == "psram");
 #endif
@@ -249,6 +292,11 @@ static void test_startup_order()
     assert(s_events[index++] == "ota");
 #endif
     assert(s_events[index++] == "nvs-init");
+    // Runtime time-service and feature settings are validated after saved settings load and before any service starts.
+    assert(s_events[index++] == "webui-settings");
+    assert(s_events[index++] == "webui-features");
+    assert(s_events[index++] == "settings");
+    assert(s_events[index++] == "features");
     assert(s_events[index++] == "tf");
     assert(s_events[index++] == "console");
     assert(s_events[index] == "nvs-storage" && s_nvs_passed);

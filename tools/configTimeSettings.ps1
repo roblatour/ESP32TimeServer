@@ -1732,7 +1732,7 @@ function Test-PtpFirewallPolicy([string]$Server) {
 
 function Confirm-PtpPrerequisites([string]$Server) {
     # Write-Host keeps prompts out of this function's boolean return value.
-    Write-Host "PTP prerequisites: ESP32TimeServer at $Server must serve unsigned PTPv2 over UDP/IPv4 (PTP_L3_SERVER_ENABLED 1): default profile, domain 0, two-step E2E with multicast Delay_Req, ports 319/320, multicast $($script:PtpMulticastAddress), and valid UTC metadata after GNSS/PPS qualification."
+    Write-Host "PTP prerequisites: ESP32TimeServer at $Server must serve unsigned PTPv2 over UDP/IPv4 (ptpL3ServerEnabled = true): default profile, domain 0, two-step E2E with multicast Delay_Req, ports 319/320, multicast $($script:PtpMulticastAddress), and valid UTC metadata after GNSS/PPS qualification."
     Write-Host 'Confirm these prerequisites and continue with PTP configuration? (y/N)'
     $answer = $null
     try {

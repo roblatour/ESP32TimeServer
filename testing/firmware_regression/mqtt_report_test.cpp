@@ -14,12 +14,11 @@
 #include "freertos/semphr.h"
 
 static constexpr int MQTT_QOS = 1;
+#include "mqtt_runtime_fixture.h"
 #include "mqtt_report_settings_under_test.h"
+// Every PTP transport can be enabled at runtime, so the firmware sizes the follower table for all of them.
+static constexpr size_t PTP_FOLLOWER_CAPACITY = ptpL2FollowerCapacity + ptpL3UdpFollowerCapacity * 2;
 #include "mqtt_report_limits_under_test.h"
-
-static constexpr size_t PTP_FOLLOWER_CAPACITY =
-    (PTP_L2_SERVER_ENABLED ? PTP_L2_FOLLOWER_CAPACITY : 0) +
-    (PTP_L3_SERVER_ENABLED ? PTP_L3_UDP_FOLLOWER_CAPACITY * ((PreferIPvX != 2) + (PreferIPvX != 1)) : 0);
 
 #include "ntp_drop_stats_under_test.h"
 
@@ -127,6 +126,12 @@ static void set_worst_case_state()
 
 int main()
 {
+    // The owner snapshot is independent of later edits to an input proposal.
+    mqtt_runtime::Settings proposal = s_mqtt_settings;
+    proposal.memory = !proposal.memory;
+    proposal.topic[0] = 'x';
+    assert(s_mqtt_settings.connection_differs(proposal));
+    assert(s_mqtt_settings.topic[0] == '\0');
     s_ethernet_connected = true;
     s_ptp_service_active = true;
     s_gnss_locked = true;
@@ -188,4 +193,27 @@ int main()
 
     for (size_t capacity : {size_t(0), size_t(1), size_t(2), size_t(32), size_t(128)})
         report(capacity, false);
+
+    mqttClientReportingEnabled = true;
+    s_mqtt_settings.clients = true;
+    s_mqtt_settings.memory = false;
+    s_mqtt_settings.historical = false;
+    s_mqtt_settings.qos = 0;
+    s_mqtt_settings.ntp_client_limit = 1;
+    ntpServerEnabled = true;
+    fill_clients(2, AF_INET, 1);
+    std::vector<char> live_report(MQTT_REPORT_BUFFER_SIZE);
+    assert(mqtt_build_report(live_report.data(), live_report.size()));
+    assert(std::strstr(live_report.data(), "\"memory\"") == nullptr);
+    assert(std::strstr(live_report.data(), "\"historical\"") == nullptr);
+    assert(std::strstr(live_report.data(), "\"queued_messages\"") == nullptr);
+    const char *first = std::strstr(live_report.data(), "\"address\"");
+    assert(first != nullptr && std::strstr(first + 1, "\"address\"") == nullptr);
+    s_mqtt_settings.memory = true;
+    s_mqtt_settings.historical = true;
+    s_mqtt_settings.qos = 2;
+    assert(mqtt_build_report(live_report.data(), live_report.size()));
+    assert(std::strstr(live_report.data(), "\"memory\"") != nullptr);
+    assert(std::strstr(live_report.data(), "\"historical\"") != nullptr);
+    assert(std::strstr(live_report.data(), "\"queued_messages\"") != nullptr);
 }

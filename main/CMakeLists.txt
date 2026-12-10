@@ -1,10 +1,3 @@
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/ESP32TimeServerSettings.h")
-file(READ "${CMAKE_CURRENT_LIST_DIR}/ESP32TimeServerSettings.h" TIME_SERVER_SETTINGS)
-string(REGEX MATCH "#define[ \t]+NTP_SERVER_ENABLED[ \t]+1" NTP_SERVER_ENABLED "${TIME_SERVER_SETTINGS}")
-string(REGEX MATCH "#define[ \t]+PTP_L2_SERVER_ENABLED[ \t]+1" PTP_L2_SERVER_ENABLED "${TIME_SERVER_SETTINGS}")
-string(REGEX MATCH "#define[ \t]+PTP_L2_AUTHENTICATION_ENABLED[ \t]+1" PTP_L2_AUTH_ENABLED "${TIME_SERVER_SETTINGS}")
-string(REGEX MATCH "#define[ \t]+NTP_AUTHENTICATION_ENABLED[ \t]+1" NTP_AUTH_ENABLED "${TIME_SERVER_SETTINGS}")
-
 set(MAIN_SOURCES
         "main.cpp"
         "custom/app_metadata.cpp"
@@ -12,6 +5,9 @@ set(MAIN_SOURCES
         "custom/determine_stack_sizes.cpp"
         "custom/gnss_receiver.cpp"
         "custom/gnss_uart.cpp"
+        "custom/ntp_cache.c"
+        "custom/ntp_auth.cpp"
+        "custom/ptp_l2_auth.cpp"
 )
 
 set(MAIN_REQUIRES
@@ -19,6 +15,7 @@ set(MAIN_REQUIRES
         esp_event
         esp_netif
         esp_http_server
+        esp_https_server
         app_update
         bootloader_support
         mdns
@@ -33,35 +30,29 @@ set(MAIN_REQUIRES
         esp_driver_ledc
         led_strip
         lwip
+        mbedtls
         mqtt
 )
+
+list(APPEND MAIN_SOURCES "custom/webui/webui.cpp" "custom/webui/identity.cpp")
+set(MAIN_ASSETS "custom/webui/index.html" "custom/webui/style.css" "custom/webui/app.js"
+    "custom/webui/favicon.svg"
+    "${CMAKE_CURRENT_LIST_DIR}/../misc/WebUI.md")
 
 if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND MAIN_REQUIRES fatfs sdmmc hd44780 pcf8574)
 elseif(IDF_TARGET STREQUAL "esp32s31")
-    list(APPEND MAIN_REQUIRES jef-sure__hd44780 fatfs sdmmc esp_driver_sdspi esp_driver_spi)
+    list(APPEND MAIN_REQUIRES jef-sure__hd44780 fatfs sdmmc esp_driver_sdspi esp_driver_spi esp_driver_usb_serial_jtag)
 endif()
 
 list(APPEND MAIN_SOURCES "custom/native_ote.cpp")
-
-if(NTP_SERVER_ENABLED)
-    list(APPEND MAIN_SOURCES "custom/ntp_cache.c")
-    if(NTP_AUTH_ENABLED)
-        list(APPEND MAIN_SOURCES "custom/ntp_auth.cpp")
-        list(APPEND MAIN_REQUIRES mbedtls)
-    endif()
-endif()
-
-if(PTP_L2_SERVER_ENABLED AND PTP_L2_AUTH_ENABLED)
-    list(APPEND MAIN_SOURCES "custom/ptp_l2_auth.cpp")
-    list(APPEND MAIN_REQUIRES mbedtls)
-endif()
 
 idf_component_register(
     SRCS ${MAIN_SOURCES}
     INCLUDE_DIRS
         "."
     REQUIRES ${MAIN_REQUIRES}
+    EMBED_TXTFILES ${MAIN_ASSETS}
 )
 
 # ---------------------------------------------------------------------------

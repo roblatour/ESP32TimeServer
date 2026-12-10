@@ -9,22 +9,260 @@ const output = process.argv[2];
 if (!output) throw new Error("Supply an output directory outside the source tree");
 const out = path.resolve(output);
 fs.mkdirSync(out, { recursive: true });
+
+function runWebUiTests() {
+  run(process.execPath, [path.join(__dirname, "webui_actions_test.js")]);
+  const webuiDir = path.join(root, "main", "custom", "webui");
+  const webui = fs.readFileSync(path.join(webuiDir, "webui.cpp"), "utf8").replace(/\r\n/g, "\n");
+  write("webui_assets_under_test.h", [
+    ...[["webui_html", "index.html"], ["webui_css", "style.css"],
+    ["webui_js", "app.js"], ["webui_favicon", "favicon.svg"]].map(([symbol, file]) =>
+      `const char ${symbol}[] = ${JSON.stringify(fs.readFileSync(path.join(webuiDir, file), "utf8"))};`),
+    'const char webui_help[] = "offline help";',
+    "esp_err_t serve_asset(httpd_req_t *request) { const auto uri = request->uri;",
+    sourceSection(webui, "if (request->method == HTTP_GET && (std::strcmp(uri", "Session *session = get_session("),
+    "return ESP_FAIL; }"
+  ].join("\n"));
+  const identity = fs.readFileSync(path.join(webuiDir, "identity.h"), "utf8").replace(/\r\n/g, "\n");
+  write("webui_access_under_test.h", [
+    "using namespace webui;",
+    sourceSection(webui, "constexpr char content_type[]", "struct NtpRequest"),
+    "struct { bool ntp_authentication_required = false, ptp_l2_authentication_required = false; } firmware_time_defaults;",
+    "constexpr unsigned PreferIPvX = 4;",
+    sourceSection(webui, "constexpr uint8_t compiled_services", "constexpr const char *compiled_secrets"),
+    sourceSection(webui, "struct NtpRequest\n", "struct State\n"),
+    "Recent<NtpRequest, 50> s_recent_requests;",
+    sourceSection(identity, "struct Identity\n", "esp_err_t generate_identity("),
+    sourceSection(webui, "constexpr const char *certificate_keys[]", "constexpr int64_t second"),
+    "struct AccessState { Session sessions[1]{}; Takeover takeover{}; char replaced[65]{};",
+    "Transport replaced_transport = Transport::https; unsigned failed_logins = 0; int64_t next_login = 0;",
+    "Record record{}; Settings defaults{}, boot_settings{}; const char *revision = \"fixture-revision\"; int external_switch_gpio = -1;",
+    "Identity identity{}; UploadedIdentity uploaded{};",
+    "webui::Status current_status{}; webui::Status status() { return current_status; }",
+    "void (*format_date_time)(std::time_t, char *, size_t) = nullptr;",
+    "size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t) = nullptr;",
+    "std::array<ptp::ActiveFollower, 1> follower_scratch{};",
+    "Recent<HistorySample, max_history_count> history;",
+    "std::atomic<int64_t> reboot_at{0}; std::atomic<bool> reload_certificate{false}, stopping{false};",
+    "const char *restart_reason = nullptr; void (*controlled_restart)(const char *) = nullptr; };",
+    "static AccessState s_state;",
+    "static unsigned commits = 0;",
+    "static bool commit_ok = true, identity_valid = true, stage_ok = true;",
+    "static std::string staged_slot;",
+    "static UploadedIdentity staged_identity;",
+    "bool commit(const Record &record) {",
+    "  if (!commit_ok) return false;",
+    "  ++commits; s_state.record = record; s_state.revision = \"updated-revision\"; return true;",
+    "}",
+    "bool provision_password(Record &record) { record.credential.bootstrap = 1; return commit(record); }",
+    "esp_err_t inspect_identity(std::span<const uint8_t>, std::span<const uint8_t>, int64_t, CertificateInfo &) {",
+    "  return identity_valid ? ESP_OK : ESP_ERR_INVALID_SIZE;",
+    "}",
+    "esp_err_t write_blob(const char *slot, const void *value, size_t size) {",
+    "  assert(size == sizeof(staged_identity));",
+    "  if (!stage_ok) return ESP_ERR_INVALID_SIZE;",
+    "  staged_slot = slot; std::memcpy(&staged_identity, value, size); return ESP_OK;",
+    "}",
+    "static std::string stored_drafts[2];",
+    "static unsigned draft_erasures = 0, secret_draft_erasures = 0;",
+    "static esp_err_t draft_store_result = ESP_OK;",
+    "esp_err_t read_drafts(size_t index, char *value, size_t &size) {",
+    "  if (stored_drafts[index].size() > size) return ESP_ERR_INVALID_SIZE;",
+    "  size = stored_drafts[index].size(); std::memcpy(value, stored_drafts[index].data(), size); return ESP_OK;",
+    "}",
+    "esp_err_t store_drafts(size_t index, const char *value) {",
+    "  if (draft_store_result != ESP_OK) return draft_store_result;",
+    "  stored_drafts[index] = value; return ESP_OK;",
+    "}",
+    "void erase_drafts(bool secret) {",
+    "  ++draft_erasures; stored_drafts[0].clear();",
+    "  if (secret) { ++secret_draft_erasures; stored_drafts[1].clear(); }",
+    "}",
+    "bool valid_mqtt_broker(std::string_view value) { return webui::valid_mqtt_broker(value, [](std::string_view) { return false; }); }",
+    sourceFunction(webui, "const char *service_problem("),
+    sourceSection(webui, "const char *key_problem(", "template <size_t N>"),
+    sourceFunction(webui, "void invalidate_sessions("),
+    sourceSection(webui, "struct Listeners\n", "void serial_command("),
+    sourceSection(webui, "class ExternalSwitch\n", "void supervise("),
+    ...["const char *cookie_name(", "bool read_cookie_token(", "bool session_expired(", "Session *get_session(",
+      "Session &new_session(", "void set_session_cookie(",
+      "esp_err_t session_response(", "esp_err_t logout(", "Session *active_session(", "bool handoff_target(",
+      "void replace_session(", "bool replaced_session(", "bool session_check(", "esp_err_t start_session(",
+      "bool same_origin(", "bool valid_csrf(", "const char *login_cookie_name(", "bool valid_login_csrf(",
+      "esp_err_t login_challenge_response(", "esp_err_t offer_takeover(", "esp_err_t sign_in(",
+      "esp_err_t continue_takeover(",
+      "bool check_password_with_throttle(",
+      "int hex_digit(", "bool decode_form_value("].map(name => sourceFunction(webui, name)),
+    sourceSection(webui, "struct Form\n", "static_assert(std::size(editable)"),
+    "bool authorize_sensitive(httpd_req_t *request, Transport, const char *, esp_err_t &response) {",
+    "  if (mock_password_ok) return true;",
+    "  response = error(request, \"403 Forbidden\", \"Authorization not accepted.\"); return false;",
+    "}",
+    sourceSection(webui, "struct CertificateBody\n", "bool check_password_with_throttle("),
+    sourceFunction(webui, "esp_err_t change_certificate("),
+    sourceSection(webui, "class JsonBuffer\n", "void field_header("),
+    sourceFunction(webui, "void field_header("),
+    sourceFunction(webui, "void field_text("),
+    sourceFunction(webui, "esp_err_t assigned_addresses_response("),
+    `using webui::KeyRing; using webui::parse_key_id; using webui::key_size;`,
+    sourceSection(webui, "const auto copy_keys = []", "const bool ntp_valid"),
+    sourceFunction(webui, "void key_ring_fields("),
+    "using webui::Status;",
+    "std::atomic<uint32_t> s_history_ntp_requests{0};",
+    sourceFunction(webui, "void record_history_sample("),
+    sourceFunction(webui, "void history_fields("),
+    sourceFunction(webui, "void apply_live_timing("),
+    "int s_mqtt_settings_mux = 0, s_timezone_mutex = 1, s_lcd_title_mux = 2; bool s_timezone_initialized = false;",
+    "MqttSettings s_mqtt_settings; std::atomic<uint16_t> s_live_features{0}; std::atomic<uint8_t> s_display_format{0}; std::atomic<bool> s_mqtt_ready{true};",
+    "esp_err_t send_followers(httpd_req_t *, bool, size_t, int64_t) { return ESP_OK; }",
+    sourceFunction(webui, "esp_err_t live_response("),
+    sourceFunction(webui, "void note_ntp_client(int family,"),
+    "int s_ote_settings_mux = 3; OteSettings s_ote_settings; std::atomic<bool> s_ote_ready{true};",
+    "std::array<char, 18> s_lcd_title{}; constexpr char lcdTopLineTitle[] = \"ESP32 Time Server\";",
+    sourceFunction(webui, "bool apply_live_display("),
+    sourceFunction(webui, "void copy_lcd_title("),
+    sourceFunction(webui, "bool local_time("),
+    sourceFunction(webui, "DisplayFormat effective_display_format("),
+    sourceFunction(webui, "void apply_live_mqtt("),
+    sourceFunction(webui, "void apply_live_ote("),
+    sourceFunction(webui, "void ote_settings_snapshot("),
+    sourceFunction(webui, "esp_err_t update_settings("),
+    sourceFunction(webui, "esp_err_t reveal_key("),
+    sourceFunction(webui, "esp_err_t drafts_response("),
+    sourceFunction(webui, "esp_err_t save_drafts("),
+    sourceFunction(webui, "void restart_if_due("),
+  ].join("\n"));
+  run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++20", `/I${out}`,
+    "/DNTP_SERVER_ENABLED=1", "/DPTP_L2_SERVER_ENABLED=1",
+    path.join(__dirname, "webui_test.cpp"), "/Fewebui-tests.exe"]);
+  run(path.join(out, "webui-tests.exe"), []);
+}
+
 const source = fs.readFileSync(path.join(root, "main", "main.cpp"), "utf8").replace(/\r\n/g, "\n");
-function section(start, end) {
-  const a = source.indexOf(start);
-  const b = source.indexOf(end, a);
+function sourceSection(text, start, end) {
+  const a = text.indexOf(start);
+  const b = text.indexOf(end, a);
   if (a < 0 || b <= a) throw new Error(`Source section not found: ${start}`);
-  return source.slice(a, b);
+  return text.slice(a, b);
+}
+function sourceFunction(text, signature) {
+  const start = text.indexOf(signature);
+  if (start < 0) throw new Error(`Source function not found: ${signature}`);
+  const indent = text.slice(text.lastIndexOf("\n", start) + 1, start);
+  const end = `\n${indent}}\n`;
+  return sourceSection(text, signature, end) + end;
+}
+function section(start, end) {
+  return sourceSection(source, start, end);
 }
 function fn(signature) {
-  return section(signature, "\n}\n") + "\n}\n";
+  return sourceFunction(source, signature);
+}
+// Firmware time-service settings are runtime variables. Test variants still select them with the former macro names,
+// which now only provide the initial values of those variables.
+const runtimeSettings = [
+  ["uint32_t", "baudRateForUbloxNonCompliantGNSSReceiver", "GNSS_NMEA_BAUD", "115200"],
+  ["uint8_t", "rgbLedModule", "RGB_LED_MODULE", "0"],
+  ["std::atomic<bool>", "ntpServerEnabled", "NTP_SERVER_ENABLED", "true"],
+  ["std::atomic<bool>", "ptpL2ServerEnabled", "PTP_L2_SERVER_ENABLED", "false"],
+  ["std::atomic<bool>", "ptpL3ServerEnabled", "PTP_L3_SERVER_ENABLED", "false"],
+  ["std::atomic<bool>", "ntpAuthenticationEnabled", "NTP_AUTHENTICATION_ENABLED", "true"],
+  ["std::atomic<bool>", "ntpAuthenticationRequired", "NTP_AUTHENTICATION_REQUIRED", "false"],
+  ["std::atomic<int>", "ptpL2Domain", "PTP_L2_DOMAIN", "0"],
+  ["std::atomic<int>", "ptpL2LogSyncInterval", "PTP_L2_LOG_SYNC_INTERVAL", "0"],
+  ["std::atomic<int>", "ptpL2LogAnnounceInterval", "PTP_L2_LOG_ANNOUNCE_INTERVAL", "1"],
+  ["std::atomic<int>", "ptpL2Priority1", "PTP_L2_PRIORITY1", "128"],
+  ["std::atomic<int>", "ptpL2Priority2", "PTP_L2_PRIORITY2", "128"],
+  ["std::atomic<int>", "ptpL2FollowerTimeoutSeconds", "PTP_L2_FOLLOWER_TIMEOUT_SECONDS", "30"],
+  ["std::atomic<int>", "ptpL2ForeignAnnounceTimeoutSeconds", "PTP_L2_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS", "10"],
+  ["std::atomic<bool>", "ptpL2MasterSelectionEnabled", "PTP_L2_MASTER_SELECTION_ENABLED", "true"],
+  ["std::atomic<bool>", "ptpL2AuthenticationEnabled", "PTP_L2_AUTHENTICATION_ENABLED", "true"],
+  ["std::atomic<bool>", "ptpL2AuthenticationRequired", "PTP_L2_AUTHENTICATION_REQUIRED", "false"],
+  ["std::atomic<int>", "ptpL2AuthenticationSpp", "PTP_L2_AUTHENTICATION_SPP", "1"],
+  ["uint32_t", "ptpL2AuthenticationActiveKeyId", "PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID", "1"],
+  ["std::atomic<int>", "ptpL3UdpDomain", "PTP_L3_UDP_DOMAIN", "0"],
+  ["std::atomic<int>", "ptpL3UdpLogSyncInterval", "PTP_L3_UDP_LOG_SYNC_INTERVAL", "0"],
+  ["std::atomic<int>", "ptpL3UdpLogAnnounceInterval", "PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL", "1"],
+  ["std::atomic<int>", "ptpL3UdpPriority1", "PTP_L3_UDP_PRIORITY1", "128"],
+  ["std::atomic<int>", "ptpL3UdpPriority2", "PTP_L3_UDP_PRIORITY2", "128"],
+  ["std::atomic<int>", "ptpL3UdpFollowerTimeoutSeconds", "PTP_L3_UDP_FOLLOWER_TIMEOUT_SECONDS", "30"],
+  ["std::atomic<int>", "ptpL3UdpForeignAnnounceTimeoutSeconds", "PTP_L3_UDP_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS", "10"],
+  ["std::atomic<bool>", "ptpL3UdpMasterSelectionEnabled", "PTP_L3_UDP_MASTER_SELECTION_ENABLED", "true"],
+  ["std::atomic<int64_t>", "ntpHoldoverDurationUs", "NTP_HOLDOVER_DURATION_US", "180LL * 1000000LL"],
+  ["std::atomic<int64_t>", "ptpL2HoldoverDurationUs", "PTP_L2_HOLDOVER_DURATION_US", "180LL * 1000000LL"],
+  ["std::atomic<int64_t>", "ptpL3UdpHoldoverDurationUs", "PTP_L3_UDP_HOLDOVER_DURATION_US", "180LL * 1000000LL"],
+  ["std::atomic<uint32_t>", "ntpHoldoverDispersionPpm", "NTP_HOLDOVER_DISPERSION_PPM", "200"],
+  ["std::atomic<uint32_t>", "periodicGNSSRefreshEveryThisNumberOfMinutes", "GNSS_REFRESH_MINUTES", "5"],
+  ["std::atomic<uint32_t>", "webuiRgbLedBrightnessPercent", "RGB_LED_BRIGHTNESS_PERCENT", "55"],
+  ["std::atomic<uint32_t>", "webuiButtonRestartHoldSeconds", "BUTTON_RESTART_HOLD_SECONDS", "10"],
+  ["std::atomic<uint32_t>", "webuiButtonUptimeDisplaySeconds", "BUTTON_UPTIME_DISPLAY_SECONDS", "10"],
+  ...runtimeFeatures().map(([name, macro, value], index) => [index < 5 ? "std::atomic<bool>" : "bool", name, macro, value]),
+];
+// Optional features are runtime variables too, with the firmware header defaults; a test selects one by defining the former macro name.
+function runtimeFeatures() {
+  return [
+    ["mqttEnabled", "MQTT_ENABLED", "false"],
+    ["mqttClientReportingEnabled", "MQTT_CLIENT_REPORTING_ENABLED", "true"],
+    ["mqttMemoryReportingEnabled", "MQTT_MEMORY_REPORTING_ENABLED", "true"],
+    ["mqttHistoricalReportingEnabled", "MQTT_HISTORICAL_REPORTING_ENABLED", "true"],
+    ["mqttDistinguishAuthenticatedReportingEnabled", "MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED", "true"],
+    ["mqttUseTFCard", "MQTT_USE_TF_CARD", "true"],
+    ["oteUpdatesEnabled", "OTE_UPDATES_ENABLED", "true"],
+    ["lcdEnabled", "LIQUID_CRYSTAL_DISPLAY_ENABLED", "true"],
+    ["uptimeRestartButtonEnabled", "UPTIME_RESTART_BUTTON_ENABLED", "true"],
+  ];
+}
+const runtimeCapacities = [
+  ["ptpL2RequestQueueDepth", "PTP_L2_REQUEST_QUEUE_DEPTH", "8"],
+  ["ptpL2FollowerCapacity", "PTP_L2_FOLLOWER_CAPACITY", "32"],
+  ["ptpL2ForeignMasterCapacity", "PTP_L2_FOREIGN_MASTER_CAPACITY", "8"],
+  ["ptpL3UdpRequestQueueDepth", "PTP_L3_UDP_REQUEST_QUEUE_DEPTH", "8"],
+  ["ptpL3UdpFollowerCapacity", "PTP_L3_UDP_FOLLOWER_CAPACITY", "32"],
+  ["ptpL3UdpForeignMasterCapacity", "PTP_L3_UDP_FOREIGN_MASTER_CAPACITY", "8"],
+];
+const runtimeSettingsFixture = ["#pragma once", "#include <cstddef>", "#include <cstdint>", "#include <atomic>",
+  "#ifndef TEST_RUNTIME_SETTINGS_DEFINED", "#define TEST_RUNTIME_SETTINGS_DEFINED",
+  ...runtimeSettings.map(([type, name, macro, value]) =>
+    `#ifdef ${macro}\ninline ${type} ${name} = static_cast<${type}>(${macro});\n#else\ninline ${type} ${name} = ${value};\n#endif`),
+  "#endif",
+  "#ifdef UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED",
+  "static constexpr bool ubloxCompliantGnssReceiverEnabled = UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED != 0;",
+  "#else",
+  "static constexpr bool ubloxCompliantGnssReceiverEnabled = true;",
+  "#endif",
+  "#ifndef TEST_RUNTIME_CAPACITIES_DEFINED", "#define TEST_RUNTIME_CAPACITIES_DEFINED",
+  ...runtimeCapacities.map(([name, macro, value]) =>
+    `#ifdef ${macro}\nstatic constexpr size_t ${name} = ${macro};\n#else\nstatic constexpr size_t ${name} = ${value};\n#endif`),
+  "#endif", ""].join("\n");
+const webUiStubFields = {
+  host: "HostName", mac: "MACAddress", ipv4: "StaticIPAddress", gateway: "Gateway",
+  subnet: "SubnetMask", primary_dns: "PrimaryDNS", secondary_dns: "SecondaryDNS",
+};
+let webUiStubInits = 0;
+// The firmware always compiles the WebUI. Extracted main.cpp sections that call it get a
+// host stub that reads the compiled settings those sections used before.
+function withWebUiStub(name, value) {
+  if (!name.endsWith("_under_test.h") || name.startsWith("webui_") || !value.includes("webui::")) return value;
+  const inits = Object.entries(webUiStubFields)
+    .filter(([field]) => new RegExp(`NetworkField::${field}\\b`).test(value))
+    .map(([field, setting]) => `webui::stub_network.set(webui::NetworkField::${field}, [] { return static_cast<const char *>(${setting}); });`);
+  if (value.includes("webui::effective_ip_mode")) inits.push("webui::stub_ip_mode = [] { return static_cast<uint8_t>(PreferIPvX); };");
+  const stub = `#include "${path.join(__dirname, "webui_host_stub.h").replace(/\\/g, "\\\\")}"\n`;
+  if (inits.length === 0) return stub + value;
+  return stub + `static const bool s_webui_stub_init_${++webUiStubInits} = [] { ${inits.join(" ")} return true; }();\n` + value;
 }
 function write(name, value) {
+  value = withWebUiStub(name, value);
   const target = path.join(out, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, value);
 }
 
+write("runtime_settings_fixture.h", runtimeSettingsFixture);
+if (process.argv.includes("--webui-only")) {
+  runWebUiTests();
+  process.exit(0);
+}
 write("lwip\\inet.h", "#pragma once\n#include <stdint.h>\nstruct in6_addr { uint8_t s6_addr[16]; };\n");
 write("esp_timer.h", "#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nint64_t esp_timer_get_time(void);\n#ifdef __cplusplus\n}\n#endif\n");
 write("freertos\\FreeRTOS.h", "#pragma once\n#define pdTRUE 1\n#define portMAX_DELAY 0xffffffffu\ntypedef int portMUX_TYPE;\n#define portMUX_INITIALIZER_UNLOCKED 0\n#define portENTER_CRITICAL(m) ((void)(m))\n#define portEXIT_CRITICAL(m) ((void)(m))\n");
@@ -48,7 +286,7 @@ const functions = [
 ];
 write("firmware_under_test.h", [
   `#include "${path.join(root, "main", "custom", "internet_checksum.h").replace(/\\/g, "\\\\")}"`,
-  section("#define TIMING_LOGI", "// the following is used"),
+  section("#define TIMING_LOGI", "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
   section("struct sync_faults_t", "struct sync_state_t"),
   section("static std::atomic<uint32_t> s_ntp_sync_state_sequence", "static constexpr int64_t Sync_Reboot_After_Us"),
   section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
@@ -75,7 +313,10 @@ write("hardware_ntp_handlers_under_test.h", [
 ].join("\n"));
 write("ntp_drop_stats_under_test.h",
   section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"));
-write("startup_under_test.h", fn("static bool wait_for_gnss_startup_qualification("));
+write("startup_under_test.h", [
+  fn("static bool wait_for_gnss_startup_qualification("),
+  fn("void write_open_for_business_messages_to_the_console()"),
+].join("\n"));
 write("gnss_app_under_test.h", [
   fn("static void build_candidate_baud_rates("),
   fn("static uint32_t uptime_ms()"),
@@ -84,7 +325,7 @@ write("gnss_app_under_test.h", [
   section("struct nmea_rmc_time_t", "static void refresh_sync_state_locked("),
   ...["static bool is_digit_char(", "static bool parse_two_digits(",
     "static bool get_nmea_field(", "static bool parse_nmea_rmc_sentence("].map(fn),
-  section("static constexpr size_t NMEA_GSV_GROUP_LIMIT", "#endif\n\nstruct nmea_sentence_buffer_t"),
+  section("static constexpr size_t NMEA_GSV_GROUP_LIMIT", "struct nmea_sentence_buffer_t"),
   section("struct nmea_sentence_buffer_t", "static bool wait_for_nmea_rmc_time("),
   fn("static bool wait_for_nmea_rmc_time("),
   section("struct gnss_probe_result_t", "static bool wait_for_gnss_pvt("),
@@ -122,10 +363,10 @@ write("sync_under_test.h", [
   fn("static bool first_sync_candidates_are_plausible("),
 ].join("\n"));
 write("stationary_mode_under_test.h", section(
-  "#if UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED\n        if (first_sync)",
-  "\n#if DEBUG_ENABLED\n        char date_string[16]"));
+  "        if (ubloxCompliantGnssReceiverEnabled && first_sync)",
+  "\n        if (debugEnabled)\n        {\n            char date_string[16]"));
 write("timestamp_under_test.h", [
-  section("#define TIMING_LOGI", "// the following is used"),
+  section("#define TIMING_LOGI", "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
   section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
   ...[
     "static inline uint64_t ntp64_from_unix_ns(",
@@ -143,7 +384,7 @@ write("transport_under_test.h", [
   fn("static void ethernet_transport_recovery_task("),
 ].join("\n"));
 write("load_under_test.h", [
-  section("static constexpr uint32_t NTP_ADMISSION_BURST_REQUESTS", "#ifndef UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED"),
+  section("static constexpr uint32_t NTP_ADMISSION_BURST_REQUESTS", "static esp_eth_handle_t s_eth_handle"),
   fn("static bool ntp_load_shedding_active("),
   fn("static void record_ntp_input("),
   fn("static void record_ntp_load_shedding("),
@@ -154,7 +395,7 @@ write("ingress_under_test.h", [
   fn("static esp_err_t ntp_ethernet_input("),
 ].join("\n"));
 write("recovery_constants_under_test.h",
-  section("static constexpr uint32_t ETHERNET_RECOVERY_DELAY_MS", "#if NTP_SERVER_ENABLED\nstruct hardware_ntp_request_t"));
+  section("static constexpr uint32_t ETHERNET_RECOVERY_DELAY_MS", "struct hardware_ntp_request_t"));
 write("recovery_under_test.h", [
   section("enum class ethernet_recovery_result_t", "static void ethernet_recovery_worker_task("),
   fn("static void ethernet_recovery_worker_task("),
@@ -180,20 +421,19 @@ write("ethernet_startup_under_test.h",
 const settingsTemplate = fs.readFileSync(path.join(root, "main", "DoNotPublish",
   "ESP32TimeServerSettings - Github.h"), "utf8").replace(/\r\n/g, "\n");
 const mqttSettingInteger = name => {
-  const match = settingsTemplate.match(new RegExp(`(?:^#define ${name} |^static constexpr int ${name} = )(\\d+)`, "m"));
+  const match = settingsTemplate.match(new RegExp(`(?:^#define ${name} |^static constexpr (?:int|size_t) ${name} = )(\\d+)`, "m"));
   if (!match) throw new Error(`${name} not found in the settings template`);
   return Number(match[1]);
 };
-const mqttL2FollowerCapacity = mqttSettingInteger("PTP_L2_FOLLOWER_CAPACITY");
-const mqttL3FollowerCapacity = mqttSettingInteger("PTP_L3_UDP_FOLLOWER_CAPACITY");
+const mqttL2FollowerCapacity = mqttSettingInteger("ptpL2FollowerCapacity");
+const mqttL3FollowerCapacity = mqttSettingInteger("ptpL3UdpFollowerCapacity");
 const mqttPreferIPvX = mqttSettingInteger("PreferIPvX");
 const boardSettingsStart = settingsTemplate.indexOf("#if CONFIG_IDF_TARGET_ESP32P4\n#define TIME_SERVER_BOARD_HAS_TF_CARD 1\n");
 if (boardSettingsStart < 0) throw new Error("Target-specific board settings not found");
 write("board_pins_fixture.h", settingsTemplate.slice(boardSettingsStart)
   .replace(/(#define S31_EXTERNAL_TF_CARD_ENABLED )\d+/, "$1TEST_S31_EXTERNAL_TF_CARD_ENABLED"));
 write("board_under_test.h", [
-  section("static constexpr uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion1_3",
-    "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
+  ...(settingsTemplate.match(/^(?:static constexpr|inline) uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_.+?;$/gm) || []),
   section("#if FINE_LOCAL_TIMEBASE &&", "// Precision announced in NTP replies"),
   fn("static bool ptp_pps_output_available("),
   fn("static bool ntp_threshold_for_chip("),
@@ -203,6 +443,7 @@ write("board_under_test.h", [
 ].join("\n"));
 write("tf_card_under_test.h", [
   section("struct mqtt_tf_queue_snapshot_t", "static bool mqtt_tf_queue_files("),
+  "#if TIME_SERVER_BOARD_HAS_TF_CARD\n" + fn("static void setup_mqtt_tf_card_storage()") + "\n#endif\n",
   fn("static void setup_mqtt_tf_storage()"),
   fn("static void setup_mqtt_tf_queue()"),
 ].join("\n"));
@@ -218,11 +459,18 @@ write("mqtt_storage_under_test.h", [
   fn("static bool mqtt_enqueue_report("),
   fn("static void mqtt_send_queued_messages()"),
 ].join("\n"));
+write("mqtt_destination_under_test.h", fn("static void mqtt_prepare_destination_queue("));
+write("mqtt_owner_under_test.h", [
+  fn("static void format_time_to_ISO8601("),
+  fn("static bool mqtt_start_connection()"),
+  fn("static void mqtt_service_task("),
+  fn("static void setup_mqtt()"),
+].join("\n"));
 write("mqtt_storage_status_under_test.h", [
   fn("static int get_required_top_line_message()"),
   fn("static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled)\n{"),
   fn("static void update_RGB_LED()"),
-  "static std::string lcd_top_line(int required_top_line_message)\n{\n" +
+  "static std::string lcd_top_line(int required_top_line_message, const char *lcd_title = lcdTopLineTitle)\n{\n" +
   section("                char top_line_message[21];", "                display_line(0, top_line_message);") +
   "return top_line_message;\n}\n",
 ].join("\n"));
@@ -235,17 +483,15 @@ write("s31_lcd_under_test.h", [
   fn("static void display_line(uint8_t row, const char *text)"),
 ].join("\n"));
 write("network_modes_under_test.h", [
-  "#if PTP_L2_SERVER_ENABLED\n" + [
-    fn("static esp_err_t read_active_ethernet_mac(uint8_t mac[6])\n{"),
-    fn("static void format_mac_address(const uint8_t mac[6], char *text, size_t text_size)\n{"),
-  ].join("\n") + "\n#endif\n",
+  fn("static esp_err_t read_active_ethernet_mac(uint8_t mac[6])\n{"),
+  fn("static void format_mac_address(const uint8_t mac[6], char *text, size_t text_size)\n{"),
   section("static_assert(PreferIPvX", "static char s_ip_address"),
-  section("static constexpr bool L2_ONLY", "static void update_selected_ip_address_locked()"),
+  section("static bool L2_ONLY", "static void update_selected_ip_address_locked()"),
   fn("static void display_selected_ip_address("),
   fn("void perform_health_check()"),
 ].join("\n"));
 write("restart_under_test.h", [
-  section("#define TIMING_LOGI", "// the following is used"),
+  section("#define TIMING_LOGI", "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
   fn("static void restart_deadline_callback("),
   fn("static void controlled_restart(const char *reason)\n"),
 ].join("\n"));
@@ -259,6 +505,7 @@ write("mqtt_report_limits_under_test.h", "#define MQTT_USE_TF_CARD 1\n" + sectio
   write("mqtt_report_settings_under_test.h", [
     `#define PTP_L2_FOLLOWER_CAPACITY ${mqttL2FollowerCapacity}`,
     `#define PTP_L3_UDP_FOLLOWER_CAPACITY ${mqttL3FollowerCapacity}`,
+    '#include "runtime_settings_fixture.h"',
     `static constexpr int PreferIPvX = ${mqttPreferIPvX};`,
     settingsTemplate.slice(start, settingsTemplate.indexOf("\n", last) + 1),
   ].join("\n"));
@@ -276,7 +523,7 @@ mqttMetrics.push(`static void mqtt_metrics_set_maximum()\n{\n${mqttCounters.join
 write("mqtt_metrics_under_test.h", mqttMetrics.join("\n"));
 write("mqtt_report_under_test.h", fn("static size_t json_append(") + mqttFunction);
 write("ptp_service_under_test.h", [
-  section("static uint8_t s_ptp_source_mac", "#if PTP_L2_SERVER_ENABLED\nstatic constexpr"),
+  section("static uint8_t s_ptp_source_mac", "static constexpr uint8_t PTP_L2_MULTICAST_MAC"),
   section("static constexpr uint8_t PTP_L2_MULTICAST_MAC", "static void ptp_write_u16(").replace(/\n#endif\s*$/, ""),
   section("class ptp_clock_lock_t", "static bool ptp_time_qualified("),
   ...["static void ptp_write_u16(", "static void ptp_write_sync_origin(", "static bool ptp_time_qualified(",
@@ -287,7 +534,7 @@ write("ptp_service_under_test.h", [
 ].join("\n"));
 write("ptp_startup_under_test.h", fn("static bool start_ptp_l2_service()"));
 write("ptp_shared_under_test.h", [
-  section("static uint8_t s_ptp_source_mac", "#if PTP_L2_SERVER_ENABLED\nstatic constexpr"),
+  section("static uint8_t s_ptp_source_mac", "static constexpr uint8_t PTP_L2_MULTICAST_MAC"),
   section("class ptp_clock_lock_t", "static bool ptp_time_qualified("),
   ...["static void ptp_write_u16(", "static void ptp_write_sync_origin(", "static bool ptp_time_qualified(",
     "static void ptp_build_message(", "static bool ptp_transmit_raw("].map(fn),
@@ -307,6 +554,19 @@ static void set_test_leap(int64_t now_us) {
 
 function run(command, args) {
   if (command === "cl.exe") {
+    // The fixture is force-included before a test's own #defines, so pass those feature selections on the command line.
+    for (const file of args.filter(value => value.endsWith(".cpp") && fs.existsSync(value))) {
+      const text = fs.readFileSync(file, "utf8");
+      for (const macro of [...runtimeFeatures().map(([, macro]) => macro), "RGB_LED_MODULE"]) {
+        const match = text.match(new RegExp(`^#define ${macro}[ \\t]+(\\S+)`, "m"));
+        if (match && !args.some(value => value.startsWith(`/D${macro}=`)))
+          args.push(`/D${macro}=${match[1]}`);
+      }
+    }
+  }
+  if (command === "cl.exe" && args.some(value => value.startsWith("/std:c++")))
+    args.push(`/FI${path.join(out, "runtime_settings_fixture.h")}`);
+  if (command === "cl.exe") {
     if (!args.some(value => value.startsWith("/DPTP_ENABLED=")))
       args.push("/DPTP_ENABLED=PTP_L2_SERVER_ENABLED");
     if (!args.some(value => value.startsWith("/DPTP_L3_SERVER_ENABLED=")))
@@ -320,15 +580,43 @@ function run(command, args) {
 }
 function runNetworkTests(debug) {
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`,
     path.join(__dirname, "network_test.cpp"), `/Fenetwork-debug-${debug}.exe`]);
   run(path.join(out, `network-debug-${debug}.exe`), []);
 }
 function runMacAddressTests() {
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-    "/DDEBUG_ENABLED=1", `/I${out}`,
+    "/DdebugEnabled=1", `/I${out}`,
     path.join(__dirname, "mac_address_test.cpp"), "/Femac-address-tests.exe"]);
   run(path.join(out, "mac-address-tests.exe"), []);
+}
+function runDebugSettingsTests() {
+  const settings = sourceSection(settingsTemplate, "// (Optional) debug support", "// Baud for an ESP-IDF UART console");
+  for (const [debug, stacks] of [[false, 0], [true, 0], [false, 1]]) {
+    const enabled = debug || Boolean(stacks);
+    const name = `debug-constexpr-${Number(debug)}-stacks-${stacks}`;
+    write(`${name}.cpp`, [
+      settings.replace("debugEnabled = false;", `debugEnabled = ${debug};`),
+      "#ifdef debugEnabled",
+      '#error "debugEnabled must be a C++ constant, not a macro"',
+      "#endif",
+      `static_assert(debugEnabled == ${enabled});`,
+      enabled ? "int debug_only_path() { return 7; }" : "int debug_only_path();",
+      "int main() {",
+      "  if (debugEnabled) return debug_only_path() == 7 ? 0 : 1;",
+      "  else return 0;",
+      "}",
+    ].join("\n"));
+    // The disabled case deliberately has no definition: linking proves the debug-only call is eliminated.
+    run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
+      `/DCALCULATE_STACK_SIZES_ENABLED=${stacks}`, path.join(out, `${name}.cpp`), `/Fe${name}.exe`]);
+    run(path.join(out, `${name}.exe`), []);
+  }
+  console.log("PASS: constexpr debug on/off, disabled-call elimination and forced debug for stack measurements");
+}
+if (process.argv.includes("--debug-only")) {
+  runDebugSettingsTests();
+  process.exit(0);
 }
 if (process.argv.includes("--mac-only")) {
   runMacAddressTests();
@@ -341,7 +629,7 @@ function runNetworkModeTests(debug = 0) {
         const name = `network-mode-${mode}-lcd-${columns}-health-${health}-debug-${debug}`;
         run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4100", "/wd4127", "/std:c++17",
           "/D_CRT_SECURE_NO_WARNINGS",
-          `/DDEBUG_ENABLED=${debug}`,
+          `/DdebugEnabled=${debug}`,
           `/DTEST_NETWORK_MODE=${mode}`, `/DTEST_LCD_COLUMNS=${columns}`,
           `/DSTARTUP_HEALTH_TEST_ENABLED=${health}`,
           `/DNTP_SERVER_ENABLED=${mode === 7 ? 0 : 1}`,
@@ -373,7 +661,7 @@ function runBoardTests() {
         const name = `tf-${target}-enabled-${tf}-qos-${qos}-debug-${debug}-use-${useTf}`;
         run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/std:c++17",
           "/D_CRT_SECURE_NO_WARNINGS", `/I${out}`, `/DTEST_MQTT_QOS=${qos}`,
-          `/DDEBUG_ENABLED=${debug}`, `/DMQTT_USE_TF_CARD=${useTf}`, `/DTEST_S31_EXTERNAL_TF_CARD_ENABLED=${tf}`,
+          `/DdebugEnabled=${debug}`, `/DMQTT_USE_TF_CARD=${useTf}`, `/DTEST_S31_EXTERNAL_TF_CARD_ENABLED=${tf}`,
           `/DCONFIG_IDF_TARGET_ESP32P4=${target === "p4" ? 1 : 0}`,
           `/DCONFIG_IDF_TARGET_ESP32S31=${target === "s31" ? 1 : 0}`,
           path.join(__dirname, "tf_card_test.cpp"), `/Fe${name}.exe`]);
@@ -386,7 +674,8 @@ function runBoardTests() {
       const name = `mqtt-storage-qos-${qos}-debug-${debug}-abort-${abortHeap}`;
       run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/wd4244", "/wd4505", "/std:c++17",
         "/D_CRT_SECURE_NO_WARNINGS", `/I${out}`, `/I${path.join(root, "main", "custom")}`,
-        `/DTEST_MQTT_QOS=${qos}`, `/DDEBUG_ENABLED=${debug}`, `/DCONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS=${abortHeap}`,
+        `/DTEST_MQTT_QOS=${qos}`, `/DdebugEnabled=${debug}`, `/DCONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS=${abortHeap}`,
+        `/DMQTT_LIVE_DESTINATION_TEST=${abortHeap ? 0 : 1}`,
         path.join(__dirname, "mqtt_storage_test.cpp"), `/Fe${name}.exe`]);
       run(path.join(out, `${name}.exe`), []);
     }
@@ -398,6 +687,56 @@ function runBoardTests() {
       path.join(__dirname, "s31_lcd_test.cpp"), `/Fe${name}.exe`]);
     run(path.join(out, `${name}.exe`), []);
   }
+  runMqttOwnerTests();
+}
+function runMqttOwnerTests() {
+  run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4505", "/wd4127", "/std:c++17",
+    "/D_CRT_SECURE_NO_WARNINGS", "/DdebugEnabled=0", `/I${out}`,
+    path.join(__dirname, "mqtt_live_test.cpp"), "/Femqtt-live-owner.exe"]);
+  run(path.join(out, "mqtt-live-owner.exe"), []);
+}
+function runMqttLiveTests() {
+  for (const [target, qos, tf, useTf] of [
+    ["p4", 0, 0, 1], ["p4", 1, 0, 1], ["p4", 2, 0, 0],
+    ["s31", 0, 1, 1], ["s31", 2, 1, 1], ["s31", 1, 0, 1]]) {
+    const name = `mqtt-live-tf-${target}-${qos}-${tf}-${useTf}`;
+    run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/std:c++17",
+      "/D_CRT_SECURE_NO_WARNINGS", `/I${out}`, `/DTEST_MQTT_QOS=${qos}`,
+      "/DdebugEnabled=1", `/DMQTT_USE_TF_CARD=${useTf}`, `/DTEST_S31_EXTERNAL_TF_CARD_ENABLED=${tf}`,
+      `/DCONFIG_IDF_TARGET_ESP32P4=${target === "p4" ? 1 : 0}`,
+      `/DCONFIG_IDF_TARGET_ESP32S31=${target === "s31" ? 1 : 0}`,
+      path.join(__dirname, "tf_card_test.cpp"), `/Fe${name}.exe`]);
+    run(path.join(out, `${name}.exe`), []);
+  }
+  for (const qos of [0, 1, 2]) {
+    for (const [debug, abortHeap] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const name = `mqtt-live-storage-${qos}-${debug}-${abortHeap}`;
+      run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/wd4244", "/wd4505",
+        "/std:c++17", "/D_CRT_SECURE_NO_WARNINGS", `/I${out}`, `/I${path.join(root, "main", "custom")}`,
+        `/DTEST_MQTT_QOS=${qos}`, `/DdebugEnabled=${debug}`, `/DCONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS=${abortHeap}`,
+        `/DMQTT_LIVE_DESTINATION_TEST=${abortHeap ? 0 : 1}`,
+        path.join(__dirname, "mqtt_storage_test.cpp"), `/Fe${name}.exe`]);
+      run(path.join(out, `${name}.exe`), []);
+    }
+  }
+  for (const details of [0, 1]) {
+    const name = `mqtt-live-report-${details}`;
+    run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/wd4505", "/std:c++17",
+      "/DNTP_SERVER_ENABLED=1", "/DPTP_L2_SERVER_ENABLED=1", "/DPTP_L3_SERVER_ENABLED=1",
+      "/DPTP_ENABLED=1", "/DdebugEnabled=0", "/DNTP_AUTHENTICATION_ENABLED=1",
+      `/DMQTT_CLIENT_REPORTING_ENABLED=${details}`, `/DMQTT_MEMORY_REPORTING_ENABLED=${details}`,
+      `/DMQTT_HISTORICAL_REPORTING_ENABLED=${details}`, `/I${out}`,
+      `/I${path.join(root, "main", "custom")}`, path.join(__dirname, "mqtt_report_test.cpp"),
+      `/Fe${name}.exe`]);
+    const report = spawnSync(path.join(out, `${name}.exe`), [], { encoding: "utf8" });
+    if (report.status !== 0) throw new Error(report.stderr || "MQTT report failure");
+    console.log(`PASS: MQTT live report snapshot ${details}`);
+  }
+  runMqttOwnerTests();
+}
+if (process.argv.includes("--mqtt-only")) {
+  runMqttLiveTests();
+  process.exit(0);
 }
 if (process.argv.includes("--board-only")) {
   runBoardTests();
@@ -415,6 +754,7 @@ if (!["--gnss-only", "--auth-only", "--ptp-only"].some(option => process.argv.in
   console.log("PASS: isolated build profile helper");
   run(process.execPath, [path.join(__dirname, "check_build_graph_test.js")]);
   console.log("PASS: portable native build-graph audit");
+  runDebugSettingsTests();
   runMacAddressTests();
   runBoardTests();
 }
@@ -447,10 +787,11 @@ function runGnssTests() {
       `/Fe${name}.exe`]);
     run(path.join(out, `${name}.exe`), []);
   }
-  for (const xtal of [0, 1]) {
-    const name = `gnss-uart-xtal-${xtal}`;
+  for (const { xtal, ublox } of [0, 1].flatMap(xtal => [0, 1].map(ublox => ({ xtal, ublox })))) {
+    const name = `gnss-uart-xtal-${xtal}-ublox-${ublox}`;
     run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4244", "/wd4267", "/std:c++17",
       "/D_CRT_SECURE_NO_WARNINGS", `/DSOC_UART_SUPPORT_XTAL_CLK=${xtal}`,
+      `/DUBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED=${ublox}`,
       `/I${stubs}`, `/I${receiverStubs}`, `/I${out}`, `/I${component}`,
       path.join(__dirname, "gnss_uart_test.cpp"),
       path.join(component, "gnss_uart.cpp"), path.join(component, "gnss_receiver.cpp"),
@@ -544,7 +885,7 @@ write("auth_settings.h", `#pragma once
 #endif
 #define PTP_L2_AUTHENTICATION_SPP 1
 #define PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID 1
-static constexpr symmetric_key_t symmetric_keys[] = {{1, "abcdefghijklmnopqrstuvwxyz123456"}};
+static constexpr symmetric_key_t ntp_symmetric_keys[] = {{1, "abcdefghijklmnopqrstuvwxyz123456"}};
 #if TEST_EMPTY_PTP_KEYS
 static constexpr std::array<symmetric_key_t, 0> ptp_l2_symmetric_keys{};
 #elif TEST_PTP_ARRAY_CONTAINER
@@ -580,9 +921,50 @@ static constexpr symmetric_key_t ptp_l2_symmetric_keys[] = {
 };
 #endif
 `);
+write("webui_key_settings_stub.h", `#pragma once
+#include <atomic>
+#include <cstddef>
+#include <iterator>
+#include "auth_settings.h"
+// Host substitute for main/custom/webui/key_settings.h: with no saved WebUI keys, the
+// effective keys are the compiled key tables selected by this test variant.
+namespace webui
+{
+struct HostKeyView
+{
+  const symmetric_key_t *items;
+  size_t count;
+  const symmetric_key_t *begin() const { return items; }
+  const symmetric_key_t *end() const { return items + count; }
+  size_t size() const { return count; }
+  const symmetric_key_t &operator[](size_t index) const { return items[index]; }
+};
+template <typename Keys> struct HostKeyList
+{
+  const Keys &keys;
+  HostKeyView entries() const { return {std::data(keys), std::size(keys)}; }
+};
+struct HostKeySettings
+{
+  HostKeyList<decltype(ntp_symmetric_keys)> ntp{ntp_symmetric_keys};
+  HostKeyList<decltype(ptp_l2_symmetric_keys)> ptp{ptp_l2_symmetric_keys};
+  uint32_t ptp_active = PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID;
+};
+inline const HostKeySettings &effective_keys()
+{
+  static const HostKeySettings keys;
+  return keys;
+}
+// Host stand-in for the live WebUI active-key value; tests store a new ID to rotate signing.
+inline std::atomic<uint32_t> host_ptp_active_key{PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID};
+inline uint32_t effective_ptp_active_key() { return host_ptp_active_key.load(); }
+inline void publish_ptp_active_key(uint32_t id) { host_ptp_active_key.store(id); }
+}
+`);
 for (const protocol of ["ntp", "ptp_l2"])
   write(`${protocol}_auth_under_test.cpp`, fs.readFileSync(path.join(root, "main", "custom", `${protocol}_auth.cpp`), "utf8")
-    .replace('"ESP32TimeServerSettings.h"', '"auth_settings.h"'));
+    .replace('"ESP32TimeServerSettings.h"', '"auth_settings.h"')
+    .replace('"webui/key_settings.h"', '"webui_key_settings_stub.h"'));
 const vector = Buffer.alloc(70);
 vector[0] = 1; vector[1] = 0x12; vector[3] = 70;
 vector[20] = 1; vector[29] = 1; vector[31] = 7; vector[32] = 1;
@@ -636,13 +1018,14 @@ for (const [enabled, required, selection, empty = 0, invalid = 0] of [
     `/DTEST_EMPTY_PTP_KEYS=${empty}`, `/DTEST_INVALID_PTP_KEYS=${invalid}`,
     `/DPTP_L2_MASTER_SELECTION_ENABLED=${selection}`,
     path.join(__dirname, "ptp_service_test.cpp"),
-    ...(enabled ? [path.join(out, "ptp_l2_auth_under_test.cpp")] : []), `/Fe${name}.exe`]);
+    path.join(out, "ptp_l2_auth_under_test.cpp"), `/Fe${name}.exe`]);
   run(path.join(out, `${name}.exe`), []);
 }
-run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/std:c++17", `/I${out}`,
+run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/std:c++20", `/I${out}`,
   path.join(__dirname, "ptp_l3_udp_test.cpp"), "/Feptp-l3-udp-tests.exe"]);
 run(path.join(out, "ptp-l3-udp-tests.exe"), []);
 if (process.argv.includes("--ptp-only")) process.exit(0);
+runWebUiTests();
 run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
   path.join(__dirname, "leap_seconds_test.cpp"), "/Feleap-seconds-tests.exe"]);
 run(path.join(out, "leap-seconds-tests.exe"), []);
@@ -667,13 +1050,13 @@ run(path.join(out, "mqtt-queue-tests.exe"), []);
 for (const [ntp, l2, l3] of [[1, 0, 0], [0, 1, 0], [0, 0, 1],
 [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]]) {
   const ptp = l2 || l3;
-  const mqttPtpClientLimit = (l2 ? mqttL2FollowerCapacity : 0) +
-    (l3 ? mqttL3FollowerCapacity * ((mqttPreferIPvX !== 2) + (mqttPreferIPvX !== 1)) : 0);
+  // PTP services are runtime-selectable, so the follower table always covers L2 plus both L3 UDP families.
+  const mqttPtpClientLimit = mqttL2FollowerCapacity + mqttL3FollowerCapacity * 2;
   for (const details of [0, 1]) {
     const name = `mqtt-${ntp}-${l2}-${l3}-${details}`;
     run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4505", "/wd4127", "/std:c++17",
       `/DNTP_SERVER_ENABLED=${ntp}`, `/DPTP_L2_SERVER_ENABLED=${l2}`,
-      `/DPTP_L3_SERVER_ENABLED=${l3}`, `/DPTP_ENABLED=${ptp}`, "/DDEBUG_ENABLED=0",
+      `/DPTP_L3_SERVER_ENABLED=${l3}`, `/DPTP_ENABLED=${ptp}`, "/DdebugEnabled=0",
       "/DNTP_AUTHENTICATION_ENABLED=1", "/DMQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED=1",
       `/DMQTT_CLIENT_REPORTING_ENABLED=${details}`, `/DMQTT_MEMORY_REPORTING_ENABLED=${details}`,
       `/DMQTT_HISTORICAL_REPORTING_ENABLED=${details}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
@@ -721,37 +1104,37 @@ run("cl.exe", ["/nologo", "/W4", "/WX", "/std:c11", "/TC", "/c",
 runNetworkModeTests();
 for (const debug of [0, 1]) {
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4505", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
     path.join(__dirname, "test.cpp"), "cache.obj", `/Fetests-debug-${debug}.exe`]);
   run(path.join(out, `tests-debug-${debug}.exe`), []);
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`,
     path.join(__dirname, "startup_test.cpp"), `/Festartup-debug-${debug}.exe`]);
   run(path.join(out, `startup-debug-${debug}.exe`), []);
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`, `/I${path.join(root, "main", "custom")}`,
     path.join(__dirname, "sync_test.cpp"), `/Fesync-debug-${debug}.exe`]);
   run(path.join(out, `sync-debug-${debug}.exe`), []);
   for (const freeRunning of [0, 1]) {
     const name = `timestamps-debug-${debug}-free-${freeRunning}`;
     run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-      `/DDEBUG_ENABLED=${debug}`, `/DPTP_FREE_RUNNING=${freeRunning}`, `/I${out}`,
+      `/DdebugEnabled=${debug}`, `/DPTP_FREE_RUNNING=${freeRunning}`, `/I${out}`,
       path.join(__dirname, "timestamp_test.cpp"), `/Fe${name}.exe`]);
     run(path.join(out, `${name}.exe`), []);
   }
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`,
     path.join(__dirname, "transport_test.cpp"), `/Fetransport-debug-${debug}.exe`]);
   run(path.join(out, `transport-debug-${debug}.exe`), []);
   for (const test of ["ingress", "load", "recovery"]) {
     run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-      `/DDEBUG_ENABLED=${debug}`, `/I${out}`,
+      `/DdebugEnabled=${debug}`, `/I${out}`,
       path.join(__dirname, `${test}_test.cpp`), `/Fe${test}-debug-${debug}.exe`]);
     run(path.join(out, `${test}-debug-${debug}.exe`), []);
   }
   runNetworkTests(debug);
   run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4100", "/std:c++17",
-    `/DDEBUG_ENABLED=${debug}`, `/I${out}`,
+    `/DdebugEnabled=${debug}`, `/I${out}`,
     path.join(__dirname, "restart_test.cpp"), `/Ferestart-debug-${debug}.exe`]);
   run(path.join(out, `restart-debug-${debug}.exe`), []);
 }

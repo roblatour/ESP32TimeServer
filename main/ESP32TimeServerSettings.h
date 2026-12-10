@@ -1,12 +1,14 @@
-// ESP32 Time Server v4.1
+// ESP32 Time Server v4.2
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
 //
-// Note: some additional settings are defined in the ESP32TimeServerSettingsSecrets.h file
+// Notes: some additional settings are defined in the ESP32TimeServerSettingsSecrets.h file
+//        when enabled WebUI stored settings override these defaults.
 //
 
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -14,70 +16,92 @@
 #include "custom/setting_types.c"
 #include "ESP32TimeServerSettingsSecrets.h"
 
-// (Required) Hostname for this device on the network - used by OTE updates when enabled
+// (Required) Hostname for this device on the network - used by OTE Updates when enabled
 static constexpr char HostName[] = "ESP32TimeServer";
 
-// Enable any combination of time services, but not none.
-#define NTP_SERVER_ENABLED 1    // 0 = Disabled; 1 = Enabled
-#define PTP_L2_SERVER_ENABLED 0 // 0 = Disabled; 1 = Enabled
-#define PTP_L3_SERVER_ENABLED 0 //  0 = Disabled; 1 = Enabled; also set PreferIPvX below to support dual-stack - for example PreferIPv4 = 0
+// Time services: enable/disable in any combination.
+inline std::atomic<bool> ntpServerEnabled{true}; // Also set PreferIPvX (below) for dual-stack (for example 0).
+inline std::atomic<bool> ptpL2ServerEnabled{false};
+inline std::atomic<bool> ptpL3ServerEnabled{false}; // Also set PreferIPvX (below) for dual-stack (for example 0).
 
 // (Required when NTP is enabled) NTPv4 symmetric-key packet authentication.
 // When enabled, only authenticated NTPv4 requests with a valid configured key receive signed replies.
-// NTP_AUTHENTICATION_REQUIRED selects mixed (0) or authenticated-only (1) service.
+// ntpAuthenticationRequired selects mixed (false) or authenticated-only (true) service.
 // Please also see ESP32TimeServerSettingsSecretes.h for the configuration of symmetric keys.
-#define NTP_AUTHENTICATION_ENABLED 1  // 0 = Disabled; 1 = Enabled
-#define NTP_AUTHENTICATION_REQUIRED 0 // 0 = Mixed; 1 = Reject unsigned NTP (including NTPv3)
+inline std::atomic<bool> ntpAuthenticationEnabled{true};
+inline std::atomic<bool> ntpAuthenticationRequired{false}; // false = Mixed; true = Reject unsigned NTP (including NTPv3)
 
-// (Required when PTP L2 is enabled)
-#define PTP_L2_DOMAIN 0
-#define PTP_L2_LOG_SYNC_INTERVAL 0
-#define PTP_L2_LOG_ANNOUNCE_INTERVAL 1
-#define PTP_L2_PRIORITY1 128
-#define PTP_L2_PRIORITY2 128
-#define PTP_L2_REQUEST_QUEUE_DEPTH 8
-#define PTP_L2_FOLLOWER_CAPACITY 32
-#define PTP_L2_FOLLOWER_TIMEOUT_SECONDS 30
-#define PTP_L2_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS 10
-#define PTP_L2_MASTER_SELECTION_ENABLED 1 // 0 = Legacy any-Announce suppression; 1 = GNSS-only ranked election
-#define PTP_L2_FOREIGN_MASTER_CAPACITY 8  // 1..32 better-master records; two fresh Announce messages qualify a peer
+// the following is used to determine the NTP load shedding threshold by chip model and revision
+// load shedding is used to limit the number of NTP requests per second that the server will process
+// it can prevent the server from being overwhelmed by too many requests but has a limited effectiveness
+// for example if the threshold is set at 10,000 it can allow for ~10,000 to be processed and shed the rest
+// however, it cannot prevent the server from being overwhelmed if the number of requests exceeds the threshold by a
+// large margin in which case the server will stop responding and preform a controlled restart
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion1_3 = 7000;
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion_above_1_3 = 10000;
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32S31 = 8500;
+
+// (Required when PTP L2 is enabled) defaults; the capacities (queue depth, follower and foreign-master capacity) size
+// memory and remain fixed when the firmware is built (static constexpr)
+inline std::atomic<int> ptpL2Domain{0};
+inline std::atomic<int> ptpL2LogSyncInterval{0};
+inline std::atomic<int> ptpL2LogAnnounceInterval{1};
+inline std::atomic<int> ptpL2Priority1{128};
+inline std::atomic<int> ptpL2Priority2{128};
+static constexpr size_t ptpL2RequestQueueDepth = 8;
+static constexpr size_t ptpL2FollowerCapacity = 32;
+inline std::atomic<int> ptpL2FollowerTimeoutSeconds{30};
+inline std::atomic<int> ptpL2ForeignAnnounceTimeoutSeconds{10};
+inline std::atomic<bool> ptpL2MasterSelectionEnabled{true}; // false = Legacy any-Announce suppression; true = GNSS-only ranked election
+static constexpr size_t ptpL2ForeignMasterCapacity = 8;     // 1..32 better-master records; two fresh Announce messages qualify a peer
 
 // (optional when PTP is enabled) IEEE 1588-2019 PTP AUTHENTICATION TLV, HMAC-SHA256-128.
 // Independent of NTP: configure ptp_l2_symmetric_keys in the included secrets header.
 // With keys, enabled PTP signs all outgoing messages; optional mode accepts unsigned input.
 // An intentionally empty PTP ring permits unsigned-only service when not required.
-#define PTP_L2_AUTHENTICATION_ENABLED 1       // 0 = Legacy unsigned PTP; 1 = Enable authentication
-#define PTP_L2_AUTHENTICATION_REQUIRED 0      // 0 = Mixed; 1 = Reject unsigned PTP
-#define PTP_L2_AUTHENTICATION_SPP 1           // Security parameter pointer: 0..255
-#define PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID 1 // Outgoing key; must exist in ptp_l2_symmetric_keys
+inline std::atomic<bool> ptpL2AuthenticationEnabled{true};   // false = Legacy unsigned PTP; true = Enable authentication
+inline std::atomic<bool> ptpL2AuthenticationRequired{false}; // false = Mixed; true = Reject unsigned PTP
+inline std::atomic<int> ptpL2AuthenticationSpp{1};           // Security parameter pointer: 0..255
+inline uint32_t ptpL2AuthenticationActiveKeyId = 1;          // Outgoing key; must exist in ptp_l2_symmetric_keys
 
-// (Required when PTP L2 is enabled)
-#define PTP_L3_UDP_DOMAIN 0
-#define PTP_L3_UDP_LOG_SYNC_INTERVAL 0
-#define PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL 1
-#define PTP_L3_UDP_PRIORITY1 128
-#define PTP_L3_UDP_PRIORITY2 128
-#define PTP_L3_UDP_REQUEST_QUEUE_DEPTH 8
-#define PTP_L3_UDP_FOLLOWER_CAPACITY 32
-#define PTP_L3_UDP_FOLLOWER_TIMEOUT_SECONDS 30
-#define PTP_L3_UDP_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS 10
-#define PTP_L3_UDP_MASTER_SELECTION_ENABLED 1
-#define PTP_L3_UDP_FOREIGN_MASTER_CAPACITY 8
+// (Required when PTP L3 UDP Multicast is enabled) defaults; the capacities (queue depth, follower and foreign-master capacity)
+// size memory and remain fixed when the firmware is built (static constexpr)
+inline std::atomic<int> ptpL3UdpDomain{0};
+inline std::atomic<int> ptpL3UdpLogSyncInterval{0};
+inline std::atomic<int> ptpL3UdpLogAnnounceInterval{1};
+inline std::atomic<int> ptpL3UdpPriority1{128};
+inline std::atomic<int> ptpL3UdpPriority2{128};
+static constexpr size_t ptpL3UdpRequestQueueDepth = 8;
+static constexpr size_t ptpL3UdpFollowerCapacity = 32;
+inline std::atomic<int> ptpL3UdpFollowerTimeoutSeconds{30};
+inline std::atomic<int> ptpL3UdpForeignAnnounceTimeoutSeconds{10};
+inline std::atomic<bool> ptpL3UdpMasterSelectionEnabled{true};
+static constexpr size_t ptpL3UdpForeignMasterCapacity = 8;
+
+// Web UI:
+// 0 = Disabled: the WebUI never starts, saved WebUI settings are ignored and every setting comes from this file.
+// 1 = Enabled: the WebUI starts; saved WebUI settings (including the Web UI Enabled mode) are applied.
+// 2 = Enabled when the external switch is in the 'on' (closed) position
+//     Browser access needs the optional switch on webuiExternalSwitchPin (below) to be wired and closed.
+// Notes:
+// The first-use WebUI password is 'esp32timeserver'; it must be changed at first sign-in.
+// If you are locked out, connect the ESP32TimeServer to a serial monitor and type 'webui enable' on the serial console.
+inline uint8_t webUIEnabled = 1;
+
+// Inactivity timeout in minutes: 0 disables automatic logout; otherwise 5..60. WebUI changes apply immediately.
+inline uint8_t webUIAutomaticTimeoutMinutes = 15;
 
 // (Optional) debug support
-// NOTE: setting DEBUG_ENABLED to 1 (Enabled) will degrade performance during periods of high volume ntp requests
-#define DEBUG_ENABLED 0 // 0 = Disabled; 1 = Enabled
+// NOTE: setting debugEnabled to true (Enabled) will degrade performance during periods of high volume ntp requests
+// Enable only when measuring task stack usage; this also forces debug processing on.
+static constexpr bool debugEnabled = false; // false = Disabled; true = Enabled
+
 // Baud for an ESP-IDF UART console; USB Serial/JTAG ignores this setting.
 // UART1 is reserved for GNSS and cannot also be used as the console.
 static constexpr int serialMonitorSpeed = 115200;
 
-// (optional) RGB LED module support; enable support for one module type below at most
-#define RBG_LED_WS2812_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
-#define RBG_LED_KY_016_MODULE_ENABLED 0 // 0 = Disabled; 1 = Enabled
-
-// There are two types of KY-016 modules: Common Cathode and Common Anode; the setting below distinguishes which one is being used.
-// Of note: Using the wrong type (Common Cathode instead of Common Anode or vice versa) will not harm the ESP32 or the KY-016, it will only cause the RGB LED to display inverted colours or stay permanently off.
-#define RGB_LED_KY_016_MODULE_TYPE 0 // 0 = Common Cathode; 1 = Common Anode
+// (Optional) RGB LED module: 0 = None, 1 = WS2812, 2 = KY-016 Cathode, 3 = KY-016 Anode.
+inline uint8_t rgbLedModule = 0;
 
 static constexpr int RGB_LED_Brightness_Percent = 60;
 
@@ -93,7 +117,7 @@ static constexpr RGB_LED_Colour LED_critical = RGB_LED_Colour::red;
 static constexpr RGB_LED_Colour LED_button_push = RGB_LED_Colour::pink;
 
 // (Optional) uptime / reset momentary button support
-#define UPTIME_RESTART_BUTTON_ENABLED 0 // 0 = Disabled; 1 = Enabled
+inline bool uptimeRestartButtonEnabled = false; // false = Disabled; true = Enabled
 static constexpr unsigned long holdUpTimeRestartButtonForThisManySecondsToTriggerAReset = 10UL;
 static constexpr int upTimeDisplayWillStayActiveForThisManySeconds = 10;
 
@@ -103,17 +127,17 @@ static constexpr int upTimeDisplayWillStayActiveForThisManySeconds = 10;
 // Only connect a 3.3v LCD.                                                                               *
 // Never power the LCD by 5v (as it can damage the ESP32 GPIO pins)                                       *
 // ********************************************************************************************************
-#define LIQUID_CRYSTAL_DISPLAY_ENABLED 1 // 0 = Disabled; 1 = Enabled
+inline bool lcdEnabled = true; // false = Disabled; true = Enabled
 static constexpr int lcdColumns = 20;
 static constexpr int lcdRows = 4;
 static constexpr char lcdTopLineTitle[] = "ESP32 Time Server"; // text on the LCD's top line (max 17 characters; the last 3 columns are reserved for status indicators)
-static constexpr bool display24HourFormat = false;             // set to true for 24-hour format, false for 12-hour format
-static constexpr bool displayHoursWithPaddedZero = false;      // set to true to pad the hour with a leading zero when less than 10, false not to pad
-static constexpr bool displayTimeZone = false;
+inline bool display24HourFormat = false;                       // set to true for 24-hour format, false for 12-hour format
+inline bool displayHoursWithPaddedZero = false;                // set to true to pad the hour with a leading zero when less than 10, false not to pad
+inline bool displayTimeZone = false;
 static constexpr int lcdI2CAddressPrimary = 0x27;
 static constexpr int lcdI2CAddressSecondary = 0x3F;
 
-// (Required) Preference for network connection (even if LIQUID_CRYSTAL_DISPLAY_ENABLED is set to 0)
+// (Required) Preference for network connection (even if lcdEnabled is set to false)
 static constexpr int PreferIPvX = 0; // 0 - dual-stack, LCD rotates IPv4, IPv6, and MAC addresses as appropriate based on enabled settings
                                      // 1 - use IPv4 only, LCD shows IPv4 address only
                                      // 2 - use IPv6 only, LCD shows IPv6 address only
@@ -135,26 +159,26 @@ static constexpr int PreferIPvX = 0; // 0 - dual-stack, LCD rotates IPv4, IPv6, 
                                      //   (Global-Unicast address (GUA), Unique-Local address (ULA), or Link-Local address (LLA)) assigned:
                                      //   i.e. if a GUA is assigned it will be shown, otherwise if a ULA is assigned it will be shown,
                                      //   otherwise if a LLA is assigned it will be shown.
-                                     // - option 7 requires NTP, UDP PTP, OTE, and MQTT to be disabled.
+                                     // - option 7 runs PTP L2 only; NTP, UDP PTP, OTE and MQTT are turned off at startup.
 
 // (Optional) Over The Ethernet updates support
 // Please also see ESP32TimeServerSettingsSecretes.h for the configuration of the OTE password.
-#define OTE_UPDATES_ENABLED 1 // 0 = Disabled; 1 = Enabled
+inline bool oteUpdatesEnabled = true; // false = Disabled; true = Enabled
 static constexpr uint16_t OTEPort = 3232;
 static constexpr unsigned int OTEReceiveTimeoutSeconds = 15;
 static constexpr unsigned int OTEMaxUploadTimeSeconds = 300;
 
 // (Optional) MQTT reporting support
-// MQTT_ENABLED provides for current system status and activity reporting on information such as:
+// mqttEnabled provides for current system status and activity reporting on information such as:
 // uptime, number of active satellites, ntp request counts, etc.
 // Additional detailed related to client activity, memory usage, and historical information can be optionally included
 // When symmetric-key authentication is enabled, MQTT reporting can distinguish between authenticated and unauthenticated requests as well
 // Please also see ESP32TimeServerSettingsSecretes.h for the configuration of the MQTT credentials.
-#define MQTT_ENABLED 1                                     // 0 = Disabled; 1 = Enabled
-#define MQTT_CLIENT_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
-#define MQTT_MEMORY_REPORTING_ENABLED 1                    // 0 = Disabled; 1 = Enabled
-#define MQTT_HISTORICAL_REPORTING_ENABLED 1                // 0 = Disabled; 1 = Enabled
-#define MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED 0 // 0 = Disabled; 1 = Enabled
+inline std::atomic<bool> mqttEnabled{true};                                   // false = Disabled; true = Enabled
+inline std::atomic<bool> mqttClientReportingEnabled{true};                    // false = Disabled; true = Enabled
+inline std::atomic<bool> mqttMemoryReportingEnabled{true};                    // false = Disabled; true = Enabled
+inline std::atomic<bool> mqttHistoricalReportingEnabled{true};                // false = Disabled; true = Enabled
+inline std::atomic<bool> mqttDistinguishAuthenticatedReportingEnabled{false}; // false = Disabled; true = Enabled
 
 static constexpr char MQTTServerIPAddress[] = ""; // For example 192.168.1.15
 static constexpr char MQTTTopic[] = "ESP32TimeServer";
@@ -184,7 +208,7 @@ static constexpr int MQTT_QOS = 0;
 //   are dropped to make room for the newest.  RAM-queued reports are lost if power is lost or there is an unexpected system crash;
 //   flash ram is not used so as to not degrade it over time.
 //
-//   However, if you never want the TF card reader to be used, set MQTT_USE_TF_CARD to 0 (below) and
+//   However, if you never want the TF card reader to be used, set mqttUseTFCard to false (below) and
 //   RAM will be used for queuing regardless of event if a TF card reader and card are present.
 //
 //   MQTT report client limits (these apply with or without a TF card)
@@ -196,7 +220,7 @@ static constexpr int MQTT_QOS = 0;
 //
 //   WARNING: raising these limits (or MQTT_RAM_QUEUE_BYTES) uses more RAM and could cause the system to run out of
 //            memory, either at startup or later while it is running.  Before and after a change, enable
-//            MQTT_MEMORY_REPORTING_ENABLED above and check "current" -> "memory" -> "minimum_free_heap"
+//            mqttMemoryReportingEnabled above and check "current" -> "memory" -> "minimum_free_heap"
 //            in the published report: it is the lowest free RAM seen since startup, so it is the amount of spare room.
 //            Keep a comfortable margin (at least 64 KB is suggested) for future features and network bursts, and also
 //            check that "largest_free_8bit_block" stays well above 16 KB.
@@ -217,12 +241,13 @@ static constexpr int MQTT_QOS = 0;
 //   With the defaults one full-size report is about 26 KB, but typical reports are far smaller so the
 //   64 KB queue usually holds many reporting periods.
 
-#define MQTT_USE_TF_CARD 1 // 0 = Disabled (never use TF card even if available); 1 = Enabled (use TF card if available)
+inline bool mqttUseTFCard = true; // false = Disabled (never use TF card even if available); true = Enabled (use TF card if available)
 
 static constexpr size_t MQTT_NTP_CLIENT_REPORT_LIMIT = 256;
 
-// The MQTT_PTP_CLIENT_REPORT_LIMIT is automatically calculated based on the enabled PTP server types and their configured capacities (defined above).  Do not change the line of code below:
-static constexpr size_t MQTT_PTP_CLIENT_REPORT_LIMIT = (PTP_L2_SERVER_ENABLED ? PTP_L2_FOLLOWER_CAPACITY : 0) + (PTP_L3_SERVER_ENABLED ? PTP_L3_UDP_FOLLOWER_CAPACITY * ((PreferIPvX != 2) + (PreferIPvX != 1)) : 0);
+// The MQTT_PTP_CLIENT_REPORT_LIMIT is automatically calculated from the PTP follower capacities (defined above) so that it
+// covers PTP L2 plus PTP L3 UDP Multicast on both IPv4 and IPv6, whichever services are selected at startup.  Do not change the line of code below:
+static constexpr size_t MQTT_PTP_CLIENT_REPORT_LIMIT = ptpL2FollowerCapacity + ptpL3UdpFollowerCapacity * 2;
 
 static constexpr size_t MQTT_RAM_QUEUE_BYTES = 64 * 1024; // total RAM queue size in bytes; default total value 64KB; the total must be a multiple of 4
 
@@ -259,26 +284,27 @@ static constexpr const char *timeZoneSpec = "EST5EDT,M3.2.0/2,M11.1.0/2";
 // 3. The GNSS GND must be connected to the ESP32 GND                                                     *
 // ********************************************************************************************************
 
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1 // Set to 0 for legacy u-blox receivers such as NEO-M6
+static constexpr bool ubloxCompliantGnssReceiverEnabled = true;
 
-// When UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED is 0, set this to the baud rate configured in your receiver.
+// The following only needs to be set if your GNSS is a Ublox legacy module such as NEO-M6, or doesn't use a U-Blox or U-Block clone GNSS chip (such as a GT-U16)
 
-static constexpr uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
+inline uint32_t baudRateForUbloxNonCompliantGNSSReceiver = 115200;
 
 // Unless you know what you are doing, the options below should be left as is
 
 // Holdover durations during which each service keeps serving on the learned oscillator rate after PPS qualification
 // is lost. Each duration is measured from the moment holdover begins (3.5 seconds after the last accepted PPS).
-// NTP, PTP L2 and PTP L3 UDP are independent. A value of 0 disables holdover for that service: it goes directly to
+// NTP, PTP L2 and PTP L3 UDP Multicast are independent. A value of 0 disables holdover for that service: it goes directly to
 // free run (NTP: stratum 16; PTP: stops serving). Any positive value gives that much holdover. Each value must be
-// at most 3596.5 seconds (one hour minus 3.5 seconds).
+// at most 3600 seconds (one hour).
+// WebUI values are entered in seconds and converted to microseconds; these firmware values remain in microseconds.
 // A holdover of 0 disables holdover for that service: it goes directly to free run (NTP: stratum 16; PTP: stops serving).
 
-static constexpr int64_t ntpHoldoverDurationUs = 180LL * 1000000LL;      // NTP holdover duration in microseconds (180 seconds)
-static constexpr int64_t ptpL2HoldoverDurationUs = 180LL * 1000000LL;    // PTP L2 holdover duration in microseconds (180 seconds)
-static constexpr int64_t ptpL3UdpHoldoverDurationUs = 180LL * 1000000LL; // PTP L3 UDP holdover duration in microseconds (180 seconds)
+inline std::atomic<int64_t> ntpHoldoverDurationUs{180LL * 1000000LL};      // NTP holdover duration in microseconds (180 seconds)
+inline std::atomic<int64_t> ptpL2HoldoverDurationUs{180LL * 1000000LL};    // PTP L2 holdover duration in microseconds (180 seconds)
+inline std::atomic<int64_t> ptpL3UdpHoldoverDurationUs{180LL * 1000000LL}; // PTP L3 UDP Multicast holdover duration in microseconds (180 seconds)
 
-static constexpr uint32_t ntpHoldoverDispersionPpm = 200; // Conservative uncertainty growth while coasting on the learned oscillator rate.
+inline std::atomic<uint32_t> ntpHoldoverDispersionPpm{200}; // Conservative uncertainty growth while coasting on the learned oscillator rate.
 
 // This project was designed and tested to work with a SparkFun GNSS Receiver Breakout board which uses a u-blox - MAX-M10S module.
 // ( https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html )
@@ -298,7 +324,7 @@ static constexpr uint32_t ntpHoldoverDispersionPpm = 200; // Conservative uncert
 
 static constexpr bool allowFallbackProcessing = true;
 
-static constexpr uint32_t periodicGNSSRefreshEveryThisNumberOfMinutes = 5UL; // resync with GNSS every 5 minutes (recommended)
+inline std::atomic<uint32_t> periodicGNSSRefreshEveryThisNumberOfMinutes{5UL}; // resync with GNSS every 5 minutes (recommended)
 
 // a reboot during setup may be required to facilitate initial setup of non/clone/older u-blox gnss modules;
 // recommend leaving it set to true unless code continually restarts when this setting is used
@@ -314,9 +340,9 @@ static constexpr bool rebootIfSanityCheckFails = true; // Further to the above,
                                                        // - display double asterisks'**' on the LCD screen to indicate an issue with the GNSS
                                                        //   and then will providing the esp32's time, unsynced by the GNSS, moving forward.
 
-// Do not change the next line of code
-
-#define PTP_ENABLED (PTP_L2_SERVER_ENABLED || PTP_L3_SERVER_ENABLED)
+// (Optional) used only in development to help ensure correct tasks stack sizes
+// enabling this option may impact on performance
+static constexpr bool calculateStackSizesEnabled = false; // false = Disabled; true = Enabled
 
 // Do not change the next seven lines of code
 
@@ -340,6 +366,7 @@ static constexpr int WS2812DataPin = 4;
 static constexpr int LCDI2CSDAPin = 8;
 static constexpr int LCDI2CSCLPin = 7;
 static constexpr int upTimeRestartPin = 3;
+static constexpr int webuiExternalSwitchPin = 26;
 
 // (required) GPIO pin definitions for the GNSS module
 static constexpr int TXPin = 22;  // note: prior to release 2.4 pin 16 was used for TX (connects to RX on the GNSS receiver)
@@ -360,7 +387,7 @@ static constexpr int EthernetPHYAddress = 1;
 static constexpr int EthernetRMIIClockGPIO = 50;
 static constexpr int EthernetRMIITXEnableGPIO = 49;
 static constexpr int EthernetRMIITX0GPIO = 34;
-static constexpr int EthernetRMIITX1GPIO = 35;
+static constexpr int EthernetRMIIT1GPIO = 35;
 static constexpr int EthernetRMIICRSDVGPIO = 28;
 static constexpr int EthernetRMIIRX0GPIO = 29;
 static constexpr int EthernetRMIIRX1GPIO = 30;
@@ -384,10 +411,11 @@ static constexpr int WS2812DataPin = 60;
 static constexpr int LCDI2CSDAPin = 38;
 static constexpr int LCDI2CSCLPin = 39;
 static constexpr int upTimeRestartPin = 40;
-static constexpr int TXPin = 22;             // J2 pin 28, labelled SD_D2 on the ESP32-S31 Function CoreBoard-1 (connects to RX on the GNSS receiver)
-static constexpr int RXPin = 21;             // J2 pin 27, labelled SD_D1 on the ESP32-S31 Function CoreBoard-1 (connects to TX on the GNSS receiver)
-static constexpr int PPSPin = 20;            // J2 pin 26, labelled SD_D0 on the ESP32-S31 Function CoreBoard-1 (connects to PPS on the GNSS receiver)
-static constexpr int PTPPPSLoopbackPin = 23; // J2 pin 29, labelled SD_D3; -1 disables loopback
+static constexpr int webuiExternalSwitchPin = 35; // J2 pin 25;
+static constexpr int TXPin = 22;                  // J2 pin 28, labelled SD_D2 on the ESP32-S31 Function CoreBoard-1 (connects to RX on the GNSS receiver)
+static constexpr int RXPin = 21;                  // J2 pin 27, labelled SD_D1 on the ESP32-S31 Function CoreBoard-1 (connects to TX on the GNSS receiver)
+static constexpr int PPSPin = 20;                 // J2 pin 26, labelled SD_D0 on the ESP32-S31 Function CoreBoard-1 (connects to PPS on the GNSS receiver)
+static constexpr int PTPPPSLoopbackPin = 23;      // J2 pin 29, labelled SD_D3; -1 disables loopback
 
 // Optional 3.3 V SPI TF reader for the MQTT queue (MQTT_QOS > 0).
 #define S31_EXTERNAL_TF_CARD_ENABLED 1 // 0 = Disabled (use RAM queue); 1 = Enabled (External TF card reader)

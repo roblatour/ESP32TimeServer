@@ -165,6 +165,16 @@ static void multiple_masters_and_legacy()
     legacy.observe(b, SOURCE_B, 1, 127, 9 * SECOND);
     assert(legacy.role(19 * SECOND) == Role::Standby);
     assert(legacy.role(19 * SECOND + 1) == Role::Master);
+
+    ptp::MasterSelection<2> configured(false, 10 * SECOND, 0);
+    configured.configure_before_start(true, 20 * SECOND, 8 * SECOND);
+    configured.reset(b, 0);
+    assert(configured.role(7 * SECOND) == Role::Listening);
+    assert(configured.role(8 * SECOND) == Role::Master);
+    configured.observe(a, SOURCE_A, 1, 0, 9 * SECOND);
+    configured.observe(a, SOURCE_A, 2, 0, 10 * SECOND);
+    assert(configured.role(29 * SECOND) == Role::Standby);
+    assert(configured.role(31 * SECOND) == Role::Master);
 }
 
 int main()

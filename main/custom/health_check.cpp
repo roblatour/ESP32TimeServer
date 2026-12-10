@@ -30,7 +30,6 @@ void report_startup_health_check_header()
                       s_startup_health_ntp_ready ? "Passed" : "Failed");
 }
 
-#if PTP_ENABLED
 void report_startup_health_ntp_readiness(bool ready)
 {
     ++s_startup_health_test_number;
@@ -38,9 +37,8 @@ void report_startup_health_ntp_readiness(bool ready)
     s_startup_health_ntp_readiness_reported = true;
 }
 #endif
-#endif
 
-#if STARTUP_HEALTH_TEST_ENABLED && NTP_SERVER_ENABLED
+#if STARTUP_HEALTH_TEST_ENABLED
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -48,20 +46,14 @@ void report_startup_health_ntp_readiness(bool ready)
 #include <cstring>
 #include "esp_timer.h"
 #include "lwip/inet.h"
-#if NTP_AUTHENTICATION_ENABLED
 #include "ntp_auth.h"
-#endif
 
 static constexpr uint16_t NTP_PORT = 123;
 static constexpr size_t NTP_PACKET_SIZE = 48;
-#if NTP_AUTHENTICATION_ENABLED
 static constexpr size_t NTP_MAX_PACKET_SIZE = NTP_PACKET_SIZE + NTP_AUTH_TRAILER_SIZE;
-#endif
 static constexpr bool IPV4_ENABLED = PreferIPvX != 2;
 static constexpr bool IPV6_ENABLED = PreferIPvX != 1;
-#endif
 
-#if STARTUP_HEALTH_TEST_ENABLED && NTP_SERVER_ENABLED
 static constexpr uint32_t Startup_Health_Test_Ready_Timeout_Ms = 30000;
 static constexpr uint32_t Startup_Health_Test_Response_Timeout_Ms = 1000;
 static constexpr uint32_t Startup_Health_Test_Standard_Retries = 3;
@@ -72,14 +64,12 @@ struct startup_health_endpoint_results_t
     bool ntpv3_standard = false;
     bool ntpv4_standard = false;
     bool ntpv4_interleaved = false;
-#if NTP_AUTHENTICATION_ENABLED
     bool ntpv4_authenticated_standard = false;
     bool ntpv4_authenticated_interleaved = false;
     bool ntpv4_invalid_authentication_rejected = false;
     bool ntpv4_unknown_key_rejected = false;
     bool ntpv4_truncated_mac_rejected = false;
     bool ntpv4_altered_response_rejected = false;
-#endif
 };
 
 struct startup_health_test_results_t
@@ -183,20 +173,22 @@ static bool run_standard_startup_health_test(int socket_fd, const struct sockadd
         if (sendto(socket_fd, request, sizeof(request), 0, destination, destination_length) != static_cast<int>(sizeof(request)))
             continue;
 
-#if NTP_AUTHENTICATION_REQUIRED
-        fd_set read_fds;
-        FD_ZERO(&read_fds);
-        FD_SET(socket_fd, &read_fds);
-        struct timeval timeout{};
-        timeout.tv_sec = Startup_Health_Test_Response_Timeout_Ms / 1000;
-        timeout.tv_usec = static_cast<suseconds_t>(Startup_Health_Test_Response_Timeout_Ms % 1000) * 1000;
-        const int ready = select(socket_fd + 1, &read_fds, nullptr, nullptr, &timeout);
-        if (ready < 0)
-            queue_startup_health_log(ESP_LOG_ERROR, "Health Check unsigned rejection: select failed: errno %d", errno);
-        if (ready > 0)
-            recvfrom(socket_fd, reply, sizeof(reply), 0, nullptr, nullptr);
-        return ready == 0;
-#else
+        if (ntpAuthenticationRequired)
+        {
+            fd_set read_fds;
+            FD_ZERO(&read_fds);
+            FD_SET(socket_fd, &read_fds);
+            struct timeval timeout{};
+            timeout.tv_sec = Startup_Health_Test_Response_Timeout_Ms / 1000;
+            timeout.tv_usec = static_cast<suseconds_t>(Startup_Health_Test_Response_Timeout_Ms % 1000) * 1000;
+            const int ready = select(socket_fd + 1, &read_fds, nullptr, nullptr, &timeout);
+            if (ready < 0)
+                queue_startup_health_log(ESP_LOG_ERROR, "Health Check unsigned rejection: select failed: errno %d", errno);
+            if (ready > 0)
+                recvfrom(socket_fd, reply, sizeof(reply), 0, nullptr, nullptr);
+            return ready == 0;
+        }
+
         size_t reply_length = 0;
         if (!receive_startup_health_response(socket_fd, reply, sizeof(reply), &reply_length, &exchange->t4) || reply_length != sizeof(reply))
             continue;
@@ -207,7 +199,6 @@ static bool run_standard_startup_health_test(int socket_fd, const struct sockadd
         exchange->t2 = s_startup_health_context.read_timestamp(reply, 32);
         exchange->t3 = s_startup_health_context.read_timestamp(reply, 40);
         return exchange->t2 != 0 && exchange->t3 != 0;
-#endif
     }
 
     return false;
@@ -238,7 +229,6 @@ static bool run_interleaved_startup_health_test(int socket_fd, const struct sock
            transmit_difference <= Startup_Health_Test_interleaved_Tolerance;
 }
 
-#if NTP_AUTHENTICATION_ENABLED
 static bool run_authenticated_startup_health_test(int socket_fd, const struct sockaddr *destination, socklen_t destination_length,
                                                   startup_health_exchange_t *exchange, bool *altered_response_rejected)
 {
@@ -336,11 +326,14 @@ static bool run_authenticated_interleaved_startup_health_test(int socket_fd, con
     return (reply[0] & 0x07) == 4 && s_startup_health_context.read_timestamp(reply, 24) == previous_exchange.t4 &&
            transmit_difference <= Startup_Health_Test_interleaved_Tolerance;
 }
-#endif
 
 static startup_health_mqtt_metrics_result_t check_startup_health_mqtt_metrics(const startup_health_test_results_t &results)
 {
-#if MQTT_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
+    if (!mqttEnabled || !mqttClientReportingEnabled)
+    {
+        (void)results;
+        return startup_health_mqtt_metrics_result_t::could_not_determine;
+    }
     if (s_startup_health_context.mqtt_event_queue == nullptr || s_startup_health_context.mqtt_stats_mutex == nullptr)
         return startup_health_mqtt_metrics_result_t::could_not_determine;
 
@@ -348,17 +341,14 @@ static startup_health_mqtt_metrics_result_t check_startup_health_mqtt_metrics(co
     uint32_t expected_unauthenticated_valid = 0;
     uint32_t expected_authenticated_invalid = 0;
     bool indeterminate = false;
-#if NTP_AUTHENTICATION_ENABLED
     const bool authentication_available = ntp_auth_available();
-#endif
     const auto count_endpoint = [&](const startup_health_endpoint_results_t &endpoint)
     {
         const bool unauthenticated_valid = endpoint.ntpv3_standard && endpoint.ntpv4_standard && endpoint.ntpv4_interleaved;
-        if (!NTP_AUTHENTICATION_REQUIRED && unauthenticated_valid)
+        if (!ntpAuthenticationRequired && unauthenticated_valid)
             expected_unauthenticated_valid += 3;
         else if (!unauthenticated_valid)
             indeterminate = true;
-#if NTP_AUTHENTICATION_ENABLED
         if (authentication_available)
         {
             const bool authenticated_valid = endpoint.ntpv4_authenticated_standard && endpoint.ntpv4_authenticated_interleaved;
@@ -374,7 +364,6 @@ static startup_health_mqtt_metrics_result_t check_startup_health_mqtt_metrics(co
             else
                 indeterminate = true;
         }
-#endif
     };
 
     const startup_health_addresses_t addresses = s_startup_health_context.addresses();
@@ -413,20 +402,14 @@ static startup_health_mqtt_metrics_result_t check_startup_health_mqtt_metrics(co
         s_startup_health_context.ntp_responses.load(std::memory_order_relaxed) < expected_valid)
         return startup_health_mqtt_metrics_result_t::failed;
 
-    const auto endpoint_expected_valid_requests = [
-#if NTP_AUTHENTICATION_ENABLED
-                                                      authentication_available
-#endif
-    ](const startup_health_endpoint_results_t &endpoint)
+    const auto endpoint_expected_valid_requests = [authentication_available](const startup_health_endpoint_results_t &endpoint)
     {
-        uint32_t expected_requests = !NTP_AUTHENTICATION_REQUIRED &&
+        uint32_t expected_requests = !ntpAuthenticationRequired &&
                                              endpoint.ntpv3_standard && endpoint.ntpv4_standard && endpoint.ntpv4_interleaved
                                          ? 3U
                                          : 0U;
-#if NTP_AUTHENTICATION_ENABLED
         if (authentication_available && endpoint.ntpv4_authenticated_standard && endpoint.ntpv4_authenticated_interleaved)
             expected_requests += 2;
-#endif
         return expected_requests;
     };
     const auto has_expected_client_requests = s_startup_health_context.has_expected_client_requests;
@@ -441,10 +424,6 @@ static startup_health_mqtt_metrics_result_t check_startup_health_mqtt_metrics(co
                                  has_expected_client_requests(addresses.ipv6, AF_INET6, endpoint_expected_valid_requests(results.ipv6_assigned))));
     xSemaphoreGive(s_startup_health_context.mqtt_stats_mutex);
     return clients_match ? startup_health_mqtt_metrics_result_t::passed : startup_health_mqtt_metrics_result_t::failed;
-#else
-    (void)results;
-    return startup_health_mqtt_metrics_result_t::could_not_determine;
-#endif
 }
 
 static startup_health_endpoint_results_t run_startup_health_endpoint_test(const char *name, const struct sockaddr *destination,
@@ -458,7 +437,6 @@ static startup_health_endpoint_results_t run_startup_health_endpoint_test(const 
         queue_startup_health_test_result(name, "NTPv3 standard     ", false);
         queue_startup_health_test_result(name, "NTPv4 standard     ", false);
         queue_startup_health_test_result(name, "NTPv4 interleaved  ", false);
-#if NTP_AUTHENTICATION_ENABLED
         if (ntp_auth_available())
         {
             queue_startup_health_test_result(name, "NTPv4 auth standard", false);
@@ -468,7 +446,6 @@ static startup_health_endpoint_results_t run_startup_health_endpoint_test(const 
             queue_startup_health_test_result(name, "NTPv4 truncated MAC", false);
             queue_startup_health_test_result(name, "NTPv4 altered reply", false);
         }
-#endif
         return results;
     }
 
@@ -476,11 +453,10 @@ static startup_health_endpoint_results_t run_startup_health_endpoint_test(const 
     startup_health_exchange_t ntpv4_exchange{};
     results.ntpv3_standard = run_standard_startup_health_test(socket_fd, destination, destination_length, 3, &ntpv3_exchange);
     results.ntpv4_standard = run_standard_startup_health_test(socket_fd, destination, destination_length, 4, &ntpv4_exchange);
-    if (results.ntpv4_standard && !NTP_AUTHENTICATION_REQUIRED)
+    if (results.ntpv4_standard && !ntpAuthenticationRequired)
         results.ntpv4_interleaved = run_interleaved_startup_health_test(socket_fd, destination, destination_length, 4, ntpv4_exchange);
-    else if (NTP_AUTHENTICATION_REQUIRED)
+    else if (ntpAuthenticationRequired)
         results.ntpv4_interleaved = results.ntpv4_standard;
-#if NTP_AUTHENTICATION_ENABLED
     if (ntp_auth_available())
     {
         startup_health_exchange_t authenticated_exchange{};
@@ -495,14 +471,12 @@ static startup_health_endpoint_results_t run_startup_health_endpoint_test(const 
         results.ntpv4_truncated_mac_rejected = run_invalid_authenticated_startup_health_test(socket_fd, destination, destination_length,
                                                                                              startup_health_invalid_auth_t::truncated_mac);
     }
-#endif
 
     closesocket(socket_fd);
-    queue_startup_health_test_result(name, NTP_AUTHENTICATION_REQUIRED ? "NTPv3 unsigned drop  " : "NTPv3 standard       ", results.ntpv3_standard);
-    queue_startup_health_test_result(name, NTP_AUTHENTICATION_REQUIRED ? "NTPv4 unsigned drop  " : "NTPv4 standard       ", results.ntpv4_standard);
-    if (!NTP_AUTHENTICATION_REQUIRED)
+    queue_startup_health_test_result(name, ntpAuthenticationRequired ? "NTPv3 unsigned drop  " : "NTPv3 standard       ", results.ntpv3_standard);
+    queue_startup_health_test_result(name, ntpAuthenticationRequired ? "NTPv4 unsigned drop  " : "NTPv4 standard       ", results.ntpv4_standard);
+    if (!ntpAuthenticationRequired)
         queue_startup_health_test_result(name, "NTPv4 interleaved    ", results.ntpv4_interleaved);
-#if NTP_AUTHENTICATION_ENABLED
     if (ntp_auth_available())
     {
         queue_startup_health_test_result(name, "NTPv4 auth standard  ", results.ntpv4_authenticated_standard);
@@ -512,7 +486,6 @@ static startup_health_endpoint_results_t run_startup_health_endpoint_test(const 
         queue_startup_health_test_result(name, "NTPv4 truncated MAC  ", results.ntpv4_truncated_mac_rejected);
         queue_startup_health_test_result(name, "NTPv4 altered reply  ", results.ntpv4_altered_response_rejected);
     }
-#endif
     return results;
 }
 

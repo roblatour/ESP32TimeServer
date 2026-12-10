@@ -61,15 +61,12 @@ static void log_info(Args...) {}
 static unsigned s_health_starts = 0, s_ntp_tests = 0, s_ptp_tests = 0;
 static void start_startup_health_check() { ++s_health_starts; }
 [[maybe_unused]] static void report_startup_health_check_header() {}
-#if PTP_L2_SERVER_ENABLED
-static std::atomic<bool> s_ptp_l2_worker_ready{true}, s_ptp_clock_ready{true};
+static std::atomic<bool> s_ptp_l2_worker_ready{true}, s_ptp_l3_udp_worker_ready{true}, s_ptp_clock_ready{true};
 static void report_startup_health_ntp_readiness(bool ready)
 {
     assert(ready);
     ++s_ptp_tests;
 }
-#endif
-#if NTP_SERVER_ENABLED
 static constexpr size_t Startup_Health_Test_Task_Stack_Size = 4096;
 static constexpr int pdPASS = 1, pdTRUE = 1, tskNO_AFFINITY = -1;
 static constexpr uint32_t portMAX_DELAY = UINT32_MAX;
@@ -83,38 +80,8 @@ static int xTaskCreatePinnedToCore(void (*task)(void *), const char *, size_t, v
 }
 static void ulTaskNotifyTake(int, uint32_t) {}
 #endif
-#endif
 
 #include "network_modes_under_test.h"
-
-#if !NTP_SERVER_ENABLED
-using esp_eth_handle_t = void *;
-struct esp_netif_t
-{
-};
-struct eth_mac_time_t
-{
-    uint32_t seconds, nanoseconds;
-};
-static std::atomic<uint32_t> s_ethernet_rx_frames{0};
-static unsigned s_ptp_frames = 0, s_released_frames = 0, s_forwarded_frames = 0;
-static bool ptp_l2_receive_frame(const uint8_t *frame, uint32_t, const eth_mac_time_t *)
-{
-    if (frame[12] != 0x88 || frame[13] != 0xF7)
-        return false;
-    ++s_ptp_frames;
-    return true;
-}
-static esp_err_t esp_netif_receive(esp_netif_t *, uint8_t *, uint32_t, void *)
-{
-    ++s_forwarded_frames;
-    return ESP_OK;
-}
-static void release_frame(uint8_t *) { ++s_released_frames; }
-#define free release_frame
-#include "ingress_under_test.h"
-#undef free
-#endif
 
 int main()
 {
@@ -200,16 +167,6 @@ int main()
     assert(s_health_starts == 1);
     assert(s_ntp_tests == NTP_SERVER_ENABLED);
     assert(s_ptp_tests == PTP_L2_SERVER_ENABLED);
-#endif
-#if !NTP_SERVER_ENABLED
-    uint8_t frame[64]{};
-    assert(ntp_ethernet_input(s_eth_handle, frame, sizeof(frame), nullptr, nullptr) == ESP_OK);
-    assert(s_released_frames == 1 && s_ptp_frames == 0 && s_forwarded_frames == 0);
-    frame[12] = 0x88;
-    frame[13] = 0xF7;
-    assert(ntp_ethernet_input(s_eth_handle, frame, sizeof(frame), nullptr, nullptr) == ESP_OK);
-    assert(s_released_frames == 2 && s_ptp_frames == 1 && s_forwarded_frames == 0);
-    assert(s_ethernet_rx_frames == 2);
 #endif
     std::printf("PASS: network mode %d, LCD width %d, health checks %d (NTP=%d, PTP=%d)\n",
                 PreferIPvX, lcdColumns, STARTUP_HEALTH_TEST_ENABLED, NTP_SERVER_ENABLED, PTP_L2_SERVER_ENABLED);

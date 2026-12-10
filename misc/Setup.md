@@ -57,19 +57,19 @@ hardware timestamps; a well-configured NTP client can outperform poorly
 configured or software-timestamped PTP. A synchronized NIC hardware clock (PHC)
 is not necessarily the computer's system clock.
 
-| Protocol   | Strengths                       | Main limitations            |
-| ---------- | ------------------------------- | --------------------------- |
-| NTP        | Broad OS support; easy fallback | Accuracy varies by client   |
-| PTP L2     | Optional authentication         | Same untagged LAN required  |
-| PTP L3 UDP | Native Windows PTP support      | Always unsigned; local only |
+| Protocol             | Strengths                       | Main limitations            |
+| -------------------- | ------------------------------- | --------------------------- |
+| NTP                  | Broad OS support; easy fallback | Accuracy varies by client   |
+| PTP L2               | Optional authentication         | Same untagged LAN required  |
+| PTP L3 UDP Multicast | Native Windows PTP support      | Always unsigned; local only |
 
 - **NTP:** IP/UDP port `123`, routable across ordinary networks. Linux Chrony,
   Windows W32Time or Meinberg, and macOS can use it. Multiple sources and
   fallback are practical, but symmetric-key authentication needs a compatible
   client. With a learned rate, server-side PPS holdover lasts at most
   `ntpHoldoverDurationUs` (default 180 seconds) after holdover begins and
-  advertises increasing dispersion. NTP
-  works across IP router (for example OPNSense/pfSesne) interfaces.
+  advertises increasing dispersion. NTP works across IP router (for example
+  OPNSense/pfSesne) interfaces.
 - **PTP Layer 2:** untagged Ethernet EtherType `0x88f7`, multicast MAC
   `01:1b:19:00:00:00`. LinuxPTP can use it, with optional shared-key
   authentication, and Chrony can use its measurements to set the system clock.
@@ -89,14 +89,16 @@ reference synchronization source). Each service has its own limit in
 `ESP32TimeServerSettings.h`: `ntpHoldoverDurationUs`, `ptpL2HoldoverDurationUs`
 and `ptpL3UdpHoldoverDurationUs`, each defaulting to 180 seconds. Each duration
 is measured from the moment holdover begins (when PPS qualification is lost, 3.5
-seconds after the last accepted PPS) and must be at most 3596.5 seconds; any
-positive value gives that much holdover. A value of 0 disables
-holdover for that service, which then enters free run immediately: NTP answers
-with stratum 16, and the PTP transport stops sending Sync, Announce and
-Delay_Resp. When its limit expires, a PTP transport likewise withdraws service.
-PTP Announce quality remains unknown (class 248, accuracy `0xFE`, variance
-`0xFFFF`) during holdover. Linux can retain NTP as a fallback; the Windows native
-PTP configuration below does not automatically fall back to NTP.
+seconds after the last accepted PPS) and must be at most 3600 seconds; any
+positive value gives that much holdover. A value of 0 disables holdover for that
+service, which then enters free run immediately: NTP answers with stratum 16,
+and the PTP transport stops sending Sync, Announce and Delay_Resp. When its
+limit expires, a PTP transport likewise withdraws service. PTP Announce quality
+remains unknown (class 248, accuracy `0xFE`, variance `0xFFFF`) during holdover.
+These durations are firmware defaults; the WebUI can change all three live,
+without a restart.
+Linux can retain NTP as a fallback; the Windows native PTP configuration below
+does not automatically fall back to NTP.
 
 Both PTP services use **domain 0**, two-step Sync/Follow_Up, and end-to-end
 (E2E) delay measurement by default. Domain, transport, delay mechanism, and
@@ -158,20 +160,27 @@ In `../main/ESP32TimeServerSettings.h`, retain your board's existing hardware,
 GNSS, and network settings. Enable the services needed by your clients:
 
 ```cpp
-#define NTP_SERVER_ENABLED 1
-#define PTP_L2_SERVER_ENABLED 1
-#define PTP_L3_SERVER_ENABLED 1
+inline std::atomic<bool> ntpServerEnabled{true}; 
+inline std::atomic<bool> ptpL2ServerEnabled{true};
+inline std::atomic<bool> ptpL3ServerEnabled{true}; 
 ```
 
-You may disable any unneeded service with `0`; at least one must remain enabled.
-For Linux Layer 2 followers use `PTP_L2_SERVER_ENABLED=1`. For the Windows
-recipe use `PTP_L3_SERVER_ENABLED=1`, keep `PTP_L3_UDP_DOMAIN=0`, and select
+These time-service settings are runtime variables, not build-time switches:
+every service is always compiled into the firmware, and these values are the
+defaults it starts with. A WebUI build replaces them at startup with the saved
+WebUI settings. You may disable any unneeded service with `false`; at least one
+must remain enabled, and an invalid combination is logged and corrected at
+startup (for example, NTP is enabled if every service is disabled).
+
+For Linux Layer 2 followers use `ptpL2ServerEnabled = true`. For the Windows
+recipe use `ptpL3ServerEnabled = true`, keep `ptpL3UdpDomain = 0`, and select
 IPv4 with `PreferIPvX=1` or an IP-enabled dual-stack setting such as `0`.
 `PreferIPvX=2` is IPv6-only and does not suit the Windows IPv4 recipe. UDP PTP
 can serve IPv4 and IPv6 together; `PreferIPvX=0`, `4`, `6`, `8`, and `9` allow
-both, while `1` is IPv4-only and `2` IPv6-only. Mode `7` is Layer 2 only and
-requires disabling IP-based services. Existing local configurations enabling all
-services should set `CONFIG_LWIP_MAX_SOCKETS=16`.
+both, while `1` is IPv4-only and `2` IPv6-only. Mode `7` is Layer 2 only: it
+requires MQTT and OTE to be disabled at build time, and at startup it serves PTP
+L2 only (NTP and PTP L3 UDP Multicast are turned off). Existing local configurations
+enabling all services should set `CONFIG_LWIP_MAX_SOCKETS=16`.
 
 If the running firmware already has these settings, no rebuild is needed.
 Otherwise apply the settings to your normal board profile and deploy the updated
@@ -189,6 +198,11 @@ Authentication is optional and **separate for NTP and Layer 2 PTP**; UDP PTP
 remains unsigned regardless. Set up any keys and required policies under
 [Optional authentication](#optional-authentication-and-key-management) before
 configuring clients to require signed packets.
+
+Settings may also be viewed and overidden via the program's Web User interface.
+For more information please see:
+- [Secured WebUI access setup](secured_WebUI_access_setup.md)
+- [Web UI offline help](WebUI.md)
 
 ## Linux and Ubuntu: NTP
 
@@ -478,38 +492,32 @@ loss separately, then check boot persistence.
 ## Windows: NTP
 
 **NTP is the safer default on Windows**, especially if additional NTP servers
-are needed for resilience. 
+are needed for resilience.
 
-For this you can either use Windows' native W32Time service or 
-the free third party Meinberg NTP service for Windows:
+For this you can either use Windows' native W32Time service or the free third
+party Meinberg NTP service for Windows:
 
-1. W32Time only supports unauthenticated NTP;  it does not support the use
-this project's symmetric-key NTP authentication,
+1. W32Time only supports unauthenticated NTP; it does not support the use this
+   project's symmetric-key NTP authentication,
 
-2. Meinberg can use unauthenticated NTP and/or this project's symmetric-key NTP 
-authentication.  Also, in testing, Meinberg has consistently proven to 
-deliever beter results. 
-
+2. Meinberg can use unauthenticated NTP and/or this project's symmetric-key NTP
+   authentication. Also, in testing, Meinberg has consistently proven to
+   deliever beter results.
 
 **Of the two options, the Meinberg NTP service for Windows is recommended.**
 
 Regardless, the remainder of this section will discuss how to use the native
-Windows service, simply because it is Windows' native service.  
+Windows service, simply because it is Windows' native service.
 
+However, to use the Meinberg service, or to switch back and forth between it and
+the native Windows service, please see **Appendix 1 - Installing and using the
+Meinberg NTP service for Windows**.
 
-However, to use the Meinberg service, or to switch back and forth between it and the native Windows
-service, please see **Appendix 1 - Installing and using the Meinberg NTP service for Windows**.
-
- The repository's
-[`configTimeSettings.ps1`](../tools/configTimeSettings.ps1) can configure
-W32Time NTP from **Windows PowerShell as Administrator**, using literal IPv4 or
-IPv6 addresses:
-
-
+The repository's [`configTimeSettings.ps1`](../tools/configTimeSettings.ps1) can
+configure W32Time NTP from **Windows PowerShell as Administrator**, using
+literal IPv4 or IPv6 addresses:
 
 Appendix 1 - Installing and using the Meinberg NTP service for Windows
-
-
 
 ```powershell
 .\configTimeSettings.ps1 -set NTP 192.168.7.24 2001:db8::24
@@ -519,11 +527,11 @@ w32tm /query /status /verbose
 
 Run the script from the repository's `tools` directory; use `-help` for its
 backup and restore options. Supply one to four server addresses directly after
-`NTP`, without parameter names. IPv4 and IPv6 addresses can
-be mixed. For link-local IPv6 supply an interface scope
-(for example `%23`, using the adapter's `ifIndex`). The script's second NTP peer
-may be fallback-only; this is **NTP peer fallback**, not PTP-to-NTP failover.
-For restrictive or third-party firewall policy, see
+`NTP`, without parameter names. IPv4 and IPv6 addresses can be mixed. For
+link-local IPv6 supply an interface scope (for example `%23`, using the
+adapter's `ifIndex`). The script's second NTP peer may be fallback-only; this is
+**NTP peer fallback**, not PTP-to-NTP failover. For restrictive or third-party
+firewall policy, see
 [Appendix 2: Windows NTP rules](#windows-ntp-w32time-or-meinberg).
 
 For authenticated NTPv4 or a full `ntpd` implementation, install the
@@ -613,9 +621,8 @@ To return to your prior configuration, run as Administrator:
 .\configTimeSettings.ps1 -restore "<path printed by -set PTP>"
 ```
 
-Alternatively use `-set NTP 192.168.1.24` as above. A manual
-return is necessary after PTP loss, including when the PTP L3 UDP holdover limit
-expires. The
+Alternatively use `-set NTP 192.168.1.24` as above. A manual return is necessary
+after PTP loss, including when the PTP L3 UDP Multicast holdover limit expires. The
 script's restore does not undo third-party firewall changes.
 
 ## macOS: NTP and PTP limitations
@@ -655,13 +662,14 @@ are independent; do not reuse their secrets.
 
 ### NTP server and authenticated clients
 
-In `../main/ESP32TimeServerSettings.h`, set `NTP_AUTHENTICATION_ENABLED=1` and
-choose `NTP_AUTHENTICATION_REQUIRED=0` for mixed signed/unsigned service or `1`
-to reject unsigned requests (including NTPv3) across IPv4, IPv6, and loopback.
-Required mode needs authentication enabled. In the private secrets header
-included by the settings, provision **one to four** unique NTP key IDs
-`1..65535`, each paired with an **exactly 32-character alphanumeric** secret.
-Generate a new secret for each key, for example with:
+In `../main/ESP32TimeServerSettings.h`, set `ntpAuthenticationEnabled = true`
+and choose `ntpAuthenticationRequired = false` for mixed signed/unsigned service
+or `true` to reject unsigned requests (including NTPv3) across IPv4, IPv6, and
+loopback. Required mode needs authentication enabled; if it is not, startup logs
+an error and enables authentication. In the private secrets header included by
+the settings, provision **one to four** unique NTP key IDs `1..65535`, each
+paired with an **exactly 32-character alphanumeric** secret. Generate a new
+secret for each key, for example with:
 
 ```bash
 python -c "import secrets; print(secrets.token_hex(16))"
@@ -703,9 +711,9 @@ identities.
 
 Layer 2 PTP optionally supports the **IEEE 1588-2019 AUTHENTICATION TLV**
 (`0x8009`) with immediate HMAC-SHA256-128. This is different from NTP's
-SHA256-based packet digest. `PTP_L2_AUTHENTICATION_ENABLED=0` gives unsigned
-PTP; with it enabled, `PTP_L2_AUTHENTICATION_REQUIRED=0` accepts unsigned or
-valid signed incoming packets, while `1` requires signed input. A populated
+SHA256-based packet digest. `ptpL2AuthenticationEnabled = false` gives unsigned
+PTP; with it enabled, `ptpL2AuthenticationRequired = false` accepts unsigned or
+valid signed incoming packets, while `true` requires signed input. A populated
 valid key ring makes **all outgoing Layer 2 messages signed even in mixed
 mode**. An enabled, optional but empty ring gives unsigned-only service; an
 invalid ring or failed crypto initialization disables PTP instead of silently
@@ -714,10 +722,11 @@ falling back to unsigned. UDP PTP is always unsigned and unaffected.
 In the private secrets header included by the settings, configure a separate
 `ptp_l2_symmetric_keys` ring with one to four unique IDs `1..4294967295`, each
 with an exactly 32-character alphanumeric ASCII secret. Use a new secret, not
-the NTP key. Keep `PTP_L2_AUTHENTICATION_SPP=1` and
-`PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID=1` unless coordinating another SPP or
-active ID with clients. Deploy the server settings before requiring verification
-on clients. Keys are compiled into firmware, not stored in NVS.
+the NTP key. Keep `ptpL2AuthenticationSpp = 1` and
+`ptpL2AuthenticationActiveKeyId = 1` unless coordinating another SPP or active
+ID with clients. Deploy the server settings before requiring verification on
+clients. Keys are compiled into firmware, not stored in NVS. Over HTTPS, the
+WebUI can change the active key ID live to another key in the running ring.
 
 Generate a new secret for each key, for example with:
 
@@ -814,12 +823,13 @@ trusted timing segment.
 Meinberg's Windows NTP package installs `ntpd` as the **NTP Daemon** service.
 Use it instead of **Windows Time** (`w32time`) to discipline the PC clock; do
 not run both services as clock controllers. The example below points it at the
-ESP32TimeServer on `192.168.1.24`. Replace that address with your server's stable
-IP address.
+ESP32TimeServer on `192.168.1.24`. Replace that address with your server's
+stable IP address.
 
 ### Download and install
 
-1. Download the **current stable NTP package for Windows with IPv6 support** from
+1. Download the **current stable NTP package for Windows with IPv6 support**
+   from
    [Meinberg's official NTP downloads](https://www.meinbergglobal.com/english/sw/ntp.htm).
    Choose the current Windows installer, not the older Windows NT/2000 IPv4-only
    package. Check the published SHA-256 checksum before running the installer.
@@ -834,6 +844,7 @@ IP address.
    If Windows Time is already stopped, the stop command may report that it is
    not running. Do not disable it on a domain-managed PC without checking your
    organization's time policy.
+
 3. Run the downloaded Meinberg installer as Administrator. Choose the NTP
    components and, when prompted for an initial configuration, enter the
    ESP32TimeServer IP as an external NTP server (or choose manual configuration
@@ -866,11 +877,12 @@ IP address.
    On a first installation the service may not yet be running, so `net stop NTP`
    may report that it is stopped. The service name in these commands is `NTP`;
    its display name is **NTP Daemon**.
+
 3. Run `ntpq -p` from the installed NTP `bin` directory (or use the full path to
    `ntpq.exe`). Allow a few polling cycles for `reach` to become nonzero and for
    the ESP32 source to show `*` (selected) with stratum `1`. If it remains
-   unreachable, confirm the address, that the ESP32 has qualified GNSS/PPS,
-   and that NTP traffic can pass. For third-party firewall configuration, see
+   unreachable, confirm the address, that the ESP32 has qualified GNSS/PPS, and
+   that NTP traffic can pass. For third-party firewall configuration, see
    [Appendix 2: Windows NTP rules](#windows-ntp-w32time-or-meinberg); do not add
    broad firewall exceptions here. If symmetric-key authentication is needed,
    follow the [NTP authentication steps](#ntp-server-and-authenticated-clients).

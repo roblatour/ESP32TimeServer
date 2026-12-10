@@ -215,6 +215,9 @@ static struct
     }
 } s_gnss;
 
+// MQTT satellite accounting is always compiled; this fixture runs with MQTT disabled at runtime.
+static void mqtt_note_satellite_count(uint8_t) { assert(false); }
+
 #include "sync_under_test.h"
 
 static void configure_stationary_mode_under_test(bool &first_sync)

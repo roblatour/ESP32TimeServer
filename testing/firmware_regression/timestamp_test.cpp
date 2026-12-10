@@ -13,7 +13,11 @@ static int64_t esp_timer_get_time() { return 1000000; }
 #define NTP_HW_TX_TIMESTAMPS 1
 using esp_err_t = int;
 using esp_eth_handle_t = void *;
-struct eth_mac_time_t { uint32_t seconds; uint32_t nanoseconds; };
+struct eth_mac_time_t
+{
+    uint32_t seconds;
+    uint32_t nanoseconds;
+};
 static constexpr int ESP_OK = 0, ESP_ERR_NO_MEM = 1, ESP_ERR_INVALID_STATE = 2, ESP_ERR_TIMEOUT = 3;
 static constexpr int CLOCK_PTP_SYSTEM = 42;
 static constexpr uint64_t NTP_EPOCH_OFFSET = 2208988800ULL;
@@ -144,7 +148,7 @@ int main()
     assert(transmit_with_hw_timestamp(nullptr, frame, sizeof(frame), &tx) == ESP_ERR_INVALID_STATE);
     assert(s_hw_transmits == calls);
     assert(s_plain_transmits == 0);
-    assert(s_logs == (DEBUG_ENABLED ? 2U : 0U));
+    assert(s_logs == (debugEnabled ? 2U : 0U));
     for (const int8_t change : {int8_t{1}, int8_t{-1}})
     {
         const timescale::LeapSeconds leap{true, 37, change, 1893456000, esp_timer_get_time()};

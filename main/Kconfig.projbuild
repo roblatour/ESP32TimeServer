@@ -1,0 +1,9 @@
+# The WebUI is always compiled in; webUIEnabled (0, 1 or 2) in
+# ESP32TimeServerSettings.h decides at runtime whether it starts. This hidden symbol has no prompt, so
+# existing sdkconfig files also receive the HTTPS and X.509 support it selects.
+config TIME_SERVER_WEBUI_SUPPORT
+    bool
+    default y
+    select ESP_HTTPS_SERVER_ENABLE
+    select MBEDTLS_X509_CREATE_C
+    select MBEDTLS_X509_CRT_WRITE_C

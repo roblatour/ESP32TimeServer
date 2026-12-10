@@ -29,6 +29,7 @@ struct Datagram
     size_t length = 0;
     bool ipv6 = false;
     uint16_t port = 0;
+    uint8_t source_ip[16]{};
 };
 
 // Only this multicast profile is intercepted. Other UDP traffic remains owned by lwIP.
@@ -65,7 +66,8 @@ inline ptp::MessageKind decode(const uint8_t *frame, size_t length, uint8_t doma
          net_packet::fold(net_packet::udp_sum(ip + (ipv6 ? 8 : 12), ip + (ipv6 ? 24 : 16),
                                              ipv6 ? 16 : 4, udp, udp_length)) != 0xffff))
         return ptp::MessageKind::Invalid;
-    datagram = {udp + 8, udp_length - 8, ipv6, port};
+    datagram = {udp + 8, udp_length - 8, ipv6, port, {}};
+    std::memcpy(datagram.source_ip, ip + (ipv6 ? 8 : 12), ipv6 ? 16 : 4);
     const auto kind = ptp::parse_message(datagram.message, datagram.length, domain, identity, parsed);
     if ((kind == ptp::MessageKind::DelayRequest && port != EVENT_PORT) ||
         (kind == ptp::MessageKind::Announce && port != GENERAL_PORT))

@@ -19,6 +19,8 @@ static constexpr EventBits_t ETH_CONNECTED_BIT = 1, ETH_GOT_IP_BIT = 2, ETH_GOT_
 static constexpr size_t Ethernet_Transport_Recovery_Task_Stack_Size = 2409;
 static constexpr const char *TAG = "test";
 static int PreferIPvX = 0;
+static bool L2_ONLY = false;
+static bool IPV6_ENABLED = true;
 static int s_handle = 0;
 static esp_eth_handle_t s_eth_handle = &s_handle;
 static void *s_eth_netif = &s_handle;
@@ -27,6 +29,10 @@ static int s_net_event_group = 3;
 static std::atomic<bool> s_ethernet_connected{true}, s_ethernet_recovery_in_progress{false};
 static std::atomic<bool> s_hardware_ntp_accepting{true}, s_ptp_clock_ready{true}, s_ptp_comp_valid{true};
 static std::atomic<bool> s_ipv4_ever_acquired{true};
+static std::atomic<bool> s_ptp_l2_tx_healthy{false}, s_ptp_l2_rx_healthy{false};
+static std::atomic<bool> s_ptp_l2_worker_ready{false}, s_ptp_l3_udp_worker_ready{false};
+static unsigned s_ptp_invalidations = 0;
+static void ptp_invalidate_service() { ++s_ptp_invalidations; }
 static std::atomic<uint32_t> s_ethernet_rx_frames{0};
 static int64_t s_now_us = 100000000;
 static EventBits_t s_bits = ETH_CONNECTED_BIT | ETH_GOT_IP_BIT;
@@ -86,11 +92,31 @@ static esp_err_t esp_eth_start(esp_eth_handle_t)
     s_ethernet_connected = (s_bits & ETH_CONNECTED_BIT) != 0;
     return s_start_result;
 }
-struct esp_eth_mac_t {};
+static constexpr uint8_t PTP_L2_MULTICAST_MAC[6] = {0x01, 0x1B, 0x19, 0x00, 0x00, 0x00};
+namespace ptp_l3_udp
+{
+static constexpr uint8_t IPV6_ALL_NODES_MAC[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0x01};
+}
+static unsigned s_l2_filters = 0, s_l3_filters = 0, s_filter_removals = 0;
+struct esp_eth_mac_t
+{
+    esp_err_t (*add_mac_filter)(esp_eth_mac_t *, uint8_t *);
+    esp_err_t (*rm_mac_filter)(esp_eth_mac_t *, uint8_t *);
+};
+static esp_err_t add_filter(esp_eth_mac_t *, uint8_t *address)
+{
+    ++(address == PTP_L2_MULTICAST_MAC ? s_l2_filters : s_l3_filters);
+    return ESP_OK;
+}
+static esp_err_t remove_filter(esp_eth_mac_t *, uint8_t *)
+{
+    ++s_filter_removals;
+    return ESP_OK;
+}
 struct eth_mac_ptp_config_t {};
 struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
 #define ETH_MAC_ESP_PTP_DEFAULT_CONFIG() eth_mac_ptp_config_t{}
-static esp_eth_mac_t s_mac;
+static esp_eth_mac_t s_mac{add_filter, remove_filter};
 static esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac) { *mac = &s_mac; return ESP_OK; }
 static esp_err_t esp_eth_mac_ptp_enable(esp_eth_mac_t *, const eth_mac_ptp_config_t *) { return s_ptp_result; }
 static esp_err_t esp_eth_mac_enable_ts4all(esp_eth_mac_t *, bool) { return ESP_OK; }
@@ -158,6 +184,11 @@ static void reset()
     s_active_mac_reports = 0;
     s_active_mac_report_result = ESP_OK;
     PreferIPvX = 0;
+    IPV6_ENABLED = true;
+    ptpL2ServerEnabled = ptpL3ServerEnabled = false;
+    s_ptp_l2_worker_ready = s_ptp_l3_udp_worker_ready = false;
+    s_l2_filters = s_l3_filters = s_filter_removals = s_ptp_invalidations = 0;
+    s_ptp_l2_tx_healthy = s_ptp_l2_rx_healthy = false;
 }
 int main()
 {
@@ -178,6 +209,19 @@ int main()
     assert(restart_ethernet_transport() == ethernet_recovery_result_t::recovered);
     assert(s_active_mac_reports == 1);
     assert(!s_ethernet_recovery_in_progress && s_hardware_ntp_accepting);
+    assert(s_ptp_invalidations == 1 && s_l2_filters == 0 && s_l3_filters == 0 && s_filter_removals == 0);
+    // Prepared services need their filters restored even while disabled, for a later live enable.
+    reset();
+    s_ptp_l2_worker_ready = s_ptp_l3_udp_worker_ready = true;
+    assert(restart_ethernet_transport() == ethernet_recovery_result_t::recovered);
+    assert(s_l2_filters == 1 && s_l3_filters == 1 && s_filter_removals == 2);
+    assert(s_ptp_l2_tx_healthy && s_ptp_l2_rx_healthy);
+    reset();
+    ptpL3ServerEnabled = true;
+    s_ptp_l3_udp_worker_ready = true;
+    IPV6_ENABLED = false;
+    assert(restart_ethernet_transport() == ethernet_recovery_result_t::recovered);
+    assert(s_l2_filters == 0 && s_l3_filters == 0 && s_filter_removals == 0);
     reset();
     s_active_mac_report_result = ESP_FAIL;
     assert(restart_ethernet_transport() == ethernet_recovery_result_t::driver_failed);

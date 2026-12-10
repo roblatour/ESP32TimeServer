@@ -16,5 +16,6 @@ struct native_ote_callbacks_t
     void (*success)();
 };
 
-// Call once after Ethernet is initialized. Callbacks run on the HTTP server task.
+// Called by the OTE service owner after Ethernet is initialized. Callbacks run on the HTTP server task.
 esp_err_t native_ote_start(esp_netif_t *netif, const native_ote_callbacks_t &callbacks);
+esp_err_t native_ote_stop();

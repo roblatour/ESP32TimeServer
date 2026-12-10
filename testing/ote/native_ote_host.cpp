@@ -33,6 +33,8 @@ static httpd_req_t fresh_request()
     fake = FakeState{};
     s_server = nullptr;
     s_boot_selected = false;
+    webui::ote_settings.enabled = true;
+    std::memcpy(webui::ote_settings.password.data(), OTEPassword, sizeof(OTEPassword));
     s_callbacks = {progress_callback, failure_callback, success_callback};
     fake.description.magic_word = ESP_APP_DESC_MAGIC_WORD;
     std::memcpy(fake.description.project_name, "TimeServer", sizeof("TimeServer"));
@@ -323,6 +325,31 @@ static void startup_and_mdns()
     CHECK(fake.stops == 1 && s_server == nullptr);
 }
 
+static void live_settings()
+{
+    auto request = fresh_request();
+    webui::ote_settings.enabled = false;
+    CHECK(open_session(nullptr, 7) == ESP_FAIL);
+    CHECK(upload_handler(&request) == ESP_FAIL && request.status.find("401") == 0);
+    CHECK(fake.begin_count == 0);
+    webui::ote_settings.enabled = true;
+    std::memcpy(webui::ote_settings.password.data(), "replacement-password", sizeof("replacement-password"));
+    CHECK(!is_authenticated(&request));
+    request.headers["Authorization"] = "Bearer replacement-password";
+    CHECK(is_authenticated(&request));
+    webui::ote_settings.password.fill('\0');
+    CHECK(!is_authenticated(&request) && open_session(nullptr, 7) == ESP_FAIL);
+    char bytes[1];
+    CHECK(receive_bytes(&request, bytes, 1, 300000000) == ESP_ERR_INVALID_STATE);
+    request = fresh_request();
+    esp_netif_t netif;
+    CHECK(native_ote_start(&netif, s_callbacks) == ESP_OK);
+    s_boot_selected = true;
+    CHECK(native_ote_stop() == ESP_OK && s_server == nullptr && fake.stops == 1);
+    CHECK(native_ote_start(&netif, s_callbacks) == ESP_OK && s_boot_selected);
+    CHECK(native_ote_stop() == ESP_OK);
+}
+
 int main()
 {
     const std::pair<const char *, std::function<void()>> tests[] = {
@@ -333,6 +360,7 @@ int main()
         {"deadlines and sockets", deadlines_and_socket_failures},
         {"address family gating", address_family_rules},
         {"startup and mDNS", startup_and_mdns},
+        {"live OTE policy and password", live_settings},
     };
     try
     {
@@ -341,7 +369,7 @@ int main()
             test.second();
             std::cout << "PASS " << test.first << '\n';
         }
-        std::cout << "7 groups passed; PreferIPvX=" << PreferIPvX << '\n';
+        std::cout << "8 groups passed; PreferIPvX=" << PreferIPvX << '\n';
         return 0;
     }
     catch (const std::exception &error)

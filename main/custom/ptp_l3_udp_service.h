@@ -5,11 +5,13 @@ struct ptp_l3_udp_received_t
 {
     uint8_t message[64];
     uint8_t mac[6];
+    uint8_t source_ip[16];
     uint8_t length;
     uint8_t family;
     eth_mac_time_t timestamp;
     uint32_t generation;
     uint32_t network_generation;
+    uint32_t service_generation;
 };
 
 struct ptp_l3_udp_family_t
@@ -23,9 +25,9 @@ struct ptp_l3_udp_family_t
     int64_t last_sync_us = 0;
     int64_t last_announce_us = 0;
     int64_t retry_us = 0;
-    ptp::MasterSelection<PTP_L3_UDP_FOREIGN_MASTER_CAPACITY> selection{
-        PTP_L3_UDP_MASTER_SELECTION_ENABLED != 0, PTP_L3_UDP_FOREIGN_ANNOUNCE_TIMEOUT_SECONDS * 1000000LL,
-        2000000LL << PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL};
+    ptp::MasterSelection<ptpL3UdpForeignMasterCapacity> selection{
+        ptpL3UdpMasterSelectionEnabled, ptpL3UdpForeignAnnounceTimeoutSeconds * 1000000LL,
+        2000000LL << ptpL3UdpLogAnnounceInterval};
 };
 
 static ptp_l3_udp_family_t s_ptp_l3_udp_families[2];
@@ -33,6 +35,15 @@ static QueueHandle_t s_ptp_l3_udp_queue = nullptr;
 static std::atomic<bool> s_ptp_l3_udp_worker_ready{false};
 static std::atomic<bool> s_ptp_l3_udp_timestamp_fault{false};
 static std::atomic<uint32_t> s_ptp_l3_udp_network_generation[2]{};
+static std::atomic<uint32_t> s_ptp_l3_udp_policy_generation{0};
+
+static bool ptp_l3_udp_policy_current()
+{
+    const uint32_t generation = s_ptp_l3_udp_policy_generation.load(std::memory_order_acquire);
+    return !webui::ptp_policy_update_in_progress(webui::ptp_l3_service) && ptpL3ServerEnabled &&
+           generation == webui::service_generation(webui::ptp_l3_service) &&
+           !webui::ptp_policy_update_in_progress(webui::ptp_l3_service);
+}
 
 static void ptp_l3_udp_clear_followers(unsigned family)
 {
@@ -44,10 +55,15 @@ static void ptp_l3_udp_clear_followers(unsigned family)
 static ptp::MasterDataset ptp_l3_udp_dataset()
 {
     ptp::MasterDataset dataset{};
-    dataset.priority1 = PTP_L3_UDP_PRIORITY1;
-    dataset.priority2 = PTP_L3_UDP_PRIORITY2;
+    dataset.priority1 = static_cast<uint8_t>(ptpL3UdpPriority1);
+    dataset.priority2 = static_cast<uint8_t>(ptpL3UdpPriority2);
     memcpy(dataset.identity, s_ptp_identity, sizeof(dataset.identity));
     return dataset;
+}
+
+static uint8_t ptp_l3_udp_domain()
+{
+    return static_cast<uint8_t>(ptpL3UdpDomain);
 }
 
 static void ptp_l3_udp_close(ptp_l3_udp_family_t &state)
@@ -66,7 +82,7 @@ static void ptp_l3_udp_close(ptp_l3_udp_family_t &state)
 
 static bool ptp_l3_udp_source(unsigned family, uint8_t *source)
 {
-    if (!s_ethernet_connected.load(std::memory_order_acquire) ||
+    if (!ptpL3ServerEnabled || !s_ethernet_connected.load(std::memory_order_acquire) ||
         s_ethernet_recovery_in_progress.load(std::memory_order_acquire) || s_eth_netif == nullptr)
         return false;
     if (family == 0)
@@ -138,13 +154,16 @@ static bool ptp_l3_udp_open(unsigned family, ptp_l3_udp_family_t &state)
 
 static bool ptp_l3_udp_receive_frame(const uint8_t *frame, uint32_t length, const eth_mac_time_t *timestamp)
 {
-    if (!s_ptp_l3_udp_worker_ready.load(std::memory_order_acquire))
+    if (!ptpL3ServerEnabled || !s_ptp_l3_udp_worker_ready.load(std::memory_order_acquire))
         return false;
+    const uint32_t service_generation = webui::service_generation(webui::ptp_l3_service);
     ptp_l3_udp::Datagram datagram{};
     ptp::ParsedMessage parsed{};
-    const auto kind = ptp_l3_udp::decode(frame, length, PTP_L3_UDP_DOMAIN, s_ptp_identity, datagram, parsed);
+    const auto kind = ptp_l3_udp::decode(frame, length, ptp_l3_udp_domain(), s_ptp_identity, datagram, parsed);
     if (kind == ptp::MessageKind::Ignored && datagram.message == nullptr)
         return false;
+    if (webui::ptp_policy_update_in_progress(webui::ptp_l3_service))
+        return true;
     if ((datagram.ipv6 && !IPV6_ENABLED) || (!datagram.ipv6 && !IPV4_ENABLED))
         return true;
     if (kind == ptp::MessageKind::Invalid)
@@ -161,12 +180,17 @@ static bool ptp_l3_udp_receive_frame(const uint8_t *frame, uint32_t length, cons
     ptp_l3_udp_received_t received{};
     memcpy(received.message, datagram.message, datagram.length);
     memcpy(received.mac, frame + 6, 6);
+    memcpy(received.source_ip, datagram.source_ip, sizeof(received.source_ip));
     received.length = static_cast<uint8_t>(datagram.length);
     received.family = datagram.ipv6 ? 1 : 0;
     received.generation = generation;
+    received.service_generation = service_generation;
     received.network_generation = s_ptp_l3_udp_network_generation[received.family].load(std::memory_order_acquire);
     if (timestamp != nullptr)
         received.timestamp = *timestamp;
+    if (webui::ptp_policy_update_in_progress(webui::ptp_l3_service) ||
+        service_generation != webui::service_generation(webui::ptp_l3_service))
+        return true;
     if (xQueueSend(s_ptp_l3_udp_queue, &received, 0) != pdTRUE)
         s_ptp_queue_drops.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -175,28 +199,33 @@ static bool ptp_l3_udp_receive_frame(const uint8_t *frame, uint32_t length, cons
 static bool ptp_l3_udp_transmit(unsigned family, const uint8_t *message, size_t length, eth_mac_time_t *timestamp = nullptr)
 {
     auto &state = s_ptp_l3_udp_families[family];
+    if (!ptp_l3_udp_policy_current() || length < 34 || message[4] != ptp_l3_udp_domain())
+        return false;
     uint8_t frame[ptp_l3_udp::MAX_FRAME_SIZE]{};
     const size_t frame_length = ptp_l3_udp::encapsulate(frame, sizeof(frame), s_ptp_source_mac, state.source,
-                                                       family != 0, message, length);
+                                                        family != 0, message, length);
     if (frame_length == 0)
     {
         ESP_LOGE(TAG, "Invalid PTP UDP transmit frame");
         return false;
     }
-    return state.ready && ptp_transmit_raw(frame, static_cast<uint32_t>(frame_length), timestamp);
+    return ptp_l3_udp_policy_current() && state.ready &&
+           ptp_transmit_raw(frame, static_cast<uint32_t>(frame_length), timestamp, ptp_l3_udp_policy_current);
 }
 
 static bool ptp_l3_udp_qualified(unsigned family, int64_t now_us)
 {
     const auto &state = s_ptp_l3_udp_families[family];
-    return state.ready && state.healthy && ptp_time_qualified(ptpL3UdpHoldoverDurationUs) &&
+    return ptp_l3_udp_policy_current() && state.ready && state.healthy && ptp_time_qualified(ptpL3UdpHoldoverDurationUs) &&
            s_ptp_l3_udp_families[family].selection.role(now_us) == ptp::SelectionRole::Master;
 }
 
 static void ptp_l3_udp_build_message(uint8_t *message, uint8_t type, uint16_t sequence, uint16_t size, unsigned family)
 {
-    ptp_build_message(message, type, sequence, size, PTP_L3_UDP_DOMAIN, PTP_L3_UDP_LOG_SYNC_INTERVAL,
-                      PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL, ptp_l3_udp_dataset(), false);
+    const auto sync_log = static_cast<int8_t>(ptpL3UdpLogSyncInterval);
+    const auto announce_log = static_cast<int8_t>(ptpL3UdpLogAnnounceInterval);
+    ptp_build_message(message, type, sequence, size, ptp_l3_udp_domain(), sync_log,
+                      announce_log, ptp_l3_udp_dataset(), false);
     ptp_write_u16(message + 28, static_cast<uint16_t>(family + 2));
     if (type == 9)
         message[33] = 0; // E2E logMinDelayReqInterval: one second.
@@ -205,12 +234,24 @@ static void ptp_l3_udp_build_message(uint8_t *message, uint8_t type, uint16_t se
 static void ptp_l3_udp_service_task(void *)
 {
     uint32_t last_generation = UINT32_MAX;
+    uint32_t last_service_generation = UINT32_MAX;
     for (;;)
     {
         ptp_l3_udp_received_t received{};
         const bool available = xQueueReceive(s_ptp_l3_udp_queue, &received, pdMS_TO_TICKS(20)) == pdTRUE;
         const int64_t now_us = esp_timer_get_time();
         const uint32_t generation = s_ptp_clock_generation.load(std::memory_order_acquire);
+        const uint32_t service_generation = webui::service_generation(webui::ptp_l3_service);
+        if (webui::ptp_policy_update_in_progress(webui::ptp_l3_service))
+            continue;
+        const int64_t follower_timeout_us = ptpL3UdpFollowerTimeoutSeconds * 1000000LL;
+        const int64_t sync_interval_us = 1000000LL << ptpL3UdpLogSyncInterval;
+        const int64_t announce_interval_us = 1000000LL << ptpL3UdpLogAnnounceInterval;
+        const int64_t foreign_timeout_us = ptpL3UdpForeignAnnounceTimeoutSeconds * 1000000LL;
+        const bool ranked = ptpL3UdpMasterSelectionEnabled;
+        if (webui::ptp_policy_update_in_progress(webui::ptp_l3_service) ||
+            service_generation != webui::service_generation(webui::ptp_l3_service))
+            continue;
         if (generation != last_generation)
             s_ptp_l3_udp_timestamp_fault.store(false, std::memory_order_release);
         bool active = false;
@@ -219,9 +260,11 @@ static void ptp_l3_udp_service_task(void *)
             if (family == 0 ? !IPV4_ENABLED : !IPV6_ENABLED)
                 continue;
             auto &state = s_ptp_l3_udp_families[family];
+            if (service_generation != last_service_generation)
+                state.selection.configure_before_start(ranked, foreign_timeout_us, 2 * announce_interval_us);
             uint8_t source[16]{};
             const bool source_ready = ptp_l3_udp_source(family, source);
-            if (generation != last_generation || !source_ready ||
+            if (generation != last_generation || service_generation != last_service_generation || !source_ready ||
                 memcmp(source, state.source, family == 0 ? 4 : 16) != 0)
             {
                 s_ptp_l3_udp_network_generation[family].fetch_add(1, std::memory_order_acq_rel);
@@ -235,12 +278,15 @@ static void ptp_l3_udp_service_task(void *)
                 state.retry_us = now_us + 5000000LL;
                 ptp_l3_udp_open(family, state);
             }
+            s_ptp_l3_udp_policy_generation.store(service_generation, std::memory_order_release);
             if (available && received.family == family && received.generation == generation && state.ready &&
+                ptp_l3_udp_policy_current() &&
+                received.service_generation == service_generation &&
                 received.network_generation == s_ptp_l3_udp_network_generation[family].load(std::memory_order_acquire))
             {
                 ptp::ParsedMessage parsed{};
-                const auto kind = ptp::parse_message(received.message, received.length, PTP_L3_UDP_DOMAIN, s_ptp_identity, parsed);
-                if (kind == ptp::MessageKind::Announce)
+                const auto kind = ptp::parse_message(received.message, received.length, ptp_l3_udp_domain(), s_ptp_identity, parsed);
+                if (kind == ptp::MessageKind::Announce && ptp_l3_udp_policy_current())
                     state.selection.observe(parsed.announce_dataset, parsed.source_port_identity, parsed.sequence_id,
                                             parsed.log_announce_interval, now_us);
                 else if (kind == ptp::MessageKind::DelayRequest)
@@ -249,7 +295,8 @@ static void ptp_l3_udp_service_task(void *)
                     if (!timestamp_is_valid(&received.timestamp))
                     {
                         s_ptp_rx_timestamp_misses.fetch_add(1, std::memory_order_relaxed);
-                        state.healthy = false;
+                        if (ptpL3ServerEnabled && service_generation == webui::service_generation(webui::ptp_l3_service))
+                            state.healthy = false;
                     }
                     else if (ptp_l3_udp_qualified(family, now_us))
                     {
@@ -266,13 +313,15 @@ static void ptp_l3_udp_service_task(void *)
                                 {
                                     s_ptp_delay_responses.fetch_add(1, std::memory_order_relaxed);
                                     portENTER_CRITICAL(&s_ptp_followers_mux);
-                                    if (generation == s_ptp_clock_generation.load(std::memory_order_acquire))
+                                    if (generation == s_ptp_clock_generation.load(std::memory_order_acquire) &&
+                                        ptp_l3_udp_policy_current())
                                         s_ptp_followers.observe(parsed.domain, parsed.source_port_identity, now_us, received.mac,
-                                            static_cast<uint8_t>(family + 1), PTP_L3_UDP_FOLLOWER_TIMEOUT_SECONDS * 1000000LL,
-                                            PTP_L3_UDP_FOLLOWER_CAPACITY);
+                                                                static_cast<uint8_t>(family + 1), follower_timeout_us,
+                                                                ptpL3UdpFollowerCapacity, received.source_ip, family == 0 ? 4 : 16);
                                     portEXIT_CRITICAL(&s_ptp_followers_mux);
                                 }
-                                else
+                                else if (ptpL3ServerEnabled &&
+                                         service_generation == webui::service_generation(webui::ptp_l3_service))
                                     state.healthy = false;
                             }
                         }
@@ -280,7 +329,7 @@ static void ptp_l3_udp_service_task(void *)
                 }
             }
             bool qualified = ptp_l3_udp_qualified(family, now_us);
-            if (qualified && now_us - state.last_sync_us >= (1000000LL << PTP_L3_UDP_LOG_SYNC_INTERVAL))
+            if (qualified && now_us - state.last_sync_us >= sync_interval_us)
             {
                 ptp_clock_lock_t lock;
                 if (lock.locked && ptp_l3_udp_qualified(family, esp_timer_get_time()) &&
@@ -297,7 +346,7 @@ static void ptp_l3_udp_service_task(void *)
                     if (sent && timestamp_is_valid(&egress) && clock_gettime(CLOCK_PTP_SYSTEM, &raw) == 0)
                     {
                         const int64_t age_ns = static_cast<int64_t>(raw.tv_sec) * 1000000000LL + raw.tv_nsec -
-                            (static_cast<int64_t>(egress.seconds) * 1000000000LL + egress.nanoseconds);
+                                               (static_cast<int64_t>(egress.seconds) * 1000000000LL + egress.nanoseconds);
                         recent = age_ns > -2000000LL && age_ns < 100000000LL;
                     }
                     ptp_l3_udp_build_message(message, 8, sequence, 44, family);
@@ -305,14 +354,17 @@ static void ptp_l3_udp_service_task(void *)
                         !ptp_l3_udp_qualified(family, esp_timer_get_time()) ||
                         !ptp_write_timestamp(message + 34, egress) || !ptp_l3_udp_transmit(family, message, 44))
                     {
-                        s_ptp_tx_timestamp_misses.fetch_add(1, std::memory_order_relaxed);
-                        state.healthy = false;
+                        if (ptpL3ServerEnabled && service_generation == webui::service_generation(webui::ptp_l3_service))
+                        {
+                            s_ptp_tx_timestamp_misses.fetch_add(1, std::memory_order_relaxed);
+                            state.healthy = false;
+                        }
                     }
                     state.last_sync_us = now_us;
                 }
             }
             if (qualified && state.healthy &&
-                now_us - state.last_announce_us >= (1000000LL << PTP_L3_UDP_LOG_ANNOUNCE_INTERVAL))
+                now_us - state.last_announce_us >= announce_interval_us)
             {
                 ptp_clock_lock_t lock;
                 if (lock.locked && ptp_l3_udp_qualified(family, esp_timer_get_time()) &&
@@ -320,7 +372,8 @@ static void ptp_l3_udp_service_task(void *)
                 {
                     uint8_t message[64]{};
                     ptp_l3_udp_build_message(message, 11, state.announce_sequence++, 64, family);
-                    if (!ptp_l3_udp_transmit(family, message, 64))
+                    if (!ptp_l3_udp_transmit(family, message, 64) && ptpL3ServerEnabled &&
+                        service_generation == webui::service_generation(webui::ptp_l3_service))
                         state.healthy = false;
                     state.last_announce_us = now_us;
                 }
@@ -333,21 +386,20 @@ static void ptp_l3_udp_service_task(void *)
             active = active || qualified;
         }
         last_generation = generation;
+        last_service_generation = service_generation;
         if (active)
             s_ptp_service_active.fetch_or(2U, std::memory_order_acq_rel);
         else
             s_ptp_service_active.fetch_and(static_cast<uint8_t>(~2U), std::memory_order_acq_rel);
-#if CALCULATE_STACK_SIZES_ENABLED
-        report_current_task_stack_usage(PTP_L3_UDP_Service);
-#endif
+        if (calculateStackSizesEnabled)
+            report_current_task_stack_usage(PTP_L3_UDP_Service);
+
     }
 }
 
 static bool start_ptp_l3_udp_service()
 {
-#if PTP_L2_SERVER_ENABLED
     if (!s_ptp_l2_worker_ready.load(std::memory_order_acquire))
-#endif
     {
         if (esp_eth_ioctl(s_eth_handle, ETH_CMD_G_MAC_ADDR, s_ptp_source_mac) != ESP_OK)
             return false;
@@ -365,9 +417,14 @@ static bool start_ptp_l3_udp_service()
             mac->add_mac_filter(mac, const_cast<uint8_t *>(ptp_l3_udp::IPV6_ALL_NODES_MAC)) != ESP_OK)
             return false;
     }
-    s_ptp_l3_udp_queue = xQueueCreate(PTP_L3_UDP_REQUEST_QUEUE_DEPTH, sizeof(ptp_l3_udp_received_t));
+    s_ptp_l3_udp_queue = xQueueCreate(ptpL3UdpRequestQueueDepth, sizeof(ptp_l3_udp_received_t));
     if (s_ptp_l3_udp_queue == nullptr)
         return false;
+    for (auto &family : s_ptp_l3_udp_families)
+        family.selection.configure_before_start(ptpL3UdpMasterSelectionEnabled,
+                                                ptpL3UdpForeignAnnounceTimeoutSeconds * 1000000LL,
+                                                2000000LL << ptpL3UdpLogAnnounceInterval);
+    s_ptp_l3_udp_policy_generation.store(webui::service_generation(webui::ptp_l3_service), std::memory_order_release);
     if (xTaskCreatePinnedToCore(ptp_l3_udp_service_task, "ptp_l3_udp", PTP_L3_UDP_Service_Task_Stack_Size,
                                 nullptr, 12, nullptr, 0) != pdPASS)
     {

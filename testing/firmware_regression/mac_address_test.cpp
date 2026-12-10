@@ -15,7 +15,7 @@ static constexpr int ETH_CMD_G_MAC_ADDR = 1;
 static constexpr int ESP_MAC_ETH = 2;
 static constexpr const char *TAG = "mac_test";
 
-#define DEBUG_ENABLED 1
+#define debugEnabled 1
 #define MACAddress s_mac_address_setting
 
 static const char *s_mac_address_setting = "";

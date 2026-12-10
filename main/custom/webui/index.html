@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32TimeServer · Device console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div>
+        <h1>ESP32TimeServer</h1>
+      </div>
+      <div class="masthead-tools">
+        <span class="signal" id="connection" role="status">Connecting</span>
+        <a href="/help">Offline help</a>
+        <button type="button" class="quiet" id="logout" hidden>Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell main" id="main" tabindex="-1">
+    <noscript>
+      <p class="notice" data-tone="warn">Enable JavaScript to use the device console. <a href="/help">Read offline
+          help</a>.</p>
+    </noscript>
+    <p class="notice" data-tone="warn" id="http-warning" hidden>
+      <strong>Unencrypted HTTP.</strong> Passwords and configuration sent on this connection can be read on the network.
+      Use HTTPS when available.
+    </p>
+    <p class="notice" data-tone="warn" id="bypass-warning" hidden>
+      <strong>Login bypass is active.</strong> Use this interface only on a trusted, isolated network.
+    </p>
+    <p class="notice" id="notice" role="status" hidden></p>
+
+    <section class="access" id="access" aria-labelledby="access-title">
+      <div class="access-intro">
+        <p class="eyebrow">Local administration</p>
+        <h2 id="access-title" tabindex="-1">Checking access</h2>
+        <p id="access-copy">Contacting the device to check your session.</p>
+      </div>
+      <form class="auth-form" id="login-form" method="post" action="/api/login" hidden>
+        <label for="login-password">Administrator password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+      <form class="auth-form" id="password-form" method="post" action="/api/password" hidden>
+        <label for="old-password" id="old-password-label">Current password</label>
+        <input id="old-password" name="oldPassword" type="password" autocomplete="current-password" required>
+        <label for="new-password">New password</label>
+        <input id="new-password" name="password" type="password" autocomplete="new-password" required>
+        <label for="repeat-password">Confirm new password</label>
+        <input id="repeat-password" type="password" autocomplete="new-password" required>
+        <button type="submit" class="primary">Change password and sign out</button>
+        <button type="button" class="quiet" id="cancel-password" hidden>Cancel</button>
+      </form>
+      <button type="button" id="retry-session" hidden>Reconnect</button>
+    </section>
+
+    <div id="console" hidden>
+      <div class="tabbar" role="tablist" aria-label="Device console">
+        <button type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="settings-panel"
+          tabindex="-1"><span aria-hidden="true">01</span>Settings</button>
+        <button type="button" role="tab" id="tab-live" aria-selected="true" aria-controls="live-panel"><span
+            aria-hidden="true">02</span>Live Action</button>
+      </div>
+
+      <section id="settings-panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+        <header class="panel-heading">
+          <div>
+            <p class="eyebrow">Configuration</p>
+            <h2>Settings</h2>
+            <p>Stored settings take precedence over firmware defaults. Proposals for change are kept until applied or
+              cancelled.</p>
+          </div>
+          <div class="settings-heading-tools">
+            <a href="#commit-title" id="review-changes" hidden>Review changes</a>
+          </div>
+        </header>
+        <p id="pending" class="notice" data-tone="warn" role="status" hidden>
+          <strong>Restart pending.</strong> One or more stored settings are not in use yet. They take effect after the
+          device restarts.
+        </p>
+        <p id="settings-status" class="notice" role="status" hidden></p>
+        <button type="button" id="retry-settings" hidden>Refresh settings</button>
+        <p class="notice" data-tone="warn" id="certificate-expiry" role="status" hidden>
+          <strong>HTTPS certificate expired.</strong> Check the certificate’s validity dates and consult offline help.
+        </p>
+        <div id="settings-groups">
+          <details class="settings-group" id="security-group" hidden>
+            <summary>
+              <h3 id="security-group-title"><span class="group-num" id="security-group-num"
+                  aria-hidden="true"></span><span id="security-group-name">WebUI</span></h3>
+            </summary>
+            <section class="identity" id="identity" aria-labelledby="identity-title" hidden>
+              <h4 id="identity-title">Web UI Security Self-signed HTTPS Identity</h4>
+              <p id="fingerprint-help">Verify this SHA-256 fingerprint against the device’s trusted setup information. A
+                self-signed certificate is not automatically trusted by your browser.</p>
+              <p class="mono" id="fingerprint"></p>
+              <dl class="values" id="certificate-metadata" hidden></dl>
+            </section>
+            <form class="identity certificate-form" id="certificate-form" method="post" autocomplete="off"
+              aria-labelledby="certificate-form-title" hidden>
+              <h4 id="certificate-form-title">Web UI Security Manage HTTPS Certificate</h4>
+              <p>Select both PEM files to replace the HTTPS identity.<br>Uploading or reverting requires administrator
+                authorization.</p>
+              <div class="certificate-inputs">
+                <div>
+                  <label for="certificate-chain">PEM certificate chain</label>
+                  <input type="file" id="certificate-chain" accept=".pem,.crt,.cer,application/x-pem-file"
+                    aria-describedby="certificate-chain-help" required>
+                  <p id="certificate-chain-help">Leaf certificate first, followed by up to two intermediates. Maximum
+                    4,095 bytes total.</p>
+                </div>
+                <div>
+                  <label for="certificate-key">PEM private key</label>
+                  <input type="file" id="certificate-key" accept=".pem,.key,application/x-pem-file"
+                    aria-describedby="certificate-key-help" required>
+                  <p id="certificate-key-help">Matching unencrypted ECDSA P-256 key. Maximum 767 bytes.</p>
+                </div>
+              </div>
+              <div class="certificate-actions">
+                <button type="submit" class="primary" id="certificate-upload">Upload certificate and key</button>
+                <button type="button" id="certificate-revert">Revert to device self-signed certificate</button>
+              </div>
+              <p class="certificate-status" id="certificate-status" role="status" aria-atomic="true"></p>
+            </form>
+          </details>
+        </div>
+        <section class="commit-panel" id="commit-panel" aria-labelledby="commit-title" hidden>
+          <header>
+            <p class="eyebrow">Configuration changes</p>
+            <h3 id="commit-title" tabindex="-1">Review and commit</h3>
+            <p>All proposals will be applied together.</p>
+            <p>Administrator password confirmation is needed if any proposals require a restart.</p>            
+          </header>
+          <div class="table-wrap draft-recap" id="draft-recap" tabindex="0" role="region"
+            aria-label="Uncommitted proposals" hidden>
+            <table aria-label="Uncommitted proposals">
+              <thead>
+                <tr>
+                  <th scope="col">Entry</th>
+                  <th scope="col">Firmware default</th>
+                  <th scope="col">Stored</th>
+                  <th scope="col">Proposed</th>
+                  <th scope="col">Restart</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p id="draft-summary" role="status" hidden></p>
+          <div class="commit-actions">
+            <button type="button" id="apply-all">Apply all proposals</button>
+            <button type="button" class="quiet" id="discard">Cancel all proposed changes</button>
+            <button type="button" class="destructive" id="restore">Restore all
+              settings to their firmware defaults</button>
+            <button type="button" class="destructive" id="restart">Restart</button>
+          </div>
+        </section>
+        <button type="button" id="change-password" hidden>Change administrator password</button>
+      </section>
+
+      <section id="live-panel" role="tabpanel" aria-labelledby="tab-live" tabindex="0">
+        <header class="panel-heading">
+          <div>
+            <p class="eyebrow">Telemetry</p>
+            <h2>Live Action</h2>
+            <p>Live Action updates are paused when this tab or browser page is hidden.</p>
+          </div>
+          <span class="signal" id="live-status" role="status">Awaiting sample</span>
+        </header>
+        <p class="notice" id="live-message" role="status" hidden></p>
+        <button type="button" id="retry-live" hidden>Reconnect live status</button>
+        <div id="live-readings" hidden>
+          <section class="clock-panel" aria-labelledby="clock-title">
+            <header>
+              <h3 id="clock-title" class="eyebrow live-group-title"><span class="group-num"
+                  aria-hidden="true">01</span>Device date and time</h3>
+              <span class="signal" id="sync"></span>
+            </header>
+            <p class="clock" id="date-time"></p>
+            <dl class="clock-details">
+              <div>
+                <dt id="pps-label" data-current-label="PPS state">PPS state</dt>
+                <dd id="pps-state"></dd>
+              </div>
+              <div>
+                <dt>GNSS satellites</dt>
+                <dd id="satellites"></dd>
+              </div>
+              <div>
+                <dt>Uptime</dt>
+                <dd id="sample"></dd>
+              </div>
+            </dl>
+          </section>
+          <div class="service-grid">
+            <section class="service">
+              <h3 class="live-group-title"><span class="group-num" aria-hidden="true">02</span>NTP</h3>
+              <div id="ntp-readings"></div>
+              <div id="ntp-activity" hidden></div>
+              <p id="ntp-health-tests" hidden></p>
+            </section>
+            <section class="service">
+              <h3 class="live-group-title"><span class="group-num" aria-hidden="true">03</span>PTP L2</h3>
+              <div id="ptpL2-readings"></div>
+              <div id="ptpL2-activity" hidden></div>
+            </section>
+            <section class="service">
+              <h3 class="live-group-title"><span class="group-num" aria-hidden="true">04</span>PTP L3 UDP Multicast</h3>
+              <div id="ptpL3-readings"></div>
+              <div id="ptpL3-activity" hidden></div>
+            </section>
+            <section class="service">
+              <h3 class="live-group-title"><span class="group-num" aria-hidden="true">05</span>MQTT</h3>
+              <div id="mqtt-readings"></div>
+            </section>
+          </div>
+          <section class="history" id="history" aria-labelledby="history-title" hidden>
+            <h3 id="history-title" class="live-group-title"><span class="group-num"
+                aria-hidden="true">06</span>Recent history</h3>
+            <div id="history-data"></div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="shell footer">
+    <span>ESP32TimeServer</span>
+    <a href="https://github.com/roblatour/ESP32TimeServer" target="_blank"
+      rel="noopener noreferrer">https://github.com/roblatour/ESP32TimeServer</a>
+    <span>Local device console</span>
+  </footer>
+
+  <dialog id="confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-copy">
+    <form method="dialog">
+      <p class="eyebrow">Confirm action</p>
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-copy"></p>
+      <p id="confirmation-action" hidden></p>
+      <label id="confirmation-credential" hidden>
+        <span id="confirmation-credential-label">Current administrator password</span>
+        <input id="confirmation-password" type="password" autocomplete="current-password">
+      </label>
+      <div class="dialog-actions">
+        <button value="yes">Continue</button>
+        <button value="no" formnovalidate autofocus>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+
+</html>

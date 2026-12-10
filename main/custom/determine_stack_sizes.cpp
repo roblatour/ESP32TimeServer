@@ -6,13 +6,12 @@
 
 #include "determine_stack_sizes.h"
 
-#if CALCULATE_STACK_SIZES_ENABLED
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-static const char *TAG = "main_cpp";
+    static const char *TAG = "main_cpp";
 
 static size_t Highest_Ethernet_Transport_Recovery_Task_Stack_Size = 0;
 static size_t Highest_GNSS_Recovery_Task_Stack_Size = 0;
@@ -24,12 +23,8 @@ static size_t Highest_NTP_Cache_Purge_Task_Stack_Size = 0;
 static size_t Highest_NTP_Server_Task_Stack_Size = 0;
 static size_t Highest_OTE_Service_Task_Stack_Size = 0;
 static size_t Highest_PPS_Discipline_Task_Stack_Size = 0;
-#if PTP_L2_SERVER_ENABLED
 static size_t Highest_PTP_L2_Service_Task_Stack_Size = 0;
-#endif
-#if PTP_L3_SERVER_ENABLED
 static size_t Highest_PTP_L3_UDP_Service_Task_Stack_Size = 0;
-#endif
 
 static SemaphoreHandle_t s_task_stack_usage_mutex = nullptr;
 
@@ -92,18 +87,14 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
         task_name = "pps_discipline_task";
         allocated_bytes = PPS_Discipline_Task_Stack_Size;
         break;
-#if PTP_L2_SERVER_ENABLED
     case PTP_L2_Service:
         task_name = "ptp_service_task";
         allocated_bytes = PTP_L2_Service_Task_Stack_Size;
         break;
-#endif
-#if PTP_L3_SERVER_ENABLED
     case PTP_L3_UDP_Service:
         task_name = "ptp_l3_udp_service_task";
         allocated_bytes = PTP_L3_UDP_Service_Task_Stack_Size;
         break;
-#endif
     default:
         task_name = "unknown_task";
         break;
@@ -201,7 +192,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
             highest_value_changed = true;
         }
         break;
-#if PTP_L2_SERVER_ENABLED
     case PTP_L2_Service:
         if (curent_suggestion > Highest_PTP_L2_Service_Task_Stack_Size)
         {
@@ -209,8 +199,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
             highest_value_changed = true;
         }
         break;
-#endif
-#if PTP_L3_SERVER_ENABLED
     case PTP_L3_UDP_Service:
         if (curent_suggestion > Highest_PTP_L3_UDP_Service_Task_Stack_Size)
         {
@@ -218,7 +206,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
             highest_value_changed = true;
         }
         break;
-#endif
     default:
         break;
     }
@@ -228,16 +215,12 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
     if (highest_value_changed)
     {
         ESP_LOGI(TAG, "Suggested updated task stack sizes:");
-#if PTP_L3_SERVER_ENABLED
         ESP_LOGI(TAG, "PTP UDP service stack: suggested=%u allocated=%u",
                  static_cast<unsigned>(Highest_PTP_L3_UDP_Service_Task_Stack_Size),
                  static_cast<unsigned>(PTP_L3_UDP_Service_Task_Stack_Size));
-#endif
-#if PTP_L2_SERVER_ENABLED
         ESP_LOGI(TAG, "PTP service stack: suggested=%u allocated=%u",
                  static_cast<unsigned>(Highest_PTP_L2_Service_Task_Stack_Size),
                  static_cast<unsigned>(PTP_L2_Service_Task_Stack_Size));
-#endif
         ESP_LOGI(TAG, " ");
 
         if (Highest_Ethernet_Transport_Recovery_Task_Stack_Size > Ethernet_Transport_Recovery_Task_Stack_Size)
@@ -295,5 +278,3 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
 
     xSemaphoreGive(s_task_stack_usage_mutex);
 }
-
-#endif

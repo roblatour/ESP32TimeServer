@@ -13,9 +13,11 @@ const entry = entries.find(e => path.resolve(e.file) === path.join(root, "main",
 if (!entry) throw new Error("main.cpp compilation command not found");
 const oteEntry = entries.find(e => path.resolve(e.file) === path.join(root, "main", "custom", "native_ote.cpp"));
 if (!oteEntry) throw new Error("native_ote.cpp compilation command not found");
+const webuiEntry = entries.find(e => path.resolve(e.file) === path.join(root, "main", "custom", "webui", "webui.cpp"));
 const space = entry.command.indexOf(" ");
 const compiler = entry.command.slice(0, space);
 const options = entry.command.slice(space + 1).replace(/ -o .+$/, "") + ` -I${quoted(__dirname)}`;
+const copiedCustomIncludes = `-iquote ${quoted(path.join(root, "main", "custom"))}`;
 const source = fs.readFileSync(path.join(root, "main", "main.cpp"), "utf8");
 const settingsTemplate = fs.readFileSync(path.join(root, "main", "DoNotPublish",
   "ESP32TimeServerSettings - Github.h"), "utf8");
@@ -36,242 +38,231 @@ const diagnosticHeaders = Object.fromEntries(diagnosticNames.map(name => [
   name, fs.readFileSync(path.join(root, "main", "custom", `${name}.h`), "utf8")
 ]));
 const variants = [
+  ...(webuiEntry ? [
+    {
+      name: "webui-all-transports", flags: {
+        ntpServerEnabled: true, ptpL2ServerEnabled: true, ptpL3ServerEnabled: true,
+        mqttEnabled: true, oteUpdatesEnabled: true, lcdEnabled: true
+      }, webui: true
+    },
+    {
+      name: "webui-ntp-without-mqtt-nmea", flags: {
+        ntpServerEnabled: true, ptpL2ServerEnabled: false, ptpL3ServerEnabled: false,
+        mqttEnabled: false, oteUpdatesEnabled: false, ubloxCompliantGnssReceiverEnabled: false,
+        lcdEnabled: false
+      }, webui: true
+    },
+    {
+      name: "webui-no-ip", preferIPvX: 7, flags: {
+        ntpServerEnabled: false, ptpL2ServerEnabled: true, ptpL3ServerEnabled: false,
+        mqttEnabled: false, oteUpdatesEnabled: false
+      }, webui: true
+    },
+  ] : []),
   ...[0, 1, 2, 4, 6, 8, 9].flatMap(preferIPvX => [
     {
       name: `udp-only-ip-${preferIPvX}`, preferIPvX, flags: {
-        NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 0, PTP_L3_SERVER_ENABLED: 1,
-        MQTT_ENABLED: 0, OTE_UPDATES_ENABLED: 0, STARTUP_HEALTH_TEST_ENABLED: 1,
+        ntpServerEnabled: false, ptpL2ServerEnabled: false, ptpL3ServerEnabled: true,
+        mqttEnabled: false, oteUpdatesEnabled: false, STARTUP_HEALTH_TEST_ENABLED: 1,
         CALCULATE_STACK_SIZES_ENABLED: 1
       }
     },
     {
       name: `all-transports-ip-${preferIPvX}`, preferIPvX, flags: {
-        NTP_SERVER_ENABLED: 1, PTP_L2_SERVER_ENABLED: 1, PTP_L3_SERVER_ENABLED: 1
+        ntpServerEnabled: true, ptpL2ServerEnabled: true, ptpL3ServerEnabled: true
       }
     }
   ]),
-  { name: "ntp-udp", flags: { PTP_L2_SERVER_ENABLED: 0, PTP_L3_SERVER_ENABLED: 1 } },
+  { name: "ntp-udp", flags: { ptpL2ServerEnabled: false, ptpL3ServerEnabled: true } },
   {
     name: "udp-independent-of-l2-auth", flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 0, PTP_L3_SERVER_ENABLED: 1,
-      PTP_L2_AUTHENTICATION_ENABLED: 0, PTP_L2_AUTHENTICATION_REQUIRED: 1
+      ntpServerEnabled: false, ptpL2ServerEnabled: false, ptpL3ServerEnabled: true,
+      ptpL2AuthenticationEnabled: false, ptpL2AuthenticationRequired: true
     }
   },
-  { name: "l2-udp", flags: { NTP_SERVER_ENABLED: 0, PTP_L3_SERVER_ENABLED: 1 } },
+  { name: "l2-udp", flags: { ntpServerEnabled: false, ptpL3ServerEnabled: true } },
+  // Time-service settings are runtime variables: invalid initial values compile and are corrected at startup.
   {
-    name: "udp-l2-only-mode-rejected", preferIPvX: 7,
+    name: "l2-only-mode-runtime-corrected", preferIPvX: 7,
     flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1, PTP_L3_SERVER_ENABLED: 1,
-      MQTT_ENABLED: 0, OTE_UPDATES_ENABLED: 0
-    }, rejected: true,
-    error: /PreferIPvX = 7 requires/
+      ntpServerEnabled: true, ptpL2ServerEnabled: false, ptpL3ServerEnabled: true,
+      mqttEnabled: false, oteUpdatesEnabled: false
+    }
   },
   {
-    name: "invalid-udp-domain", flags: { PTP_L3_SERVER_ENABLED: 1, PTP_L3_UDP_DOMAIN: 128 },
-    rejected: true, error: /Invalid PTP L3 UDP settings/
-  },
-  {
-    name: "invalid-udp-enable", flags: { PTP_L3_SERVER_ENABLED: 2 },
-    rejected: true, error: /Time service enable settings must each be/
+    name: "invalid-time-settings-runtime-corrected", flags: {
+      ntpServerEnabled: false, ptpL2ServerEnabled: false, ptpL3ServerEnabled: false,
+      ntpAuthenticationEnabled: false, ntpAuthenticationRequired: true,
+      ptpL2AuthenticationEnabled: false, ptpL2AuthenticationRequired: true,
+      ptpL3UdpDomain: 128, ptpL2Domain: -1
+    }
   },
   { name: "default", flags: {} },
-  { name: "mqtt-no-tf", flags: { MQTT_ENABLED: 1, MQTT_USE_TF_CARD: 0 } },
-  {
-    name: "mqtt-invalid-tf-setting", flags: { MQTT_ENABLED: 1, MQTT_USE_TF_CARD: 2 },
-    rejected: true, error: /MQTT_USE_TF_CARD must be 0 or 1/
-  },
-  { name: "ptp-legacy-selection", flags: { PTP_L2_MASTER_SELECTION_ENABLED: 0 } },
+  { name: "mqtt-no-tf", flags: { mqttEnabled: true, mqttUseTFCard: false } },
+  { name: "ptp-legacy-selection", flags: { ptpL2MasterSelectionEnabled: false } },
   {
     name: "ptp-legacy-selection-auth", flags: {
-      PTP_L2_MASTER_SELECTION_ENABLED: 0,
-      PTP_L2_AUTHENTICATION_ENABLED: 1, PTP_L2_AUTHENTICATION_REQUIRED: 1
+      ptpL2MasterSelectionEnabled: false,
+      ptpL2AuthenticationEnabled: true, ptpL2AuthenticationRequired: true
     }
   },
-  { name: "ptp-selection-capacity-limit", flags: { PTP_L2_FOREIGN_MASTER_CAPACITY: 32 } },
+  { name: "ptp-selection-capacity-limit", flags: { ptpL2ForeignMasterCapacity: 32 } },
   {
-    name: "invalid-ptp-selection", flags: { PTP_L2_SERVER_ENABLED: 1, PTP_L2_MASTER_SELECTION_ENABLED: 2 },
-    rejected: true, error: /Invalid PTP master-selection settings/
+    name: "invalid-ptp-selection-capacity", flags: { ptpL2ServerEnabled: true, ptpL2ForeignMasterCapacity: 0 },
+    rejected: true, error: /PTP foreign-master capacities must be between 1 and 32/
   },
-  {
-    name: "invalid-ptp-selection-capacity", flags: { PTP_L2_SERVER_ENABLED: 1, PTP_L2_FOREIGN_MASTER_CAPACITY: 0 },
-    rejected: true, error: /Invalid PTP master-selection settings/
-  },
-  { name: "ptp-auth-mixed", flags: { PTP_L2_AUTHENTICATION_ENABLED: 1 } },
+  { name: "ptp-auth-mixed", flags: { ptpL2AuthenticationEnabled: true } },
   {
     name: "ptp-auth-required", flags: {
-      PTP_L2_AUTHENTICATION_ENABLED: 1,
-      PTP_L2_AUTHENTICATION_REQUIRED: 1
+      ptpL2AuthenticationEnabled: true,
+      ptpL2AuthenticationRequired: true
     }
   },
   {
     name: "ntp-auth-required", flags: {
-      NTP_AUTHENTICATION_ENABLED: 1,
-      NTP_AUTHENTICATION_REQUIRED: 1, PTP_L2_AUTHENTICATION_ENABLED: 1
+      ntpAuthenticationEnabled: true,
+      ntpAuthenticationRequired: true, ptpL2AuthenticationEnabled: true
     }
   },
   {
     name: "both-auth-required-health", flags: {
-      NTP_AUTHENTICATION_ENABLED: 1,
-      NTP_AUTHENTICATION_REQUIRED: 1, PTP_L2_AUTHENTICATION_ENABLED: 1,
-      PTP_L2_AUTHENTICATION_REQUIRED: 1, STARTUP_HEALTH_TEST_ENABLED: 1
+      ntpAuthenticationEnabled: true,
+      ntpAuthenticationRequired: true, ptpL2AuthenticationEnabled: true,
+      ptpL2AuthenticationRequired: true, STARTUP_HEALTH_TEST_ENABLED: 1
     }
   },
   {
     name: "ptp-auth-only", flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1,
-      NTP_AUTHENTICATION_ENABLED: 0, PTP_L2_AUTHENTICATION_ENABLED: 1
+      ntpServerEnabled: false, ptpL2ServerEnabled: true,
+      ntpAuthenticationEnabled: false, ptpL2AuthenticationEnabled: true
     }
   },
   {
-    name: "ntp-required-without-auth", flags: {
-      NTP_SERVER_ENABLED: 1,
-      NTP_AUTHENTICATION_ENABLED: 0, NTP_AUTHENTICATION_REQUIRED: 1
-    },
-    rejected: true, error: /NTP authenticated-only policy requires/
-  },
-  {
-    name: "ptp-required-without-auth", flags: {
-      PTP_L2_SERVER_ENABLED: 1,
-      PTP_L2_AUTHENTICATION_ENABLED: 0, PTP_L2_AUTHENTICATION_REQUIRED: 1
-    },
-    rejected: true, error: /PTP authenticated-only policy requires/
-  },
-  {
     name: "ntp-only", flags: {
-      NTP_SERVER_ENABLED: 1, PTP_L2_SERVER_ENABLED: 0,
+      ntpServerEnabled: true, ptpL2ServerEnabled: false,
       STARTUP_HEALTH_TEST_ENABLED: 1
     }
   },
   {
     name: "ptp-only", flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1,
+      ntpServerEnabled: false, ptpL2ServerEnabled: true,
       STARTUP_HEALTH_TEST_ENABLED: 1
     }
   },
   {
     name: "ptp-only-minimal", flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1,
-      MQTT_ENABLED: 0, OTE_UPDATES_ENABLED: 0, NTP_AUTHENTICATION_ENABLED: 0,
-      LIQUID_CRYSTAL_DISPLAY_ENABLED: 1,
+      ntpServerEnabled: false, ptpL2ServerEnabled: true,
+      mqttEnabled: false, oteUpdatesEnabled: false, ntpAuthenticationEnabled: false,
+      lcdEnabled: true,
       STARTUP_HEALTH_TEST_ENABLED: 1, CALCULATE_STACK_SIZES_ENABLED: 1
     }, preferIPvX: 7
   },
-  ...[0, 1, 2, 4, 6, 8, 9].map(mode => ({
-    name: `ptp-only-invalid-ip-mode-${mode}`, flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1,
-      MQTT_ENABLED: 0, OTE_UPDATES_ENABLED: 0
-    }, preferIPvX: mode, rejected: true,
-    error: /PTP-only operation with OTE and MQTT disabled requires PreferIPvX = 7/,
-  })),
-  ...["NTP_SERVER_ENABLED", "OTE_UPDATES_ENABLED", "MQTT_ENABLED"].map(feature => ({
-    name: `l2-conflicts-with-${feature.toLowerCase()}`,
-    flags: {
-      NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 1, MQTT_ENABLED: 0,
-      OTE_UPDATES_ENABLED: 0, [feature]: 1
-    }, preferIPvX: 7, rejected: true,
-    error: /PreferIPvX = 7 requires PTP enabled and NTP, OTE, and MQTT disabled/,
-  })),
   {
-    name: "all-time-services-disabled",
-    flags: { NTP_SERVER_ENABLED: 0, PTP_L2_SERVER_ENABLED: 0, PTP_L3_SERVER_ENABLED: 0 },
-    rejected: true,
-    error: /At least one time service \(NTP or PTP\) must be enabled/,
+    name: "ptp-only-with-ip", flags: {
+      ntpServerEnabled: false, ptpL2ServerEnabled: true,
+      mqttEnabled: false, oteUpdatesEnabled: false
+    }, preferIPvX: 0
+  },
+  // Optional features are runtime variables: L2-only mode turns OTE and MQTT off at startup.
+  {
+    name: "l2-only-features-runtime-corrected", flags: {
+      ntpServerEnabled: false, ptpL2ServerEnabled: true, mqttEnabled: true, oteUpdatesEnabled: true
+    }, preferIPvX: 7
   },
   { name: "ipv4-only", flags: {}, preferIPvX: 1 },
   { name: "ipv6-only", flags: {}, preferIPvX: 2 },
   ...[0, 1, 2].map(mqttQos => ({
-    name: `mqtt-qos-${mqttQos}`, flags: { MQTT_ENABLED: 1 }, mqttQos
+    name: `mqtt-qos-${mqttQos}`, flags: { mqttEnabled: true }, mqttQos
   })),
   ...[0, 1, 2].map(mqttQos => ({
     name: `external-tf-qos-${mqttQos}`, flags: {
-      S31_EXTERNAL_TF_CARD_ENABLED: 1, MQTT_ENABLED: 1, DEBUG_ENABLED: 1,
-      LIQUID_CRYSTAL_DISPLAY_ENABLED: 1, UPTIME_RESTART_BUTTON_ENABLED: 1,
-      RBG_LED_KY_016_MODULE_ENABLED: 1, RBG_LED_WS2812_MODULE_ENABLED: 0
+      S31_EXTERNAL_TF_CARD_ENABLED: 1, mqttEnabled: true, debugEnabled: 1,
+      lcdEnabled: true, uptimeRestartButtonEnabled: true,
+      rgbLedModule: 2
     }, mqttQos
   })),
   {
     name: "external-tf-no-mqtt", flags: {
-      S31_EXTERNAL_TF_CARD_ENABLED: 1, MQTT_ENABLED: 0
+      S31_EXTERNAL_TF_CARD_ENABLED: 1, mqttEnabled: false
     }
   },
   {
     name: "debug-lcd-ubx-loopback", flags: {
-      DEBUG_ENABLED: 1, LIQUID_CRYSTAL_DISPLAY_ENABLED: 1,
-      UPTIME_RESTART_BUTTON_ENABLED: 1, UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED: 1
+      debugEnabled: 1, lcdEnabled: true,
+      uptimeRestartButtonEnabled: true, ubloxCompliantGnssReceiverEnabled: true
     }, loopback: true
   },
   {
     name: "ky016", flags: {
-      DEBUG_ENABLED: 1, RBG_LED_KY_016_MODULE_ENABLED: 1,
-      RBG_LED_WS2812_MODULE_ENABLED: 0, LIQUID_CRYSTAL_DISPLAY_ENABLED: 1
+      debugEnabled: 1, rgbLedModule: 3, lcdEnabled: true
     }
   },
   {
     name: "ws2812", flags: {
-      RBG_LED_KY_016_MODULE_ENABLED: 0, RBG_LED_WS2812_MODULE_ENABLED: 1
+      rgbLedModule: 1
     }
   },
   {
     name: "minimal", flags: {
-      MQTT_ENABLED: 0, OTE_UPDATES_ENABLED: 0,
-      NTP_AUTHENTICATION_ENABLED: 0, RBG_LED_WS2812_MODULE_ENABLED: 0,
+      mqttEnabled: false, oteUpdatesEnabled: false,
+      ntpAuthenticationEnabled: false, rgbLedModule: 0,
       PPS_ISR_LATENCY_AUTO: 0, NTP_HW_TX_TIMESTAMPS: 0
     }
   },
   {
     name: "legacy-calibration", flags: {
-      DEBUG_ENABLED: 1, PTP_FREE_RUNNING: 0,
-      PTP_LATENCY_AUTO: 1, FINE_LOCAL_TIMEBASE: 0, LIQUID_CRYSTAL_DISPLAY_ENABLED: 1
+      debugEnabled: 1, PTP_FREE_RUNNING: 0,
+      PTP_LATENCY_AUTO: 1, FINE_LOCAL_TIMEBASE: 0, lcdEnabled: true
     }
   },
   { name: "legacy-no-calibration", flags: { PTP_FREE_RUNNING: 0, PPS_ISR_LATENCY_AUTO: 0 } },
   {
     name: "health-and-stack-diagnostics", flags: {
-      DEBUG_ENABLED: 1,
+      debugEnabled: 1,
       STARTUP_HEALTH_TEST_ENABLED: 1, CALCULATE_STACK_SIZES_ENABLED: 1
     }
   },
   {
     name: "health-no-auth-or-mqtt", flags: {
       STARTUP_HEALTH_TEST_ENABLED: 1,
-      CALCULATE_STACK_SIZES_ENABLED: 1, NTP_AUTHENTICATION_ENABLED: 0,
-      MQTT_ENABLED: 0
+      CALCULATE_STACK_SIZES_ENABLED: 1, ntpAuthenticationEnabled: false,
+      mqttEnabled: false
     }
   },
   {
     name: "health-no-auth", flags: {
       STARTUP_HEALTH_TEST_ENABLED: 1,
-      NTP_AUTHENTICATION_ENABLED: 0
+      ntpAuthenticationEnabled: false
     }
   },
   {
     name: "health-no-client-reporting", flags: {
       STARTUP_HEALTH_TEST_ENABLED: 1,
-      MQTT_CLIENT_REPORTING_ENABLED: 0
+      mqttClientReportingEnabled: false
     }
   },
   {
     name: "stack-forces-debug", flags: {
-      DEBUG_ENABLED: 0,
+      debugEnabled: 0,
       CALCULATE_STACK_SIZES_ENABLED: 1
     }
   },
   {
     name: "legacy-offset-measurement-off", flags: {
-      DEBUG_ENABLED: 1,
+      debugEnabled: 1,
       PTP_FREE_RUNNING: 0, PTP_OFFSET_MEASUREMENT: 0
     }
   },
   {
     name: "non-ublox-lcd", flags: {
-      DEBUG_ENABLED: 1,
-      UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED: 0, LIQUID_CRYSTAL_DISPLAY_ENABLED: 1
+      debugEnabled: 1,
+      ubloxCompliantGnssReceiverEnabled: false, lcdEnabled: true
     }
   },
   {
     name: "non-ublox-quiet", flags: {
-      DEBUG_ENABLED: 0,
-      UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED: 0, LIQUID_CRYSTAL_DISPLAY_ENABLED: 0
+      debugEnabled: 0,
+      ubloxCompliantGnssReceiverEnabled: false, lcdEnabled: false
     }
   },
   {
@@ -299,15 +290,26 @@ const variants = [
     rejected: true, error: /Delayed PSRAM initialization requires CONFIG_SPIRAM_BOOT_HW_INIT/
   },
 ];
+// debugEnabled is a compile-time bool; other uppercase names are build-time macros.
+// CamelCase names are runtime settings (initial variable values) or capacities.
 function configure(text, flags) {
-  for (const [name, value] of Object.entries(flags))
-    text = text.replace(new RegExp(`(#define ${name} )\\d+`, "g"), `$1${value}`);
+  for (const [name, value] of Object.entries(flags)) {
+    if (name === "debugEnabled")
+      text = text.replace(/(static constexpr bool debugEnabled = )false;/g, `$1${Boolean(value)};`);
+    else if (/^[a-z]/.test(name))
+      text = text.replace(new RegExp(`((?:inline|static constexpr) [\\w:<>]+ ${name})(?: = [^;]+|\\{[^}]*\\});`, "g"), `$1 = ${value};`);
+    else
+      text = text.replace(new RegExp(`(#define ${name} )\\d+`, "g"), `$1${value}`);
+  }
   return text;
 }
 function quoted(value) { return `"${value.replace(/\\/g, "\\\\")}"`; }
 for (const variant of variants) {
   const header = path.join(out, `${variant.name}_settings.h`);
-  let headerText = configure(settings, { PTP_L3_SERVER_ENABLED: 0, ...variant.flags });
+  let headerText = configure(settings, { ptpL3ServerEnabled: false, ...variant.flags });
+  for (const [name, value] of Object.entries(variant.flags))
+    if (/^[a-z]/.test(name) && !headerText.includes(`${name} = ${value};`))
+      throw new Error(`Runtime setting ${name} not found in the settings template`);
   if (variant.preferIPvX !== undefined)
     headerText = headerText.replace(/(PreferIPvX = )\d+/, `$1${variant.preferIPvX}`);
   if (variant.mqttQos !== undefined) {
@@ -346,17 +348,14 @@ for (const variant of variants) {
     process.stderr.write(result.stderr);
     process.exit(result.status || 1);
   }
-  for (const [protocol, enabled] of [
-    ["ntp", (variant.flags.NTP_SERVER_ENABLED ?? 1) && (variant.flags.NTP_AUTHENTICATION_ENABLED ?? 1)],
-    ["ptp_l2", (variant.flags.PTP_L2_SERVER_ENABLED ?? 1) && (variant.flags.PTP_L2_AUTHENTICATION_ENABLED ?? 0)],
-  ]) {
-    if (!enabled) continue;
+  // Both authentication modules are always built because services and authentication are selected at runtime.
+  for (const protocol of ["ntp", "ptp_l2"]) {
     const authFile = path.join(out, `${variant.name}_${protocol}_auth.cpp`);
     fs.writeFileSync(authFile, fs.readFileSync(path.join(root, "main", "custom", `${protocol}_auth.cpp`), "utf8")
       .replace('"ESP32TimeServerSettings.h"', `"${header}"`)
       .replace(`"${protocol}_auth.h"`, `"${path.join(root, "main", "custom", `${protocol}_auth.h`)}"`));
     const authResponse = path.join(out, `${variant.name}_${protocol}_auth.rsp`);
-    fs.writeFileSync(authResponse, `${options} -fsyntax-only ${quoted(authFile)}`);
+    fs.writeFileSync(authResponse, `${options} ${copiedCustomIncludes} -fsyntax-only ${quoted(authFile)}`);
     const authResult = spawnSync(compiler, [`@${authResponse}`], { cwd: entry.directory, encoding: "utf8" });
     if (authResult.error) throw authResult.error;
     if (authResult.status !== 0) {
@@ -386,12 +385,31 @@ for (const variant of variants) {
   const oteCompiler = oteEntry.command.slice(0, oteSpace);
   const oteOptions = oteEntry.command.slice(oteSpace + 1).replace(/ -o .+$/, "") + ` -I${quoted(__dirname)}`;
   const oteResponse = path.join(out, `${variant.name}_ote.rsp`);
-  fs.writeFileSync(oteResponse, `${oteOptions} -fsyntax-only ${quoted(oteFile)}`);
+  fs.writeFileSync(oteResponse, `${oteOptions} ${copiedCustomIncludes} -fsyntax-only ${quoted(oteFile)}`);
   const oteResult = spawnSync(oteCompiler, [`@${oteResponse}`], { cwd: oteEntry.directory, encoding: "utf8" });
   if (oteResult.error) throw oteResult.error;
   if (oteResult.status !== 0) {
     process.stderr.write(oteResult.stderr);
     process.exit(oteResult.status || 1);
+  }
+  if (variant.webui) {
+    const webuiDir = path.dirname(webuiEntry.file);
+    const inventory = path.join(out, `${variant.name}_inventory.h`);
+    fs.writeFileSync(inventory, diagnosticIncludes(fs.readFileSync(path.join(webuiDir, "inventory.h"), "utf8")));
+    const webuiFile = path.join(out, `${variant.name}_webui.cpp`);
+    fs.writeFileSync(webuiFile, fs.readFileSync(webuiEntry.file, "utf8").replace('"inventory.h"', `"${inventory}"`));
+    const webuiSpace = webuiEntry.command.indexOf(" ");
+    const webuiCompiler = webuiEntry.command.slice(0, webuiSpace);
+    const webuiOptions = webuiEntry.command.slice(webuiSpace + 1).replace(/ -o .+$/, "");
+    const webuiResponse = path.join(out, `${variant.name}_webui.rsp`);
+    fs.writeFileSync(webuiResponse,
+      `${webuiOptions} -I${quoted(webuiDir)} -I${quoted(__dirname)} -fsyntax-only ${quoted(webuiFile)}`);
+    const webuiResult = spawnSync(webuiCompiler, [`@${webuiResponse}`], { cwd: webuiEntry.directory, encoding: "utf8" });
+    if (webuiResult.error) throw webuiResult.error;
+    if (webuiResult.status !== 0) {
+      process.stderr.write(webuiResult.stderr);
+      process.exit(webuiResult.status || 1);
+    }
   }
   console.log(`PASS: ${variant.name}`);
 }

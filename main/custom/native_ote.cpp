@@ -7,7 +7,9 @@
 #include "ESP32TimeServerSettings.h"
 #include "native_ote.h"
 
-#if OTE_UPDATES_ENABLED
+#include "webui/network_settings.h"
+#include "webui/secret_settings.h"
+#include "webui/timing_settings.h"
 
 #include <algorithm>
 #include <cstring>
@@ -26,8 +28,6 @@
 namespace
 {
     static constexpr char TAG[] = "native_ote";
-    static constexpr bool IPV4_ENABLED = PreferIPvX != 2;
-    static constexpr bool IPV6_ENABLED = PreferIPvX != 1;
     static constexpr size_t IMAGE_PREFIX_SIZE =
         sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
     static constexpr size_t BUFFER_SIZE = 1024;
@@ -66,7 +66,12 @@ namespace
 
     static bool is_authenticated(httpd_req_t *request)
     {
-        char authorization[sizeof(OTEPassword) + 7]{};
+        char authorization[std::max(sizeof(OTEPassword), webui::secret_value_limit + 1) + 7]{};
+        webui::OteSettings settings;
+        webui::ote_settings_snapshot(settings);
+        if (!settings.enabled)
+            return false;
+        const char *const OTEPassword = settings.password.data();
         const size_t password_length = strlen(OTEPassword);
         if (password_length == 0 ||
             httpd_req_get_hdr_value_len(request, "Authorization") != password_length + 7 ||
@@ -103,9 +108,14 @@ namespace
 
     static esp_err_t receive_bytes(httpd_req_t *request, char *buffer, size_t length, int64_t deadline_us)
     {
+        const auto OTEReceiveTimeoutSeconds = webui::effective_timing().ote_receive_seconds;
         size_t received = 0;
         while (received < length)
         {
+            webui::OteSettings settings;
+            webui::ote_settings_snapshot(settings);
+            if (!settings.enabled || settings.password[0] == '\0')
+                return ESP_ERR_INVALID_STATE;
             const int64_t remaining_us = deadline_us - esp_timer_get_time();
             if (remaining_us <= 0)
                 return ESP_ERR_TIMEOUT;
@@ -141,6 +151,7 @@ namespace
 
     static esp_err_t upload_handler(httpd_req_t *request)
     {
+        const auto OTEMaxUploadTimeSeconds = webui::effective_timing().ote_upload_seconds;
         if (!is_authenticated(request))
         {
             httpd_resp_set_hdr(request, "WWW-Authenticate", "Bearer");
@@ -256,6 +267,10 @@ namespace
     static esp_err_t open_session(httpd_handle_t server, int socket_fd)
     {
         (void)server;
+        webui::OteSettings settings;
+        webui::ote_settings_snapshot(settings);
+        if (!settings.enabled || settings.password[0] == '\0')
+            return ESP_FAIL;
         sockaddr_storage peer{};
         socklen_t length = sizeof(peer);
         if (getpeername(socket_fd, reinterpret_cast<sockaddr *>(&peer), &length) != 0)
@@ -269,12 +284,21 @@ namespace
 #endif
         else
             return ESP_FAIL;
-        return (ipv4 ? IPV4_ENABLED : IPV6_ENABLED) ? ESP_OK : ESP_FAIL;
+        const auto mode = webui::effective_ip_mode();
+        return (ipv4 ? mode != 2 : mode != 1) ? ESP_OK : ESP_FAIL;
     }
 } // namespace
 
 esp_err_t native_ote_start(esp_netif_t *netif, const native_ote_callbacks_t &callbacks)
 {
+    const char *const HostName = webui::effective_network().get(webui::NetworkField::host);
+    webui::OteSettings settings;
+    webui::ote_settings_snapshot(settings);
+    const char *const OTEPassword = settings.password.data();
+    const auto &timing = webui::effective_timing();
+    const auto OTEPort = timing.ote_port;
+    const auto OTEReceiveTimeoutSeconds = timing.ote_receive_seconds;
+    const auto OTEMaxUploadTimeSeconds = timing.ote_upload_seconds;
     if (s_server != nullptr)
         return ESP_ERR_INVALID_STATE;
     if (netif == nullptr || OTEPassword[0] == '\0' || HostName[0] == '\0' || OTEPort == 0 ||
@@ -282,6 +306,7 @@ esp_err_t native_ote_start(esp_netif_t *netif, const native_ote_callbacks_t &cal
         OTEReceiveTimeoutSeconds > std::numeric_limits<uint16_t>::max() || OTEMaxUploadTimeSeconds == 0)
         return ESP_ERR_INVALID_ARG;
 #if !CONFIG_LWIP_IPV6
+    const auto PreferIPvX = webui::effective_ip_mode();
     if (PreferIPvX == 2)
         return ESP_ERR_NOT_SUPPORTED;
 #endif
@@ -318,6 +343,7 @@ esp_err_t native_ote_start(esp_netif_t *netif, const native_ote_callbacks_t &cal
         mdns_txt_item_t text[] = {{"path", "/ote"}};
         result = mdns_service_add(HostName, "_http", "_tcp", OTEPort, text, 1);
     }
+
     if (result != ESP_OK)
     {
         httpd_stop(server);
@@ -341,4 +367,16 @@ esp_err_t native_ote_start(esp_netif_t *netif, const native_ote_callbacks_t &cal
     return ESP_OK;
 }
 
-#endif
+esp_err_t native_ote_stop()
+{
+    if (s_server == nullptr)
+        return ESP_OK;
+    esp_err_t result = mdns_service_remove("_http", "_tcp");
+    if (result != ESP_OK)
+        return result;
+    result = httpd_stop(s_server);
+    if (result != ESP_OK)
+        return result;
+    s_server = nullptr;
+    return ESP_OK;
+}
