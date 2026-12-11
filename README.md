@@ -34,7 +34,7 @@ services.
   customized MAC address are all supported
 - Local viewing of **Live Action** operations and **Setting updates** are
   provide through a
-  [browser based secure web user interface](./misc/screenshot.jpg) 
+  [web user interface](./misc/screenshot.jpg) 
 - **MQTT reporting** is provided along with the queuing of messages when the
   broker is down
 - **Home Assistant** [integration instructions](./HomeAssistant/README.md) also
