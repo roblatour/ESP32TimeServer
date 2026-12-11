@@ -33,7 +33,8 @@ services.
 - IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or
   customized MAC address are all supported
 - Local viewing of **Live Action** operations and **Setting updates** are
-  provide through a browser based secured web user interface
+  provide through a
+  [browser based secure web user interface](./misc/screenshot.jpg) 
 - **MQTT reporting** is provided along with the queuing of messages when the
   broker is down
 - **Home Assistant** [integration instructions](./HomeAssistant/README.md) also
