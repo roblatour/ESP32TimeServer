@@ -11,7 +11,7 @@ An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 This project was born with a simple goal: create a low-budget, **Stratum 1
 Network Time Protocol (NTP) time server** with no need for periodic OS updates.
 Rather just set it up and let it do its job.  Recently server support has been 
-extended to provide *Precision Time Protocol (PTP) L2** and **PTP L3 UDP
+extended to provide **Precision Time Protocol (PTP) L2** and **PTP L3 UDP
 Multicast**.
 
 ![ESP32 Time Server](./PCB/photo01.jpg)
