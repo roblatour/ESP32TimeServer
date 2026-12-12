@@ -1,8 +1,13 @@
-# Secure WebUI access setup
+# Secure Web UI access setup
 
-This guide helps you open your ESP32TimeServer's WebUI securely from a computer
-on the same internal network. It includes instructions for Windows 11, Linux,
-and macOS.
+This guide helps you open your ESP32TimeServer's WebUI securely from a
+computer on the same internal network. It includes instructions for 
+Windows 11, Linux, and macOS.
+
+If you already use Caddy for HTTPS on your network, see
+[Appendix A](#appendix-a---using-caddy-as-an-alternative) 
+for a quick and easy alternative to trusting ESP32TimeServer's 
+certificate in each browser.
 
 ## Setup on Windows, Linux, or macOS:
 
@@ -314,7 +319,7 @@ To renew the built-in certificate:
 
 1. Wait until the device is Open for Business. A new certificate needs GNSS
    time; before then, the command refuses and changes nothing.
-2. On the physical serial console, enter `webui certificate-default`. The device
+2. On the physical serial console, enter `webui self-signed-certificate-reset`. The device
    creates a new certificate and private key, saves them, and selects them in
    place of the old built-in certificate or any uploaded one. The WebUI listener
    restarts and signs out current sessions; the time server does not reboot.
@@ -326,6 +331,37 @@ To renew the built-in certificate:
 The same command replaces a certificate created by earlier firmware with one
 that meets the requirements described in
 [When the WebUI and its certificate become available](#when-the-webui-and-its-certificate-become-available).
+
+### Alternative: reset the certificate from the WebUI
+
+While the device's self-signed certificate is in use, you can create its
+replacement from the WebUI instead of the serial console. The new certificate
+follows the same rules as `webui self-signed-certificate-reset`: it is created from GNSS
+time, is valid from 24 hours before it was created, and lasts 824 days from that
+start.
+
+1. Wait until the device is Open for Business, then sign in over HTTPS.
+2. Open **02 Settings > 08 WebUI > Web UI Security Manage HTTPS Certificate**.
+3. Select **Self-signed certificate reset** (shown in red). The button is
+   available only while the device self-signed certificate is in use; after an
+   upload, use **Revert to device self-signed certificate** first.
+4. Read the warning. Resetting the certificate:
+   - enables unencrypted HTTP access, if it is currently disabled;
+   - signs you out of the WebUI;
+   - loses secured HTTPS access until you verify and trust the new certificate.
+5. Enter the current administrator password and select **Continue**, or select
+   **Cancel** to leave everything unchanged.
+6. The device saves the new certificate and private key, enables HTTP and
+   restarts the WebUI listeners; the time server does not reboot. The serial
+   console prints the new SHA-256 fingerprint and the date the new certificate
+   is valid until.
+7. Repeat the export, fingerprint check and trust steps for your platform with
+   the new certificate, then remove the old certificate from your trust store.
+
+HTTP is enabled so that the WebUI stays reachable while browsers do not yet
+trust the new certificate. Once HTTPS works again, turn **Web UI HTTP Enabled**
+off and select **Apply all proposals and restart**. If login is off and HTTP is
+disabled, the reset is refused; use `webui self-signed-certificate-reset` instead.
 
 ## Troubleshooting and recovery
 
@@ -569,7 +605,7 @@ Commands that need this confirmation:
   password returns to `esp32timeserver` and must be changed at the next sign-in.
   Uploaded certificates and the built-in self-signed certificate are erased; a
   new self-signed certificate is created from GNSS time when the device is next
-  Open for Business, as `webui certificate-default` would. Unapplied WebUI
+  Open for Business, as `webui self-signed-certificate-reset` would. Unapplied WebUI
   proposals are discarded. Verify and trust the new certificate before signing
   in again. GNSS state, timing calibration and restart history are not WebUI
   settings and are kept.
@@ -579,12 +615,15 @@ Commands that act immediately:
 - `webui enable`: re-enables a disabled WebUI (or one waiting for its external
   switch), leaving its other access settings unchanged, then restarts. If those
   settings cannot be used, nothing changes; use `webui access-defaults` instead.
-- `webui certificate-default`: creates a new self-signed HTTPS certificate from
+- `webui self-signed-certificate-reset`: creates a new self-signed HTTPS certificate from
   GNSS time and selects it in place of the old built-in certificate or an
   uploaded one. It works only while the device is Open for Business. The WebUI
   listener restarts and signs out current sessions; the time server does not
   reboot. Verify and trust the new certificate before signing in again. See
-  [Renewing the built-in certificate](#renewing-the-built-in-certificate).
+  [Renewing the built-in certificate](#renewing-the-built-in-certificate). While
+  you can still sign in, **Self-signed certificate reset** in the WebUI is
+  an alternative; see
+  [Alternative: reset the certificate from the WebUI](#alternative-reset-the-certificate-from-the-webui).
 - `webui authorize`: available only while login is off. Prints a single-use
   authorization code, valid for 60 seconds. Enter it in the WebUI, over HTTPS,
   where it asks for the **Physical serial authorization code (webui
@@ -592,3 +631,112 @@ Commands that act immediately:
   While login is on, use the administrator password instead.
 
 For general WebUI behavior, see the existing [offline help](WebUI.md).
+
+## Appendix A - using Caddy as an alternative
+
+This example adds LAN-only access at `https://esp32timeserver.example.com/` to
+an existing Caddy setup.  It assumes Caddy is already working along side 
+Unbound or a similar DNS resolver, Cloudflare already hosts the public
+DNS zone, Caddy can already obtain certificates using Cloudflare's DNS-01
+challenge, and LAN clients already use Unbound or an equivalent local resolver.
+Replace `example.com` with a domain you control. The examples use `192.168.1.1`
+for Caddy on OPNsense and `192.168.1.50` for the ESP32TimeServer.
+
+Caddy presents its publicly trusted certificate to the browser and opens a
+separate HTTPS connection to the ESP32TimeServer. Keep WebUI HTTPS and login
+enabled, leave WebUI HTTP disabled, and keep the device's built-in certificate.
+There is no need to upload Caddy's certificate or private key to the ESP32, or
+to import the device's certificate into each browser for proxied access.
+
+### 1. Cloudflare DNS
+
+No new Cloudflare record is required for this LAN-only setup. Reuse Caddy's
+existing Cloudflare API token, which must be able to edit DNS in your zone.
+Caddy creates and removes the temporary TXT record at
+`_acme-challenge.esp32timeserver.example.com` for certificate issuance and
+renewal. DNS-01 does not require a public A, AAAA, or CNAME record for the WebUI
+hostname, a Cloudflare-proxied record, or a new WAN port forward. Do not publish
+the ESP32's private IP address in Cloudflare DNS.
+
+### 2. Caddy Domains entry
+
+In **Services > Caddy Web Server > Reverse Proxy > Domains**, add and enable a
+frontend with these settings:
+
+- **Protocol**: `https://`
+- **Domain**: `esp32timeserver.example.com`
+- **Port**: Leave blank for the default HTTPS port (`443`).
+- **Certificate**: Auto HTTPS (no custom certificate).
+- **DNS-01 Challenge**: Enabled. Reuse the existing Cloudflare DNS provider.
+- **Access List**: Use a list that allows only the intended LAN or VPN clients.
+  The absence of a public DNS record does not by itself restrict access.
+
+Save the entry.
+
+### 3. Caddy Headers entry
+
+Under **Reverse Proxy > Headers**, add a header with these settings:
+
+- **Header**: `header_up`
+- **Header Type**: `Host`
+- **Header Value**: `{hostport}`
+- **Description**: `Preserve the original WebUI host`
+
+Save the entry. The WebUI checks that the browser's `Origin` matches the
+upstream request's `Host` and HTTPS scheme. Caddy 2.11 and newer may otherwise
+replace `Host` with the upstream address, causing sign-in to fail with
+`Origin or CSRF token not accepted.` Preserve the original `Host` and leave
+`Origin` unchanged. Setting `X-Forwarded-Host` instead does not satisfy this
+check.
+
+### 4. Caddy Handlers entry
+
+Under **Reverse Proxy > Handlers**, add and enable a reverse proxy handler:
+
+- **Frontend Domain**: `esp32timeserver.example.com`
+- **Path**: Leave blank to serve the WebUI and its API at their original paths.
+- **Upstream Protocol**: `https://`
+- **Upstream Domain**: `192.168.1.50` (the stable IP address of the ESP32).
+- **Upstream Port**: `443`
+- **Transport > HTTP Headers**: Select the `header_up Host {hostport}` entry
+  from the previous step.
+
+For verified upstream TLS, verify the device's public certificate fingerprint
+against the serial console as described above. Import the verified public PEM
+certificate under **System > Trust > Authorities**, select it as the handler's
+**TLS Trust Pool**, and set **TLS Server Name** to the exact DNS SAN on that
+certificate (for example, `esp32timeserver.local`). Leave **TLS Insecure Skip
+Verify** off. Update the trust pool if the device's certificate changes.
+
+On a trusted, isolated network, **TLS Insecure Skip Verify** is an alternative
+if you have not configured a trust pool. It keeps the upstream encrypted but
+does not authenticate the ESP32 to Caddy. It does not change browser trust in
+Caddy's certificate. Do not switch the upstream to plain HTTP: the WebUI's
+origin check uses the actual connection scheme.
+
+Save the handler and apply the Caddy changes.
+
+### 5. Unbound DNS host override
+
+In add and enable a **Host Override**:
+
+- **Host**: `esp32timeserver`
+- **Domain**: `example.com`
+- **Type**: `A`
+- **IP address**: `192.168.1.1` (Caddy's LAN address, not the ESP32's address).
+
+Save and apply. With another local DNS resolver, add the equivalent local A
+record. If you also use an AAAA record for this hostname, it must point to a
+reachable IPv6 address on Caddy, not to the ESP32.
+
+From a client using your local resolver, verify that the hostname resolves to
+Caddy and open `https://esp32timeserver.example.com/`. The browser should show a
+trusted certificate for that hostname, and you should be able to sign in and
+open Settings. If the browser shows the device's `.local` certificate, check
+local DNS. If HTTPS is trusted but sign-in fails with the origin or CSRF
+message, check that the handler uses upstream HTTPS and that the `Host` header
+entry is attached to it.
+
+Outside OPNsense, use the same arrangement: a Caddy HTTPS site with a working
+DNS-01 provider, an HTTPS `reverse_proxy` that preserves the original `Host`
+with `header_up Host {hostport}`, and a local DNS record pointing to Caddy.
