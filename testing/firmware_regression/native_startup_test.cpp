@@ -128,6 +128,7 @@ static uint32_t validate_board_configuration()
     return 103;
 }
 static void controlled_restart(const char *) {}
+static void OTE_update_listener_callback() {}
 static void setup_pps_input() { s_events.emplace_back("pps"); }
 static void write_opening_messages_to_the_console();
 static void setup_mqtt_tf_queue() { s_events.emplace_back("tf"); }
@@ -238,31 +239,31 @@ static void test_rollback()
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     s_ota_state = ESP_OTA_IMG_VALID;
     s_ota_error = ESP_ERR_NOT_SUPPORTED;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 0);
     s_ota_error = ESP_OK;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 0);
     s_ota_state = ESP_OTA_IMG_PENDING_VERIFY;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 1);
     s_mark_error = ESP_FAIL;
     unsigned logs = s_logs;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 2 && s_logs == logs + 1);
     s_mark_error = ESP_OK;
     s_ota_error = ESP_FAIL;
     logs = s_logs;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 2 && s_logs == logs + 1);
     s_ota_error = ESP_OK;
     s_null_running = true;
     logs = s_logs;
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_logs == logs + 1);
     s_null_running = false;
 #else
-    confirm_running_ota_image();
+    confirm_ota_image_is_good();
     assert(s_mark_calls == 0);
 #endif
     std::puts("PASS: native OTA pending-image confirmation and explicit errors");
@@ -279,12 +280,13 @@ static void test_startup_order()
     s_silenced_log_tags.clear();
     app_main();
     assert(webui::stub_starts == webui_starts + 1);
+    assert(webui::stub_ote_service_callback == OTE_update_listener_callback);
     // Without debugEnabled, startup silences the HTTPS server's transport logs before anything else runs.
     assert((s_silenced_log_tags == std::vector<std::string>{"esp_https_server", "esp-tls-mbedtls", "httpd"}));
     assert(webui::stub_ptp_holdover_supported == 1);
     assert(!L2_ONLY && IPV4_ENABLED && IPV6_ENABLED);
-    assert(s_events.size() >= 8 && s_events[0] == "board" && s_events[1] == "pps");
-    size_t index = 2;
+    assert(s_events.size() >= 10 && s_events[0] == "pps");
+    size_t index = 1;
 #if CONFIG_SPIRAM && !CONFIG_SPIRAM_BOOT_INIT
     assert(s_events[index++] == "psram");
 #endif
@@ -296,10 +298,12 @@ static void test_startup_order()
     assert(s_events[index++] == "webui-settings");
     assert(s_events[index++] == "webui-features");
     assert(s_events[index++] == "settings");
-    assert(s_events[index++] == "features");
     assert(s_events[index++] == "tf");
     assert(s_events[index++] == "console");
-    assert(s_events[index] == "nvs-storage" && s_nvs_passed);
+    assert(s_events[index++] == "nvs-storage" && s_nvs_passed);
+    // Feature-switch and board checks run immediately before the WebUI starts.
+    assert(s_events[index++] == "features");
+    assert(s_events[index] == "board");
 
     s_nvs_error = ESP_ERR_NVS_NO_FREE_PAGES;
     app_main();

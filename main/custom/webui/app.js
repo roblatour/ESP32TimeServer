@@ -432,8 +432,9 @@ function showView(next, moveFocus = false) {
   $("login-form").hidden = next !== "signedOut";
   $("password-form").hidden = next !== "bootstrap" && next !== "password";
   $("cancel-password").hidden = next !== "password";
-  $("old-password-label").textContent = session?.loginBypass ? "Physical serial authorization code (webui authorize)" : "Current password";
-  $("old-password").autocomplete = session?.loginBypass ? "off" : "current-password";
+  $("old-password-label").textContent = session?.loginBypass ?
+    "Current administrator password or physical serial authorization code (webui authorize, HTTPS only)" : "Current password";
+  $("old-password").autocomplete = "current-password";
   $("retry-session").hidden = next !== "disconnected";
   $("logout").hidden = !session?.authenticated || !session.csrf || session.loginBypass === true;
   $("bypass-warning").hidden = session?.loginBypass !== true;
@@ -526,7 +527,7 @@ function warnCertificateExpiry(certificate) {
   const expired = certificate.expired === true;
   const selfSigned = typeof certificate.mode === "string" && normalize(certificate.mode).startsWith("selfsigned");
   const renew = selfSigned ?
-    "To renew it, run 'webui certificate-default' on the serial console, then download, verify and trust the new certificate." :
+    "To renew it, run 'webui self-signed-certificate-reset' on the serial console, then download, verify and trust the new certificate." :
     "To renew it, upload a replacement certificate.";
   confirmAction(expired ? "HTTPS certificate expired" : "HTTPS certificate expires soon",
     `${expired ? "The HTTPS certificate expired" : "The HTTPS certificate expires"}${when ? ` on ${when}` : ""}. ${renew}`,
@@ -612,6 +613,11 @@ $("password-form").addEventListener("submit", async (event) => {
     $("repeat-password").focus();
     return;
   }
+  if ($("new-password").value === "esp32timeserver") {
+    setStatus("notice", "That password is reserved for system use. Choose a different password.", "error");
+    $("new-password").focus();
+    return;
+  }
   const form = event.currentTarget;
   const data = formParams(form);
   form.reset();
@@ -678,10 +684,11 @@ function confirmAction(title, copy, credential = false, yesNo = false, actionLab
   dialog.querySelector('button[value="no"]').hidden = okOnly;
   $("confirmation-credential").hidden = !credential;
   const bypass = session?.loginBypass === true;
-  $("confirmation-credential-label").textContent = bypass ? "Physical serial authorization code (webui authorize)" :
+  $("confirmation-credential-label").textContent = bypass ?
+    "Current administrator password or physical serial authorization code (webui authorize, HTTPS only)" :
     "Current administrator password";
   const input = $("confirmation-password");
-  input.autocomplete = bypass ? "off" : "current-password";
+  input.autocomplete = "current-password";
   input.required = credential;
   input.disabled = !credential;
   input.value = "";
@@ -1732,10 +1739,7 @@ function accessError() {
   if (!accessFields.every((id) => rows.has(id))) return "";
   const http = accessEnabled("httpEnabled");
   const https = accessEnabled("httpsEnabled");
-  const login = accessEnabled("loginRequired");
   if (accessEnabled("webuiMode") && !http && !https) return "Enable HTTP or HTTPS, or disable the WebUI.";
-  if (http && !login && (!accessEnabled("httpEnabled", false) || accessEnabled("loginRequired", false)))
-    return "To enable HTTP with login bypass, use webui http-bypass on the physical serial console.";
   if (location.protocol !== "https:" &&
     (drafts.has("loginRequired") || (session?.loginBypass && transportFields.some((id) => drafts.has(id)))))
     return "Change login bypass over HTTPS or use webui access-defaults on the physical serial console.";
@@ -1844,9 +1848,10 @@ function updateActions() {
   $("retry-settings").disabled = settingsBusy;
   $("change-password").hidden = caps.changePassword !== true;
   $("change-password").disabled = settingsBusy;
-  for (const id of ["certificate-chain", "certificate-key", "certificate-upload", "certificate-revert"])
+  for (const id of ["certificate-chain", "certificate-key", "certificate-upload", "certificate-revert", "certificate-reset"])
     $(id).disabled = settingsBusy || !settingsReady ||
-      (id === "certificate-revert" && normalize(snapshot?.certificate?.mode ?? "") !== "uploaded");
+      (id === "certificate-revert" && normalize(snapshot?.certificate?.mode ?? "") !== "uploaded") ||
+      (id === "certificate-reset" && normalize(snapshot?.certificate?.mode ?? "") !== "selfsigned");
   const text = blocked ? `${blocked} proposal${blocked === 1 ? "" : "s"} cannot be applied yet. ` +
     "Fix invalid values and any linked proposals to include them." : "";
   if ($("draft-summary").textContent !== text) $("draft-summary").textContent = text;
@@ -2153,20 +2158,31 @@ async function commit(action, ids, scope = "all", refusalTitle = "") {
   }
 }
 
-async function updateCertificate(revert) {
+async function updateCertificate(action) {
+  const certificatePrompts = {
+    upload: ["Replace the HTTPS identity?",
+      "This closes HTTPS connections and signs you out. Verify the new certificate fingerprint against the physical serial console before signing in again."],
+    revert: ["Restore the self-signed identity?",
+      "This closes HTTPS connections and signs you out. Verify the new certificate fingerprint against the physical serial console before signing in again."],
+    reset: ["Self-signed certificate reset?",
+      "Warning: This action replaces ESP32TimeServer's self-signed certificate with a new one. If HTTP access is currently disabled it will be re-enabled. " +
+      "When complete, you will be signed out and secured HTTPS access to ESP32TimeServer will be unavailable on this and all other computers until " +
+      "its new self-signed certificate is authorized for use on them."]
+  };
   if (settingsBusy || !settingsReady || authBusy || view !== "console" ||
     capabilities().certificate !== true || location.protocol !== "https:") return;
-  if (revert && normalize(snapshot?.certificate?.mode ?? "") !== "uploaded") return;
+  const mode = normalize(snapshot?.certificate?.mode ?? "");
+  if ((action === "revert" && mode !== "uploaded") || (action === "reset" && mode !== "selfsigned")) return;
+  const upload = action === "upload";
   const chain = $("certificate-chain").files[0];
   const key = $("certificate-key").files[0];
-  if (!revert && (!chain?.size || chain.size > 4095 || !key?.size || key.size > 767)) {
+  if (upload && (!chain?.size || chain.size > 4095 || !key?.size || key.size > 767)) {
     setStatus("certificate-status", "Choose a PEM certificate chain (up to 4095 bytes) and private key (up to 767 bytes).", "error");
     return;
   }
   const generation = authGeneration;
   const revision = snapshot.revision;
-  const confirmed = await confirmAction(revert ? "Restore the self-signed identity?" : "Replace the HTTPS identity?",
-    "This closes HTTPS connections and signs you out. Verify the new certificate fingerprint against the physical serial console before signing in again.", true);
+  const confirmed = await confirmAction(...certificatePrompts[action], true);
   if (!confirmed || generation !== authGeneration || settingsBusy || !settingsReady || snapshot?.revision !== revision) return;
   if (/[\u0000-\u001f\u007f]/.test(confirmed.password)) {
     confirmed.password = "";
@@ -2174,18 +2190,21 @@ async function updateCertificate(revert) {
     setStatus("certificate-status", "The password cannot contain control characters.", "error");
     return;
   }
-  const header = `${revision}\n${revert ? "revert" : "upload"}\n${confirmed.password}\n`;
+  const header = `${revision}\n${action}\n${confirmed.password}\n`;
   confirmed.password = "";
-  const data = new Blob(revert ? [header] : [header, `${chain.size}\n`, chain, key]);
+  const data = new Blob(upload ? [header, `${chain.size}\n`, chain, key] : [header]);
   $("certificate-form").reset();
   settingsBusy = true;
   updateActions();
-  setStatus("certificate-status", "Verifying and saving the HTTPS identity…");
+  setStatus("certificate-status", action === "reset" ? "Creating a new self-signed certificate…" :
+    "Verifying and saving the HTTPS identity…");
   try {
     const result = await request("/api/certificate", { data });
     if (generation !== authGeneration) return;
     if (result.reconnect) {
-      clearSession("disconnected", "HTTPS identity updated. Reconnect and verify the fingerprint against the physical serial console before signing in.", "warn");
+      clearSession("disconnected", action === "reset" ?
+        "Self-signed certificate reset and HTTP access enabled. Verify the new certificate fingerprint against the physical serial console and trust it again before signing in over HTTPS." :
+        "HTTPS identity updated. Reconnect and verify the fingerprint against the physical serial console before signing in.", "warn");
       return;
     }
     setStatus("certificate-status", "The selected identity is already active.", "ok");
@@ -2206,9 +2225,10 @@ async function updateCertificate(revert) {
 
 $("certificate-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  updateCertificate(false);
+  updateCertificate("upload");
 });
-$("certificate-revert").addEventListener("click", () => updateCertificate(true));
+$("certificate-revert").addEventListener("click", () => updateCertificate("revert"));
+$("certificate-reset").addEventListener("click", () => updateCertificate("reset"));
 $("security-group").addEventListener("toggle", () => {
   if ($("security-group").open) expandedGroups.add(securityGroupKey);
   else expandedGroups.delete(securityGroupKey);
@@ -2385,8 +2405,22 @@ function markLiveFreshness(current) {
   }
 }
 
+function renderDeviceTime(data) {
+  const clock = $("date-time");
+  clock.textContent = data.gnssInitiallySynchronized ? data.dateTime : "Date and time not yet synchronized";
+  let state = "locked";
+  if (!data.gnssInitiallySynchronized) state = "free-run";
+  else if (!data.ppsInitiallyDisciplined) state = "disciplining";
+  else if ((data.ntpEnabled && data.ntpState === "Free-run / withdrawn") ||
+    (data.ptpL2Enabled && data.ptpL2State === "Free-run / withdrawn") ||
+    (data.ptpL3Enabled && data.ptpL3State === "Free-run / withdrawn")) state = "free-run";
+  else if ((data.ntpEnabled && data.ntpState === "Holdover") ||
+    (data.ptpL2Enabled && data.ptpL2State === "Holdover")) state = "holdover";
+  clock.dataset.timeState = state;
+}
+
 function renderLive(data) {
-  $("date-time").textContent = data.dateTime || "Time unavailable";
+  renderDeviceTime(data);
   $("pps-state").textContent = scalar(data.ppsState);
   $("satellites").textContent = Number.isSafeInteger(data.satellites) && data.satellites >= 0 ? data.satellites : unavailable;
   $("sample").textContent = uptime(data.sampleUs);

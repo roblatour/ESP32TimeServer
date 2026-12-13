@@ -503,14 +503,16 @@ int main()
         failure = injected;
         mqtt_send_queued_messages();
         assert(!s_tf_queue_available.load() && s_mqtt_queue_fallback_status.load() == 16);
-        assert(allocations == 1 && s_mqtt_queued_messages_count.load() == 0);
+        const unsigned expected_allocations =
+            injected == failure_t::read || injected == failure_t::close || injected == failure_t::remove ? 2 : 1;
+        assert(allocations == expected_allocations && s_mqtt_queued_messages_count.load() == 0);
         assert(mqtt_enqueue_report("after read failure"));
         assert(s_mqtt_queued_messages_count.load() == 1);
     }
     reset();
     publish_ok = false;
     mqtt_send_queued_messages();
-    assert(s_tf_queue_available.load() && allocations == 0 && removes == 0);
+    assert(s_tf_queue_available.load() && allocations == 1 && frees == 1 && removes == 0);
     reset();
     failure = failure_t::disk_full_once;
     assert(mqtt_enqueue_report("new") && s_tf_queue_available.load());

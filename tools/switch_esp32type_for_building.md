@@ -25,6 +25,12 @@ terminal's current directory.
    Reload Window** in VS Code. See
    [Build directory messages](#build-directory-messages).
 6. Use the ESP-IDF **Build, Flash and Monitor** command in VS Code.
+7. If the script also shows the yellow **IntelliSense is unavailable** message,
+   run **Developer: Reload Window** again after that first build. See
+   [IntelliSense after switching](#intellisense-after-switching).
+
+Do not build before the reload in step 5. Until VS Code reloads, the ESP-IDF
+extension still builds to the previous profile's directory.
 
 **Use this script to switch profiles. Do not run ESP-IDF Set Target afterward.**
 Changing only the ESP-IDF chip selector does not select this project's
@@ -170,6 +176,27 @@ The script updates `.\.vscode\settings.json` with:
 - **USB-JTAG configuration**: `idf.openOcdConfigs` for the selected chip family.
 - **Serial port**: `idf.port`, when a port was selected or explicitly supplied.
 - **clangd**: The compilation-database directory, if `clangd.arguments` exists.
+
+If `.\.vscode\c_cpp_properties.json` exists, each configuration that already has
+`compileCommands` is pointed at the selected build directory's
+`compile_commands.json` for Microsoft C/C++ IntelliSense. Other properties are
+preserved; comments inside `configurations` are not. An invalid properties file
+is rejected before either file is changed.
+
+### IntelliSense after switching
+
+The compilation database is created by the first build or configure in the
+selected build directory. Until it exists, IntelliSense in `.\main\main.cpp` (Go
+to Definition and function coloring) does not work after a window reload, and
+the script prints a yellow message: "IntelliSense is unavailable until
+_directory_\compile_commands.json exists." The usual order is then:
+
+1. Run **Developer: Reload Window**, if the script showed the red reload step.
+2. Build the project once.
+3. Run **Developer: Reload Window** again.
+
+When the selected directory has already been built, no extra build is needed;
+only the reload step in the build directory messages applies.
 
 Conflicting `SDKCONFIG` and `SDKCONFIG_DEFAULTS` environment overrides are
 removed from `idf.customExtraVars`. If `idf.cmakeCompilerArgs` exists, duplicate

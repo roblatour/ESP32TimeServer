@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2
+// ESP32 Time Server v4.2.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -93,7 +93,6 @@ inline uint8_t webUIAutomaticTimeoutMinutes = 15;
 
 // (Optional) debug support
 // NOTE: setting debugEnabled to true (Enabled) will degrade performance during periods of high volume ntp requests
-// Enable only when measuring task stack usage; this also forces debug processing on.
 static constexpr bool debugEnabled = false; // false = Disabled; true = Enabled
 
 // Baud for an ESP-IDF UART console; USB Serial/JTAG ignores this setting.

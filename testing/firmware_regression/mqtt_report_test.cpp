@@ -4,9 +4,11 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <inttypes.h>
+#include <new>
 #include <vector>
 #include "ptp_followers.h"
 #include "mqtt_report_queue.h"
@@ -40,6 +42,22 @@ static uint32_t heap_caps_get_free_size(int) { return UINT32_MAX; }
 static uint32_t heap_caps_get_largest_free_block(int) { return UINT32_MAX; }
 static uint32_t esp_get_free_heap_size() { return UINT32_MAX; }
 static uint32_t esp_get_minimum_free_heap_size() { return UINT32_MAX; }
+static unsigned allocations = 0, live_allocations = 0, fail_allocation_at = 0;
+static void *mqtt_allocate_queue_storage(size_t size)
+{
+    if (++allocations == fail_allocation_at)
+        return nullptr;
+    void *memory = std::malloc(size);
+    assert(memory != nullptr);
+    ++live_allocations;
+    return memory;
+}
+static void heap_caps_free(void *memory)
+{
+    assert(memory != nullptr && live_allocations > 0);
+    --live_allocations;
+    std::free(memory);
+}
 static void format_time_to_ISO8601(time_t, char *out, size_t capacity)
 {
     std::snprintf(out, capacity, "2026-10-21T12:00:00+0000");
@@ -216,4 +234,46 @@ int main()
     assert(std::strstr(live_report.data(), "\"memory\"") != nullptr);
     assert(std::strstr(live_report.data(), "\"historical\"") != nullptr);
     assert(std::strstr(live_report.data(), "\"queued_messages\"") != nullptr);
+
+    s_mqtt_settings.clients = true;
+    s_mqtt_settings.memory = true;
+    s_mqtt_settings.historical = true;
+    s_mqtt_settings.qos = 1;
+    ntpServerEnabled = true;
+    s_ptp_service_active = true;
+    fill_clients(3, AF_INET6, 1234);
+    observe_report_limit_followers();
+    auto *snapshot = mqtt_capture_report_snapshot();
+    assert(snapshot != nullptr);
+    size_t measured = 0;
+    assert(mqtt_render_report(nullptr, 0, &measured, *snapshot));
+    std::vector<char> measured_report(measured + 1);
+    size_t written = 0;
+    assert(mqtt_render_report(measured_report.data(), measured_report.size(), &written, *snapshot));
+    assert(written == measured && std::strlen(measured_report.data()) == measured);
+    mqtt_release_report_snapshot(snapshot);
+
+    char *allocated_report = nullptr;
+    size_t allocated_length = 0;
+    assert(mqtt_build_report_alloc(&allocated_report, &allocated_length));
+    assert(allocated_report != nullptr && std::strlen(allocated_report) == allocated_length);
+    assert(live_allocations == 1);
+    heap_caps_free(allocated_report);
+    assert(live_allocations == 0);
+
+    s_mqtt_queued_messages_discarded = 17;
+    fill_clients(3, AF_INET6, 1234);
+    fail_allocation_at = allocations + 1;
+    assert(!mqtt_build_report_alloc(&allocated_report, &allocated_length));
+    assert(allocated_report == nullptr && allocated_length == 0 && live_allocations == 0);
+    assert(s_mqtt_queued_messages_discarded == 17 && s_mqtt_client_count == 3);
+
+    fail_allocation_at = allocations + 2;
+    assert(!mqtt_build_report_alloc(&allocated_report, &allocated_length));
+    assert(allocated_report == nullptr && allocated_length == 0 && live_allocations == 0);
+    assert(s_mqtt_client_count == 0);
+    fail_allocation_at = 0;
+    assert(mqtt_build_report_alloc(&allocated_report, &allocated_length));
+    heap_caps_free(allocated_report);
+    assert(live_allocations == 0);
 }

@@ -201,6 +201,7 @@ static void test_cache()
     assert(ntp_cache_find(1, 100, &v4) && v4.prev_t3 == 101);
     assert(ntp_cache_find(1, 100, &v4) && v4.prev_t2 == 0);
     assert(ntp_cache_find(1, 200, &v4) && v4.prev_t3 == 201);
+    assert(v4.is_active && v4.last_seen_ms > 0);
     assert(ntp_cache_update_ipv6(&ip6, 100, 301));
     assert(ntp_cache_update_ipv6(&ip6, 200, 401));
     assert(ntp_cache_find_ipv6(&other6, 100, &v6) && v6.prev_t2 == 0);
@@ -227,6 +228,12 @@ static void test_cache()
     assert(ntp_cache_find(1, 700, &v4) && v4.prev_t2 == 0);
     assert(ntp_cache_update_ipv6(&ip6, 700, 701) && ntp_cache_update_ipv6(&ip6, 700, 702));
     assert(ntp_cache_find_ipv6(&ip6, 700, &v6) && v6.prev_t2 == 0);
+    ntp_cache_deinit();
+    assert(ntp_cache_init());
+    s_now_us = (static_cast<int64_t>(0x7fffffff) - 500LL) * 1000LL;
+    assert(ntp_cache_update(9, 900, 901));
+    s_now_us += 2000000LL;
+    assert(ntp_cache_find(9, 900, &v4) && v4.prev_t3 == 901);
     ntp_cache_deinit();
     assert(ntp_cache_init());
     for (uint64_t i = 1; i <= MAX_TRACKED_CLIENTS_IPV4 + 1; ++i)
@@ -737,7 +744,9 @@ static void test_nvs_and_logging()
     length = json_append(payload, sizeof(payload), length, "%s", "8");
     assert(length == sizeof(payload));
     assert(json_append(payload, sizeof(payload), length, "more") == sizeof(payload));
-    assert(json_append(nullptr, 0, 0, "empty") == 0);
+    // A null payload measures the formatted length without writing.
+    assert(json_append(nullptr, 0, 0, "empty") == 5);
+    assert(json_append(nullptr, 0, 3, "%s", "1234") == 7);
 }
 
 int main()

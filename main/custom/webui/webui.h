@@ -46,6 +46,8 @@ namespace webui
         char date_time[48]{};
         const char *pps_state = "Not synchronized";
         bool synchronized = false;
+        bool gnss_initially_synchronized = false;
+        bool pps_initially_disciplined = false;
         std::time_t utc_epoch = 0;
         int32_t satellites = -1;
         int32_t ntp_rate = -1;
@@ -73,6 +75,7 @@ namespace webui
     void set_ready_services(uint8_t services);
     void set_mqtt_ready(bool ready);
     void set_ote_ready(bool ready);
+    void set_ote_service_callback(void (*callback)());
     // PTP holdover needs the free-running PHC servo; when unsupported, live PTP holdover updates store 0 as startup does.
     void set_ptp_holdover_supported(bool supported);
     bool feature_enabled(Feature feature);

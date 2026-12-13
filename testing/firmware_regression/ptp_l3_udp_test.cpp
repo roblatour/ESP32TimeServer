@@ -146,6 +146,9 @@ static int xTaskCreatePinnedToCore(void (*)(void *), const char *, size_t, void 
 static int xQueueReceive(QueueHandle_t, void *, unsigned);
 static int xQueueSend(QueueHandle_t, const void *, unsigned);
 #include "webui_host_stub.h"
+static constexpr bool calculateStackSizesEnabled = false;
+enum TaskToPinToCore_t { PTP_L3_UDP_Service };
+static void report_current_task_stack_usage(TaskToPinToCore_t) {}
 #include "../../main/custom/ptp_l3_udp_service.h"
 
 struct Event

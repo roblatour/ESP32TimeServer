@@ -212,8 +212,15 @@ namespace ptp
 
         Snapshot snapshot_and_reset(int64_t now_us)
         {
+            Snapshot result{};
+            snapshot_and_reset(now_us, result);
+            return result;
+        }
+
+        void snapshot_and_reset(int64_t now_us, Snapshot &result)
+        {
             expire(now_us);
-            const Snapshot result = snapshot_;
+            result = snapshot_;
             snapshot_.min = snapshot_.current;
             snapshot_.max = snapshot_.current;
             snapshot_.overflow_drops = 0;
@@ -222,7 +229,6 @@ namespace ptp
             for (const auto &entry : entries_)
                 if (entry.active)
                     note_client(entry.mac, true);
-            return result;
         }
 
         size_t copy_active(int64_t now_us, ActiveFollower *out, size_t limit) const

@@ -236,6 +236,8 @@ namespace webui
             const char *restart_reason = nullptr;
             void (*controlled_restart)(const char *) = nullptr;
             std::atomic<bool> reload_certificate{false};
+            // A saved new self-signed identity, installed by the supervisor once the listeners stop using the old one.
+            std::atomic<Identity *> staged_identity{nullptr};
             std::atomic<bool> stopping{false};
             std::atomic<bool> storage_fault{false};
             int external_switch_gpio = -1;
@@ -352,6 +354,7 @@ namespace webui
         std::atomic<uint16_t> s_live_features{0};
         std::atomic<bool> s_mqtt_ready{false};
         std::atomic<bool> s_ote_ready{false};
+        void (*s_ote_service_callback)() = nullptr;
         portMUX_TYPE s_ote_settings_mux = portMUX_INITIALIZER_UNLOCKED;
         OteSettings s_ote_settings;
         std::atomic<uint8_t> s_display_format{0};
@@ -1050,7 +1053,7 @@ namespace webui
                     inspect_identity(s_state.uploaded.certificate, s_state.uploaded.private_key, 0, s_state.certificate) != ESP_OK)
                 {
                     mbedtls_platform_zeroize(&s_state.uploaded, sizeof(s_state.uploaded));
-                    ESP_LOGE(tag, "WebUI disabled: selected TLS identity is invalid or unreadable; use webui certificate-default");
+                    ESP_LOGE(tag, "WebUI disabled: selected TLS identity is invalid or unreadable; use webui self-signed-certificate-reset");
                     return false;
                 }
             }
@@ -1111,7 +1114,7 @@ namespace webui
                 s_state.certificate_ready = load_certificate();
             else if (identity_result != ESP_ERR_NVS_NOT_FOUND)
                 mbedtls_platform_zeroize(&s_state.identity, sizeof(s_state.identity));
-            std::printf("WebUI serial commands: webui recover, webui network-defaults, webui access-defaults, webui certificate-default, webui http-bypass, webui enable, webui authorize, webui factory-reset\n");
+            std::printf("WebUI serial commands: webui recover, webui network-defaults, webui access-defaults, webui self-signed-certificate-reset, webui http-bypass, webui enable, webui authorize, webui factory-reset\n");
             if (s_state.boot_settings.enabled != webui_disabled)
                 std::printf("WebUI access opens when the device is Open for Business (GNSS fix and PPS discipline).\n");
             random_hex(s_state.revision);
@@ -1593,7 +1596,8 @@ namespace webui
             ~CertificateBody() { mbedtls_platform_zeroize(bytes, sizeof(bytes)); }
         };
 
-        bool check_password_with_throttle(httpd_req_t *request, const char *password, esp_err_t &response, bool reauthentication = false)
+        bool check_password_with_throttle(httpd_req_t *request, const char *password, esp_err_t &response, bool reauthentication = false,
+                                          const char *rejection = nullptr)
         {
             const int64_t now = esp_timer_get_time();
             if (now < s_state.next_login)
@@ -1608,7 +1612,7 @@ namespace webui
                     ++s_state.failed_logins;
                 s_state.next_login = esp_timer_get_time() + (s_state.failed_logins == 5 ? 30 : 1) * second;
                 response = error(request, reauthentication ? "403 Forbidden" : "401 Unauthorized",
-                                 "Password not accepted. If it is lost, use webui recover on the serial console.");
+                                 rejection != nullptr ? rejection : "Password not accepted. If it is lost, use webui recover on the serial console.");
                 return false;
             }
             s_state.failed_logins = 0;
@@ -1618,9 +1622,7 @@ namespace webui
 
         bool authorize_sensitive(httpd_req_t *request, Transport transport, const char *proof, esp_err_t &response)
         {
-            if (s_state.boot_settings.login_required)
-                return check_password_with_throttle(request, proof, response, true);
-            if (transport == Transport::https && proof != nullptr &&
+            if (!s_state.boot_settings.login_required && transport == Transport::https && proof != nullptr &&
                 s_state.authorize_until > esp_timer_get_time() &&
                 std::strlen(proof) == sizeof(s_state.authorize_code) - 1 &&
                 mbedtls_ct_memcmp(proof, s_state.authorize_code, sizeof(s_state.authorize_code) - 1) == 0)
@@ -1629,8 +1631,11 @@ namespace webui
                 mbedtls_platform_zeroize(s_state.authorize_code, sizeof(s_state.authorize_code));
                 return true;
             }
-            response = error(request, "403 Forbidden", "Use a fresh code from webui authorize on the physical serial console over HTTPS.");
-            return false;
+            // Login bypass only skips sign-in; the remembered administrator password still authorizes changes.
+            return check_password_with_throttle(request, proof, response, true,
+                                                s_state.boot_settings.login_required ? nullptr
+                                                                                     : "Administrator password or webui authorize code not accepted. "
+                                                                                       "Serial codes are single-use, expire after 60 seconds and require HTTPS.");
         }
 
         esp_err_t login(httpd_req_t *request, Transport transport, const Form &form, const Session *own)
@@ -1652,6 +1657,8 @@ namespace webui
                 std::strlen(password) < min_password_length || std::strlen(password) > max_password_length ||
                 std::strcmp(password, old) == 0)
                 return error(request, "400 Bad Request", "Choose a different password of 6 to 128 bytes.");
+            if (std::strcmp(password, default_password) == 0)
+                return error(request, "400 Bad Request", "That password is reserved for system use. Choose a different password.");
             esp_err_t response = ESP_OK;
             if (!authorize_sensitive(request, transport, old, response))
                 return response;
@@ -1664,6 +1671,72 @@ namespace webui
             char cookie[128];
             set_session_cookie(request, transport, nullptr, cookie);
             return session_response(request, nullptr);
+        }
+
+        // Generates a self-signed identity from GNSS time and saves it as the built-in identity. The caller installs it.
+        bool save_builtin_identity(Identity &fresh)
+        {
+            const std::time_t now = s_state.status().utc_epoch;
+            if (now == 0)
+                return false;
+            const bool saved = generate_identity(fresh, s_state.boot_settings.network.get(NetworkField::host), now) == ESP_OK &&
+                               write_blob(identity_key, &fresh, sizeof(fresh)) == ESP_OK;
+            if (!saved)
+                ESP_LOGE(tag, "WebUI could not generate or save the self-signed TLS identity");
+            return saved;
+        }
+
+        void discard_identity(Identity *identity)
+        {
+            if (identity == nullptr)
+                return;
+            mbedtls_platform_zeroize(identity, sizeof(*identity));
+            delete identity;
+        }
+
+        // Replaces the device self-signed certificate and enables HTTP so the new certificate can be
+        // fetched and verified before it is trusted. The caller has authorized the request.
+        esp_err_t reset_self_signed_certificate(httpd_req_t *request, Transport transport)
+        {
+            if (s_state.record.settings.certificate_slot != 0)
+                return error(request, "409 Conflict", "Reset applies only while the device self-signed certificate is in use.");
+            if (!s_open_for_business.load(std::memory_order_acquire) || s_state.status().utc_epoch == 0)
+                return error(request, "503 Service Unavailable",
+                             "A new self-signed certificate needs GNSS time. Wait until the device is Open for Business and synchronized, then try again.");
+            Record candidate = s_state.record;
+            candidate.settings.http_enabled = 1;
+            if (const char *problem = access_problem(candidate); problem != nullptr)
+            {
+                char message[160];
+                std::snprintf(message, sizeof(message), "Certificate not reset: %s", problem);
+                return error(request, "400 Bad Request", message);
+            }
+            const Settings &running = s_state.boot_settings;
+            if (!running.http_enabled && (running.features & feature_ote) != 0 &&
+                running.secrets.get(SecretField::ote_password)[0] != '\0' && running.timing.ote_port == 80)
+                return error(request, "400 Bad Request",
+                             "Certificate not reset: the running OTE port conflicts with HTTP. Restart with a different OTE port first.");
+
+            Identity *fresh = new (std::nothrow) Identity{};
+            if (fresh == nullptr)
+                return error(request, "503 Service Unavailable", "Insufficient memory. Retry shortly.");
+            if (!save_builtin_identity(*fresh))
+            {
+                discard_identity(fresh);
+                return error(request, "500 Internal Server Error", "Could not create or save a new self-signed certificate; the certificate was not changed.");
+            }
+            discard_identity(s_state.staged_identity.exchange(fresh));
+            const bool http_saved = candidate.settings == s_state.record.settings || commit(candidate);
+            if (http_saved)
+                s_state.boot_settings.http_enabled = 1;
+            invalidate_sessions();
+            char cookie[128];
+            set_session_cookie(request, transport, nullptr, cookie);
+            const auto result = http_saved ? json_response(request, "{\"saved\":true,\"reconnect\":true}")
+                                           : error(request, "500 Internal Server Error",
+                                                   "New self-signed certificate saved, but HTTP access could not be enabled.");
+            s_state.reload_certificate.store(true);
+            return result;
         }
 
         esp_err_t change_certificate(httpd_req_t *request, Transport transport)
@@ -1694,6 +1767,8 @@ namespace webui
             esp_err_t response = ESP_OK;
             if (!authorize_sensitive(request, transport, input.password, response))
                 return response;
+            if (input.reset)
+                return reset_self_signed_certificate(request, transport);
 
             Record candidate = s_state.record;
             if (!input.revert)
@@ -2614,8 +2689,8 @@ namespace webui
                 return error(request, "400 Bad Request", "Use a broker DNS name, IPv4 address, or bracketed IPv6 address.");
             const bool broker_destination_change = next.device.mqtt_broker != stored.device.mqtt_broker ||
                                                    next.device.mqtt_port != stored.device.mqtt_port;
-            if (next.login_required || !next.http_enabled)
-                next.http_bypass_confirmed = 0;
+            // New HTTP bypass consent is persisted only after administrator authorization below.
+            next.http_bypass_confirmed = !next.login_required && next.http_enabled ? 1 : 0;
             if (const char *problem = access_problem(candidate); problem != nullptr)
                 return error(request, "400 Bad Request", problem);
             if (next.enabled == webui_external_switch && stored.enabled != webui_external_switch && !external_switch_on())
@@ -2673,6 +2748,7 @@ namespace webui
                                                      std::strcmp(next.secrets.get(SecretField::mqtt_username),
                                                                  stored.secrets.get(SecretField::mqtt_username)) != 0 ||
                                                      broker_destination_change || next.login_required != stored.login_required ||
+                                                     next.http_bypass_confirmed != stored.http_bypass_confirmed ||
                                                      (access_change && !s_state.boot_settings.login_required));
             if (sensitive_change && transport != Transport::https)
                 return error(request, "403 Forbidden", "This change requires HTTPS or the physical console.");
@@ -2996,6 +3072,9 @@ namespace webui
                         static_cast<long long>(now), status.synchronized ? "true" : "false",
                         static_cast<long>(status.satellites));
             json.string(status.date_time);
+            json.append(",\"gnssInitiallySynchronized\":%s,\"ppsInitiallyDisciplined\":%s",
+                        status.gnss_initially_synchronized ? "true" : "false",
+                        status.pps_initially_disciplined ? "true" : "false");
             json.append(",\"ppsState\":");
             json.string(status.pps_state);
             json.append(",\"ntpEnabled\":%s,\"ptpL2Enabled\":%s,\"ptpL3Enabled\":%s,\"mqttEnabled\":%s,\"mqttState\":",
@@ -3340,8 +3419,7 @@ namespace webui
         // Replaces the stored built-in identity only after the new one has been saved.
         bool create_builtin_identity()
         {
-            const std::time_t now = s_state.status().utc_epoch;
-            if (now == 0)
+            if (s_state.status().utc_epoch == 0)
                 return false;
             const std::unique_ptr<Identity> fresh{new (std::nothrow) Identity{}};
             if (!fresh)
@@ -3349,15 +3427,12 @@ namespace webui
                 ESP_LOGE(tag, "WebUI could not create the self-signed TLS identity: insufficient memory");
                 return false;
             }
-            const bool created = generate_identity(*fresh, s_state.boot_settings.network.get(NetworkField::host), now) == ESP_OK &&
-                                 write_blob(identity_key, fresh.get(), sizeof(*fresh)) == ESP_OK;
+            const bool created = save_builtin_identity(*fresh);
             if (created)
             {
                 s_state.identity = *fresh;
                 s_state.identity_pending = false;
             }
-            else
-                ESP_LOGE(tag, "WebUI could not generate or save the self-signed TLS identity");
             mbedtls_platform_zeroize(fresh.get(), sizeof(*fresh));
             return created;
         }
@@ -3536,7 +3611,7 @@ namespace webui
                     s_state.reboot_at.store(esp_timer_get_time() + second);
                 }
             }
-            else if (std::strcmp(line, "webui certificate-default") == 0)
+            else if (std::strcmp(line, "webui self-signed-certificate-reset") == 0)
             {
                 if (!s_open_for_business.load(std::memory_order_acquire) || s_state.status().utc_epoch == 0)
                 {
@@ -3563,10 +3638,10 @@ namespace webui
                 std::printf("\nWebUI confirmation code is wrong or expired; type the original webui command again.\n");
             }
             else if (std::strncmp(line, "webui", 5) == 0 && std::strcmp(line, "webui enable") != 0 &&
-                     std::strcmp(line, "webui certificate-default") != 0)
+                     std::strcmp(line, "webui self-signed-certificate-reset") != 0)
             {
                 std::printf("\nUnknown WebUI command. Available: webui recover, webui network-defaults, "
-                            "webui access-defaults, webui certificate-default, webui http-bypass, webui enable, webui authorize, "
+                            "webui access-defaults, webui self-signed-certificate-reset, webui http-bypass, webui enable, webui authorize, "
                             "webui factory-reset\n");
             }
         }
@@ -3790,6 +3865,8 @@ namespace webui
             for (;;)
             {
                 const int64_t now = esp_timer_get_time();
+                if (s_ote_service_callback != nullptr)
+                    s_ote_service_callback();
                 if (external_switch.update(now))
                     retry_at = 0;
                 const int64_t reboot = s_state.reboot_at.load();
@@ -3801,7 +3878,21 @@ namespace webui
                         external_switch.wait();
                         continue;
                     }
+                    Identity *const staged = s_state.staged_identity.exchange(nullptr);
+                    if (staged != nullptr)
+                    {
+                        s_state.identity = *staged;
+                        s_state.identity_pending = false;
+                        discard_identity(staged);
+                    }
                     s_state.certificate_ready = load_certificate();
+                    if (staged != nullptr && s_state.certificate_ready)
+                    {
+                        std::printf("WebUI self-signed certificate reset from the WebUI; valid until %s. HTTP access is "
+                                    "enabled. Download the certificate, verify its fingerprint and trust it again.\n",
+                                    s_state.certificate.valid_until);
+                        std::fflush(stdout);
+                    }
                     retry_at = 0;
                     s_state.reload_certificate.store(false);
                 }
@@ -4009,6 +4100,11 @@ namespace webui
     void set_ote_ready(bool ready)
     {
         s_ote_ready.store(ready, std::memory_order_release);
+    }
+
+    void set_ote_service_callback(void (*callback)())
+    {
+        s_ote_service_callback = callback;
     }
 
     const TimingSettings &effective_timing()

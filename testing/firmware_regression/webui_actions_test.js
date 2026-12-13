@@ -165,6 +165,30 @@ assert.deepEqual(keyRecap(), [
 
 console.log("PASS: WebUI single apply button, restart labelling, proposal recap table and disabled actions");
 
+function testLoginPolicyApply() {
+  const ui = vm.createContext({
+    ...context, settingsBusy: false, session: null, rows: new Map(), drafts: new Map(),
+    needsAuthorization: () => false
+  });
+  for (const [id, type, stored] of [["webuiMode", "enum", 1], ["httpEnabled", "bool", true],
+    ["httpsEnabled", "bool", true], ["loginRequired", "bool", true]])
+    ui.rows.set(id, testRow({ id, label: id, type, stored, mode: "restart" }));
+  ui.drafts.set("loginRequired", { value: "0", raw: "0", error: "" });
+  vm.runInContext(section("function booleanValue(", "function secretIndicator("), ui);
+  vm.runInContext(section("function setFieldInput(", "function editableCredential("), ui);
+  vm.runInContext(section("const accessFields =", "function ptpKeyError("), ui);
+  vm.runInContext(section("function eligible(", "async function loadSettings("), ui);
+  vm.runInContext("updateActions()", ui);
+  assert.equal(buttons.get("apply-all").disabled, false,
+    "Disabling login with HTTP enabled must leave Apply all actionable over HTTPS");
+  assert.equal(buttons.get("draft-summary").hidden, true);
+  assert.equal(buttons.get("apply-all").textContent, "Apply all proposals and restart");
+  assert.equal(ui.rows.get("loginRequired").error.hidden, true);
+  console.log("PASS: HTTPS login-bypass proposal is valid and Apply all remains enabled");
+}
+
+testLoginPolicyApply();
+
 function testConfirmationLabels() {
   const yes = {}, no = {};
   const dialog = {
@@ -192,6 +216,10 @@ function testConfirmationLabels() {
   vm.runInContext('finishConfirmation(false); confirmAction("Restart the ESP32TimeServer?", "Restart detail", true, false, "Restart the ESP32TimeServer")', popup);
   assert.equal(elements.get("confirmation-action").textContent, "Restart the ESP32TimeServer");
   assert.equal(elements.get("confirmation-action").hidden, false);
+  vm.runInContext('finishConfirmation(false); session = { loginBypass: true }; confirmAction("Authorize?", "Authorize changes", true)', popup);
+  assert.match(elements.get("confirmation-credential-label").textContent, /administrator password or .*webui authorize/,
+    "Login bypass accepts the administrator password or a serial code");
+  assert.equal(elements.get("confirmation-password").autocomplete, "current-password");
 }
 testConfirmationLabels();
 
@@ -472,6 +500,21 @@ async function testAccessModeProposal() {
   await propose();
   assert.equal(drafts.get(field.id).value, "0");
   assert.equal(vm.runInContext("accessError()", ui), "");
+  drafts.set("webuiMode", { value: "1" });
+  drafts.set("httpEnabled", { value: "1" });
+  drafts.set("loginRequired", { value: "0" });
+  assert.equal(vm.runInContext("accessError()", ui), "",
+    "HTTPS permits enabling HTTP with login bypass in the same proposal");
+  rows.get("httpEnabled").field.stored = true;
+  drafts.delete("httpEnabled");
+  assert.equal(vm.runInContext("accessError()", ui), "",
+    "HTTPS permits disabling login while HTTP is already enabled");
+  drafts.set("loginRequired", { value: "1" });
+  rows.get("loginRequired").field.stored = false;
+  assert.equal(vm.runInContext("accessError()", ui), "", "HTTPS permits restoring login");
+  ui.location.protocol = "http:";
+  assert.match(vm.runInContext("accessError()", ui), /over HTTPS/,
+    "HTTP still cannot change login policy");
   console.log("PASS: WebUI switch mode needs the switch on, requires a transport and disabling warns without changing stored values");
 }
 
@@ -511,7 +554,7 @@ function testCertificateExpiryWarning() {
   assert.equal(prompts.length, 0, "No pop-up unless the device flags the active certificate");
   warn({ mode: "Self-signed", expiryWarning: true, expiresAt: "2027-06-01 08:00" });
   assert.deepEqual(prompts[0].slice(0, 2), ["HTTPS certificate expires soon",
-    "The HTTPS certificate expires on 2027-06-01 08:00. To renew it, run 'webui certificate-default' on the serial console, then download, verify and trust the new certificate."]);
+    "The HTTPS certificate expires on 2027-06-01 08:00. To renew it, run 'webui self-signed-certificate-reset' on the serial console, then download, verify and trust the new certificate."]);
   assert.deepEqual(prompts[0].slice(2), [false, false, "", true], "The warning is a single OK-only message");
   warn({ mode: "Uploaded", expiryWarning: true, expired: true, expiresAt: "", validUntil: "2027-06-01" });
   assert.deepEqual(prompts[1].slice(0, 2), ["HTTPS certificate expired",
@@ -1220,6 +1263,7 @@ function testPtpFollowerAddresses() {
     uptime: () => "",
     historyLimit: 10,
     unavailable: "Unavailable",
+    renderDeviceTime() { },
     data: {
       dateTime: "sample", ppsState: "locked", satellites: 0, sampleUs: 0,
       ntpEnabled: false, ntpRequests: [], ntpRate: 0,
@@ -1239,6 +1283,40 @@ function testPtpFollowerAddresses() {
   assert.equal(table.rows[0][1], "192.0.2.17");
   assert.equal(table.rows[1][1], "IP unavailable");
   console.log("PASS: PTP L3 follower table displays captured source IPs and retains the unavailable fallback");
+}
+
+function testDeviceTime() {
+  const clock = { textContent: "", dataset: {} };
+  const ui = vm.createContext({ $: () => clock });
+  vm.runInContext(section("function renderDeviceTime(data)", "function renderLive(data)"), ui);
+  const check = (data, state, text = "2026-12-12 12:34:56") => {
+    ui.renderDeviceTime(data);
+    assert.equal(clock.textContent, text);
+    assert.equal(clock.dataset.timeState, state, JSON.stringify(data));
+  };
+  const base = {
+    dateTime: "2026-12-12 12:34:56", gnssInitiallySynchronized: true, ppsInitiallyDisciplined: true
+  };
+  check({ ...base, gnssInitiallySynchronized: false }, "free-run", "Date and time not yet synchronized");
+  check({ ...base, ppsInitiallyDisciplined: false, ntpEnabled: true, ntpState: "Free-run / withdrawn" }, "disciplining");
+  for (const ntpState of ["Locked", "Holdover", "Free-run / withdrawn"]) {
+    for (const ptpL2State of ["Locked", "Holdover", "Free-run / withdrawn"]) {
+      for (const ptpL3State of ["Locked", "Holdover", "Free-run / withdrawn"]) {
+        for (let mask = 0; mask < 8; ++mask) {
+          const data = {
+            ...base, ntpState, ptpL2State, ptpL3State,
+            ntpEnabled: !!(mask & 1), ptpL2Enabled: !!(mask & 2), ptpL3Enabled: !!(mask & 4)
+          };
+          const enabledStates = [ntpState, ptpL2State, ptpL3State].filter((_, i) => mask & (1 << i));
+          const expected = enabledStates.includes("Free-run / withdrawn") ? "free-run" :
+            ((mask & 1) && ntpState === "Holdover") || ((mask & 2) && ptpL2State === "Holdover") ? "holdover" : "locked";
+          check(data, expected);
+        }
+      }
+    }
+  }
+  check(base, "locked");
+  console.log("PASS: Device time startup text/colors, enabled-service precedence and L3-only holdover across all service combinations");
 }
 
 function testInventoryOrder() {
@@ -1269,6 +1347,7 @@ function testInventoryOrder() {
 
 testInventoryOrder();
 testPtpFollowerAddresses();
+testDeviceTime();
 
 Promise.all([testAccessModeProposal(), testTakeover(), testSessionAndRestart(), testNtpKeys(), testHistory()]).catch((error) => {
   console.error(error);

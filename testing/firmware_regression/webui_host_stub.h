@@ -61,6 +61,8 @@ struct Status
     char date_time[48]{};
     const char *pps_state = "Not synchronized";
     bool synchronized = false;
+    bool gnss_initially_synchronized = false;
+    bool pps_initially_disciplined = false;
     std::time_t utc_epoch = 0;
     int32_t satellites = -1;
     int32_t ntp_rate = -1;
@@ -108,6 +110,8 @@ struct CertificateNotice
 };
 inline CertificateNotice certificate_notice() { return {}; }
 inline void open_for_business() {}
+inline void (*stub_ote_service_callback)() = nullptr;
+inline void set_ote_service_callback(void (*callback)()) { stub_ote_service_callback = callback; }
 inline void start(bool, int, esp_netif_obj *(*)(), Status (*)(), size_t (*)(int64_t, ptp::ActiveFollower *, size_t),
                   void (*)(std::time_t, char *, size_t), uint32_t, void (*)(const char *))
 {

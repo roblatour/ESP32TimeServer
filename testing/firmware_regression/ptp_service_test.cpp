@@ -100,6 +100,9 @@ static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *t
     return ESP_OK;
 }
 #define TIMING_LOGW(...) ((void)0)
+static constexpr bool calculateStackSizesEnabled = false;
+enum TaskToPinToCore_t { PTP_L2_Service };
+static void report_current_task_stack_usage(TaskToPinToCore_t) {}
 #include "ptp_service_under_test.h"
 
 struct esp_eth_mac_t

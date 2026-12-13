@@ -23,6 +23,8 @@ import time
 DEFAULT_PORT = 3232
 DEFAULT_TIMEOUT = 330.0
 SOCKET_TIMEOUT = 30.0
+# The device stores and validates the image before replying; allow more time than the send idle limit.
+RESPONSE_TIMEOUT = 60.0
 CHUNK_SIZE = 16384
 MAX_RESPONSE_SIZE = 4096
 
@@ -94,7 +96,8 @@ def create_parser():
     parser.add_argument("-f", "--file", required=True, type=Path, metavar="FILE.bin",
                         help="application image, not a merged flash or bootloader image")
     parser.add_argument("--timeout", type=parse_timeout, default=DEFAULT_TIMEOUT,
-                        help="whole-upload deadline in seconds (default: 330; I/O idle limit: 30)")
+                        help="whole-upload deadline in seconds (default: 330; send idle limit: 30; "
+                        "device reply wait: 60)")
     parser.add_argument("-a", "--password", metavar="PASSWORD",
                         help="OTE password (overrides environment/prompt; visible in shell history/process arguments)")
     parser.add_argument("--password-env", default="OTE_PASSWORD", metavar="NAME",
@@ -102,8 +105,12 @@ def create_parser():
     return parser
 
 
-def upload_firmware(address, port, password, firmware_path, timeout=DEFAULT_TIMEOUT, progress=None):
-    """Return the device's success message; never retry an uncertain upload."""
+def upload_firmware(address, port, password, firmware_path, timeout=DEFAULT_TIMEOUT, progress=None,
+                    reply_wait=None):
+    """Return the device's success message; never retry an uncertain upload.
+
+    reply_wait(seconds, replied) reports how long the client waited after sending for the reply.
+    """
     address = parse_address(address)
     port = parse_port(port)
     timeout = parse_timeout(timeout)
@@ -128,12 +135,12 @@ def upload_firmware(address, port, password, firmware_path, timeout=DEFAULT_TIME
         transport_socket = None
         deadline_timer = None
 
-        def set_remaining_timeout():
+        def set_remaining_timeout(limit=SOCKET_TIMEOUT):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise UploadError("upload deadline exceeded; check the device before retrying")
             if transport_socket is not None and transport_socket.fileno() != -1:
-                transport_socket.settimeout(min(SOCKET_TIMEOUT, remaining))
+                transport_socket.settimeout(min(limit, remaining))
 
         def interrupt_at_deadline():
             # Also bound HTTP header parsing, where a slow peer could otherwise
@@ -174,15 +181,23 @@ def upload_firmware(address, port, password, firmware_path, timeout=DEFAULT_TIME
                 if progress is not None:
                     progress(sent, size)
 
-            set_remaining_timeout()
+            set_remaining_timeout(RESPONSE_TIMEOUT)
+            reply_wait_started = time.monotonic()
             try:
-                with connection.getresponse() as response:
+                replied = False
+                try:
+                    response = connection.getresponse()
+                    replied = True
+                finally:
+                    if reply_wait is not None:
+                        reply_wait(time.monotonic() - reply_wait_started, replied)
+                with response:
                     # HTTPConnection relinquishes its socket on Connection: close.
                     # Keep our reference to update the response stream's timeout.
                     parts = []
                     received = 0
                     while received < MAX_RESPONSE_SIZE:
-                        set_remaining_timeout()
+                        set_remaining_timeout(RESPONSE_TIMEOUT)
                         part = response.read1(min(1024, MAX_RESPONSE_SIZE - received))
                         if not part:
                             if response.length not in (None, 0):
@@ -191,7 +206,7 @@ def upload_firmware(address, port, password, firmware_path, timeout=DEFAULT_TIME
                         received += len(part)
                         parts.append(part)
                     message = b"".join(parts).decode("utf-8", errors="replace").strip()
-                    set_remaining_timeout()
+                    set_remaining_timeout(RESPONSE_TIMEOUT)
                     if response.status != 200:
                         raise UploadError(f"HTTP {response.status} {response.reason}: {message}")
                     if sent != size or send_error is not None:
@@ -230,8 +245,14 @@ def main(arguments=None):
                 print(f"Uploaded {percent}% ({sent}/{total} bytes)", flush=True)
                 last_percent = percent
 
+        def reply_wait(seconds, replied):
+            if replied:
+                print(f"Device replied {seconds:.1f} s after the upload was sent", flush=True)
+            else:
+                print(f"No device reply after waiting {seconds:.1f} s", file=sys.stderr, flush=True)
+
         message = upload_firmware(options.host, options.port, password, options.file,
-                                  options.timeout, progress)
+                                  options.timeout, progress, reply_wait)
         print(f"HTTP 200: {message}")
         print("Image accepted. Wait for restart, then verify the firmware and NTP service.")
         return 0

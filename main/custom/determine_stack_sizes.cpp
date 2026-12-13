@@ -21,7 +21,6 @@ static size_t Highest_LED_LCD_Button_Task_Stack_Size = 0;
 static size_t Highest_MQTT_Service_Task_Stack_Size = 0;
 static size_t Highest_NTP_Cache_Purge_Task_Stack_Size = 0;
 static size_t Highest_NTP_Server_Task_Stack_Size = 0;
-static size_t Highest_OTE_Service_Task_Stack_Size = 0;
 static size_t Highest_PPS_Discipline_Task_Stack_Size = 0;
 static size_t Highest_PTP_L2_Service_Task_Stack_Size = 0;
 static size_t Highest_PTP_L3_UDP_Service_Task_Stack_Size = 0;
@@ -78,10 +77,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
         task_name = "ntp_server_task";
         allocated_bytes = NTP_Server_Task_Stack_Size;
         safety_margin_percent = 50;
-        break;
-    case OTE_Service:
-        task_name = "ote_service_task";
-        allocated_bytes = OTE_Service_Task_Stack_Size;
         break;
     case PPS_Discipline:
         task_name = "pps_discipline_task";
@@ -177,14 +172,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
             highest_value_changed = true;
         }
         break;
-    case OTE_Service:
-        if (curent_suggestion > Highest_OTE_Service_Task_Stack_Size)
-        {
-            Highest_OTE_Service_Task_Stack_Size = curent_suggestion;
-            highest_value_changed = true;
-        }
-
-        break;
     case PPS_Discipline:
         if (curent_suggestion > Highest_PPS_Discipline_Task_Stack_Size)
         {
@@ -262,11 +249,6 @@ void report_current_task_stack_usage(TaskToPinToCore_t task_id)
             ESP_LOGW(TAG, "static constexpr size_t NTP_Server_Task_Stack_Size = %u; // %u;", static_cast<unsigned int>(Highest_NTP_Server_Task_Stack_Size), static_cast<unsigned int>(NTP_Server_Task_Stack_Size));
         else
             ESP_LOGI(TAG, "static constexpr size_t NTP_Server_Task_Stack_Size = %u; // %u;", static_cast<unsigned int>(Highest_NTP_Server_Task_Stack_Size), static_cast<unsigned int>(NTP_Server_Task_Stack_Size));
-
-        if (Highest_OTE_Service_Task_Stack_Size > OTE_Service_Task_Stack_Size)
-            ESP_LOGW(TAG, "static constexpr size_t OTE_Service_Task_Stack_Size = %u; // %u;", static_cast<unsigned int>(Highest_OTE_Service_Task_Stack_Size), static_cast<unsigned int>(OTE_Service_Task_Stack_Size));
-        else
-            ESP_LOGI(TAG, "static constexpr size_t OTE_Service_Task_Stack_Size = %u; // %u;", static_cast<unsigned int>(Highest_OTE_Service_Task_Stack_Size), static_cast<unsigned int>(OTE_Service_Task_Stack_Size));
 
         if (Highest_PPS_Discipline_Task_Stack_Size > PPS_Discipline_Task_Stack_Size)
             ESP_LOGW(TAG, "static constexpr size_t PPS_Discipline_Task_Stack_Size = %u; // %u;", static_cast<unsigned int>(Highest_PPS_Discipline_Task_Stack_Size), static_cast<unsigned int>(PPS_Discipline_Task_Stack_Size));

@@ -20,6 +20,8 @@ namespace webui
         std::string_view chain;
         std::string_view key;
         bool revert = false;
+        // Replaces the device self-signed certificate with a new one created from GNSS time.
+        bool reset = false;
     };
 
     inline bool parse_certificate_request(char (&body)[max_certificate_body + 1], size_t size, CertificateRequest &request)
@@ -46,7 +48,8 @@ namespace webui
             std::strlen(candidate.password) < min_password_length || std::strlen(candidate.password) > max_password_length)
             return false;
         candidate.revert = std::strcmp(action, "revert") == 0;
-        if (candidate.revert)
+        candidate.reset = std::strcmp(action, "reset") == 0;
+        if (candidate.revert || candidate.reset)
         {
             if (*cursor != '\0')
                 return false;

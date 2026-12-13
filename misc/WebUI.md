@@ -41,6 +41,15 @@ space for one.
 > (as requests from them are normally no where near the server's capacity 
 > which is measured in thousands of request per second).
 
+Device date and time shows **Date and time not yet synchronized** in red until
+the first GNSS fix. It then always displays the date and time,
+in yellow until startup PPS discipline passes the **Open for business**
+checkpoint. After that, an enabled NTP, PTP L2 or PTP L3 UDP Multicast service
+in free run makes the display red. Otherwise, enabled NTP or PTP L2 holdover
+makes it orange; PTP L3 UDP Multicast holdover alone does not. Red takes
+precedence over orange, and normal synchronized time retains its usual color
+(black in the light theme).
+
 The NTP Recent requests table lists individual requests, newest first, including
 repeated requests from the same IP address. Each new request moves older rows
 down and removes the oldest displayed row when the configured limit is reached.
@@ -81,7 +90,35 @@ a simple method to further secure the server if needed.
 You can manage the HTTPS certificate in **Settings**, under the WebUI security
 options. An uploaded certificate must match its private key. After changing a
 certificate, verify its fingerprint on the serial console before signing in
-again. The device does not renew certificates automatically.
+again. The device does not renew certificates automatically. **Reset the
+self-signed certificate** creates a new self-signed certificate from GNSS time,
+enables HTTP if it is disabled, and signs you out.
+
+Use **Change administrator password** to replace the current password. New
+passwords must be 6 to 128 bytes; `esp32timeserver` is reserved for system use
+and cannot be chosen.
+
+Turning **Web UI Login Required** off does not erase or change the administrator
+password, including after a restart. You can turn it off or back on from the
+HTTPS WebUI, including when HTTP is enabled. Apply the proposal and confirm the
+restart with the current administrator password; no `webui http-bypass` serial
+command is required. While login is off, a fresh `webui authorize` code is also
+accepted over HTTPS. Keep HTTPS enabled if you want to manage sensitive settings
+without serial recovery.
+
+All supported settings not marked **Firmware rebuild required** can be changed
+in the WebUI, subject to valid values, linked proposals and available hardware.
+External-switch mode requires the switch to be on. Login-policy changes, keys,
+MQTT/OTE credentials, certificates, broker destinations and restoring defaults
+require HTTPS; using HTTP does not remove these safeguards.
+
+Actions requiring administrator authorization still prompt: enter the current
+password, or, over HTTPS, a fresh
+single-use code from `webui authorize` on the physical serial console. Turning
+login back on requires the same current password to sign in. Password changes
+remain available while login is off and require either form of authorization.
+Explicit password recovery and factory-default resets still restore the system
+default password.
 
 ## If you cannot sign in
 
@@ -99,11 +136,11 @@ exact confirmation line printed by the device within 60 seconds.
   login required.
 - `webui network-defaults` restores the firmware's network settings and
   restarts the device.
-- `webui certificate-default` creates and selects a new self-signed
+- `webui self-signed-certificate-reset` creates and selects a new self-signed
   certificate. The device must be **Open for business**.
 
 After recovering access or changing a certificate, verify the certificate
 fingerprint before signing in.
 
-For more information please see the Secured Web UI access setup document
+For more information please see the Secured Web UI access setup documentte
 (misc/secured_WebUI_access_setup.md) in the project repository.

@@ -569,6 +569,32 @@ Please **Appendix 1: Serial console WebUI commands** for additional
 information related to `webui` commands.
 
 
+### Changing WebUI access settings
+
+Use the verified HTTPS WebUI to enable or disable **Web UI Login Required**,
+**Web UI HTTP Enabled** and **Web UI HTTPS Enabled**. Apply all linked proposals
+and confirm the restart with the current administrator password. While login is
+off, a fresh single-use `webui authorize` code is also accepted over HTTPS.
+Enabling HTTP with login off no longer requires `webui http-bypass` on the
+serial console.
+
+Turning login off preserves the administrator password, including across
+restarts. Turning it back on restores sign-in with that same password. Keep
+HTTPS enabled to continue managing sensitive settings from the browser. HTTP
+sends passwords and configuration in clear text, and login bypass lets anyone
+on the network use ordinary controls; use either only on a trusted, isolated
+network.
+
+All supported settings not marked **Firmware rebuild required** remain editable
+through the WebUI. Valid values, linked proposals, compiled feature availability
+and hardware requirements still apply; external-switch mode requires the switch
+to be on. Login-policy changes, symmetric keys, MQTT/OTE credentials,
+certificates, broker destinations and restoring defaults require HTTPS. Serial
+authorization codes are accepted only over HTTPS, expire after 60 seconds and
+are single-use.
+If you disable HTTPS, use the physical console to recover secure access before
+making sensitive changes.
+
 ### Appendix 1: Serial console WebUI commands
 
 WebUI commands are entered in the **running physical serial monitor**. Typing
@@ -597,7 +623,9 @@ Commands that need this confirmation:
   bypass and restarts.
 - `webui http-bypass`: enables the WebUI and unencrypted HTTP, turns login off
   and restarts. Use this only on an isolated, trusted network; anyone who can
-  reach the device can then manage it. Undo it with `webui access-defaults`.
+  reach the device can then use ordinary controls. This is a recovery alternative
+  to changing the same settings in the HTTPS WebUI with administrator
+  authorization. Undo it in the HTTPS WebUI or with `webui access-defaults`.
 - `webui factory-reset`: erases everything the WebUI has stored and restarts, so
   the device starts as if this firmware had never run before. Every WebUI
   setting returns to its firmware (compiled) default, including network, access,
@@ -626,9 +654,18 @@ Commands that act immediately:
   [Alternative: reset the certificate from the WebUI](#alternative-reset-the-certificate-from-the-webui).
 - `webui authorize`: available only while login is off. Prints a single-use
   authorization code, valid for 60 seconds. Enter it in the WebUI, over HTTPS,
-  where it asks for the **Physical serial authorization code (webui
-  authorize)**, for example to set a password or authorize a sensitive change.
-  While login is on, use the administrator password instead.
+  where it asks for the **Current administrator password or physical serial
+  authorization code**, for example to change a password or authorize a
+  sensitive change. The current administrator password is also accepted while
+  login is off. Disabling login and restarting does not erase that password;
+  enabling login again requires it for sign-in. While login is on, use the
+  administrator password instead.
+
+Use **Change administrator password** to replace the remembered password,
+whether login is on or off. New passwords must be 6 to 128 bytes.
+`esp32timeserver` is reserved for system use and cannot be chosen. Explicit
+recovery and factory-default resets still restore it as the system default
+password.
 
 For general WebUI behavior, see the existing [offline help](WebUI.md).
 

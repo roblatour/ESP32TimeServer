@@ -266,6 +266,18 @@ class MainTests(unittest.TestCase):
         self.assertIn("set OTE_PASSWORD", output.getvalue())
         prompt.assert_not_called()
 
+    def test_reports_missing_reply_wait(self):
+        def upload_without_reply(*arguments):
+            arguments[-1](60.0, False)
+            raise ote.UploadError("no complete final response")
+
+        with mock.patch.dict(os.environ, {"OTE_PASSWORD": "test-password"}), \
+                mock.patch.object(ote, "upload_firmware", side_effect=upload_without_reply), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as output:
+            result = ote.main(["-i", "device.local", "-f", "app.bin"])
+        self.assertEqual(result, 1)
+        self.assertIn("No device reply after waiting 60.0 s", output.getvalue())
+
     def test_failure_does_not_print_password(self):
         with mock.patch.dict(os.environ, {"OTE_PASSWORD": "private-test-value"}), \
                 mock.patch.object(ote, "upload_firmware", side_effect=ote.UploadError("HTTP 401 Unauthorized")), \
@@ -340,6 +352,42 @@ class LoopbackTests(unittest.TestCase):
 
     def test_http_failure_over_real_http(self):
         self.check_upload("127.0.0.1", status=400)
+
+    def test_reply_may_arrive_after_send_idle_limit(self):
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(0.4)
+                body = b"accepted\n"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_arguments):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        server.timeout = 3
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        reply_wait = mock.Mock()
+        try:
+            with firmware_image(), mock.patch.object(ote, "SOCKET_TIMEOUT", 0.1), \
+                    mock.patch.object(ote, "RESPONSE_TIMEOUT", 3.0):
+                result = ote.upload_firmware("127.0.0.1", server.server_port, "test-password",
+                                             "app.bin", timeout=5, reply_wait=reply_wait)
+        finally:
+            thread.join(timeout=5)
+            server.server_close()
+        self.assertEqual(result, "accepted")
+        reply_wait.assert_called_once()
+        seconds, replied = reply_wait.call_args.args
+        self.assertTrue(replied)
+        self.assertGreaterEqual(seconds, 0.3)
 
     def test_watchdog_bounds_slow_response_headers(self):
         stop = threading.Event()

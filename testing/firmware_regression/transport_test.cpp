@@ -8,7 +8,9 @@
 #include <vector>
 
 #define MQTT_ENABLED 1
-#define CALCULATE_STACK_SIZES_ENABLED 0
+static constexpr bool calculateStackSizesEnabled = false;
+enum TaskToPinToCore_t { Ethernet_Transport_Recovery };
+static void report_current_task_stack_usage(TaskToPinToCore_t) {}
 #define pdMS_TO_TICKS(ms) (ms)
 using EventBits_t = uint32_t;
 static constexpr EventBits_t ETH_GOT_IP_BIT = 1;

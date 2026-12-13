@@ -11,6 +11,8 @@
     do                   \
     {                    \
     } while (0)
+#define ESP_LOGI(...) ((void)0)
+static const char *TAG = "test";
 #define TIMING_LOGW(...) \
     do                   \
     {                    \

@@ -14,9 +14,6 @@
 // Unless you are changing the code associated with options below and need to know the impacts of
 // those changes have on the stack sizes then the conditional compile flags below should be disabled
 
-// CALCULATE_STACK_SIZES_ENABLED is configured in ESP32TimeServerSettings.h so
-// debugEnabled can include the stack-measurement override at compile time.
-
 // FreeRTOS task stack allocations, in bytes.
 
 static constexpr size_t Ethernet_Transport_Recovery_Task_Stack_Size = 3584;
@@ -30,7 +27,7 @@ static constexpr size_t Ethernet_Setup_Task_Stack_Size = 4096;
 static constexpr size_t MQTT_Service_Task_Stack_Size = 3512 + 1024;
 static constexpr size_t NTP_Cache_Purge_Task_Stack_Size = 2266;
 static constexpr size_t NTP_Server_Task_Stack_Size = 3560;
-static constexpr size_t OTE_Service_Task_Stack_Size = 3560 + 1024;
+static constexpr size_t OTE_Reboot_Task_Stack_Size = 3560 + 1024;
 static constexpr size_t PPS_Discipline_Task_Stack_Size = 3584; // was 3135: the PTP servo runs in this task (measure again)
 static constexpr size_t PTP_L2_Service_Task_Stack_Size = 4096;
 static constexpr size_t PTP_L3_UDP_Service_Task_Stack_Size = 6144;
@@ -49,7 +46,6 @@ typedef enum
     MQTT_Service,
     NTP_Cache_Purge,
     NTP_Server,
-    OTE_Service,
     PPS_Discipline,
     PTP_L2_Service,
     PTP_L3_UDP_Service,

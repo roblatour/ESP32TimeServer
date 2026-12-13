@@ -1,18 +1,23 @@
 Firmware regression results
-Started: 2026-11-07T22:40:16.242Z
+Started: 2026-12-13T18:58:08.175Z
 Repository: E:\Documents\ESPIDF_Projects\ESP32TimeServer
-Node: v24.19.0
+Node: v24.22.3
 SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF build).
 
 === Full host regression ===
-["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression2\\host"]
-......
+["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host"]
+..................................
 ----------------------------------------------------------------------
-Ran 6 tests in 0.151s
+Ran 34 tests in 1.137s
 
 OK
 PASS: isolated build profile helper
 PASS: portable native build-graph audit
+debug-constexpr-0-stacks-0.cpp
+debug-constexpr-1-stacks-0.cpp
+debug-constexpr-1-stacks-1.cpp
+debug-constexpr-0-stacks-1.cpp
+PASS: constexpr debug on/off, disabled-call elimination and independent stack measurement
 mac_address_test.cpp
 PASS: exact Ethernet-MAC override, unicast validation, six-byte active readback and MAC reporting
 board_support_test.cpp
@@ -109,13 +114,13 @@ PASS: TF transport, QoS gating, FAT32/probe checks, cleanup, RAM fallback and ba
 tf_card_test.cpp
 PASS: TF transport, QoS gating, FAT32/probe checks, cleanup, RAM fallback and backlog restoration
 mqtt_storage_test.cpp
-PASS: QoS 0 has no RAM allocation or queue I/O
+PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
-PASS: QoS 0 has no RAM allocation or queue I/O
+PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
-PASS: QoS 0 has no RAM allocation or queue I/O
+PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
-PASS: QoS 0 has no RAM allocation or queue I/O
+PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
 PASS: Q/q LCD and teal LED status; dynamic RAM queue, safe heap thresholds, TF write/read/scan failures, bounded FIFO eviction and one-shot fallback
 mqtt_storage_test.cpp
@@ -136,6 +141,8 @@ s31_lcd_test.cpp
 PASS: S31 LCD address fallback, cached writes, failures and cleanup
 s31_lcd_test.cpp
 PASS: unsupported S31 LCD geometries are reported explicitly
+mqtt_live_test.cpp
+PASS: MQTT retained owner, live reconnect, coherent credentials, rapid cycles, disabled state and retries
 PASS: application Arduino/SparkFun API and dependency ownership scan
 gnss_receiver_test.cpp
 gnss_receiver.cpp
@@ -151,6 +158,22 @@ PASS: application stationary-mode gating and production receiver readback
 PASS: native UBX configuration bytes, RAM/BBR layers, readback, ACK loss and NAK
 PASS: native UBX framing, resynchronization, fresh PVT, signed time and leap fields
 PASS: native receiver identity compatibility, bounded fields and transport errors
+gnss_uart_test.cpp
+gnss_uart.cpp
+gnss_receiver.cpp
+Generating Code...
+PASS: native UART ownership, 8N1 configuration, baud transitions, failure cleanup and reopen
+PASS: native UART peek/read/write, partial I/O, timeout and TX-only flush
+PASS: native application probe, NMEA fallback, transport errors and wraparound deadlines
+PASS: baud ACK loss, reconnect failure, saved-rate recovery and highest-working-rate discovery
+gnss_uart_test.cpp
+gnss_uart.cpp
+gnss_receiver.cpp
+Generating Code...
+PASS: native UART ownership, 8N1 configuration, baud transitions, failure cleanup and reopen
+PASS: native UART peek/read/write, partial I/O, timeout and TX-only flush
+PASS: native application probe, NMEA fallback, transport errors and wraparound deadlines
+PASS: baud ACK loss, reconnect failure, saved-rate recovery and highest-working-rate discovery
 gnss_uart_test.cpp
 gnss_uart.cpp
 gnss_receiver.cpp
@@ -215,21 +238,25 @@ auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=0 / PTP required=0, HMAC vectors, all message types, key rotation, tampering and bounds
 auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=0 / PTP required=1, HMAC vectors, all message types, key rotation, tampering and bounds
 auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=1 / PTP required=0, HMAC vectors, all message types, key rotation, tampering and bounds
 auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=1 / PTP required=1, HMAC vectors, all message types, key rotation, tampering and bounds
 auth_test.cpp
 ntp_auth_under_test.cpp
@@ -300,6 +327,7 @@ auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=0 / PTP required=0, HMAC vectors, all message types, key rotation, tampering and bounds
 auth_test.cpp
 ntp_auth_under_test.cpp
@@ -370,38 +398,65 @@ auth_test.cpp
 ntp_auth_under_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: PTP signing follows a live active-key change on the next message
 PASS: independent NTP required=0 / PTP required=1, HMAC vectors, all message types, key rotation, tampering and bounds
 ptp_host_tests.cpp
 PTP host tests passed
 ptp_master_selection_test.cpp
 PASS: GNSS-only ranking, startup, qualification, sequence wrap/replay, expiry, recovery, capacity and legacy mode
 ptp_service_test.cpp
-PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
-ptp_service_test.cpp
+ptp_l2_auth_under_test.cpp
+Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: disabled-default authentication activation, live required policy and SPP mismatch rejection
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
 Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
+PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
+ptp_service_test.cpp
+ptp_l2_auth_under_test.cpp
+Generating Code...
+PASS: live L2 enable/disable, rapid-cycle stale work rejection and fresh election without PHC reset
+PASS: live L2 domain, timer cadence, follower/foreign timeout and election reconfiguration
 PASS: PTP wire headers, PPS/holdover qualification, shared TX and bounded recovery-aware ingress
 ptp_service_test.cpp
 ptp_l2_auth_under_test.cpp
@@ -420,7 +475,70 @@ ptp_l2_auth_under_test.cpp
 Generating Code...
 PASS: failed authentication policy never publishes PTP or transmits unsigned
 ptp_l3_udp_test.cpp
+PASS: live UDP domain, priority, timer, follower/foreign timeout and ranked election transitions
+PASS: live UDP withdrawal, multicast rejoin, independent L2 activity and rapid-cycle stale request rejection
 PASS: UDP multicast wire checks, dual sockets, E2E hardware timestamps, PHC epoch isolation, election, holdover rejection and socket cleanup
+PASS: WebUI boot-effective PTP domain, priorities, and unchanged Announce quality on IPv4 and IPv6
+PASS: WebUI single apply button, restart labelling, proposal recap table and disabled actions
+PASS: HTTPS login-bypass proposal is valid and Apply all remains enabled
+PASS: WebUI separate always-expanded HTTPS entries, matching headings/separators and refresh visibility
+PASS: WebUI one-second holdover controls, boundary steps and exact fractional proposals
+PASS: Sign-out preserves both dark and light themes
+PASS: WebUI certificate expiry pop-up is a single OK-only message with expiry time and renewal hint
+PASS: WebUI proposals round-trip through device storage, keeping secrets HTTPS-only
+PASS: WebUI inventory.h places every settings row in its own section
+PASS: PTP L3 follower table displays captured source IPs and retains the unavailable fallback
+PASS: Device time startup text/colors, enabled-service precedence and L3-only holdover across all service combinations
+PASS: Recent history renders captured satellites and requested column order
+PASS: WebUI takeover saves the old page's proposals and retries until the other session is signed out
+PASS: WebUI switch mode needs the switch on, requires a transport and disabling warns without changing stored values
+PASS: WebUI timeout bounds, idle logout, zero timeout, bounded activity and restart Logon screen
+PASS: Generated NTP/PTP keys avoid cross-ring collisions, honor ranges and preserve concurrent edits
+PASS: Live MQTT credentials and all Settings secrets toggle together, including recap values
+webui_test.cpp
+PASS: WebUI device time survives startup discipline, holdover and free run after initial GNSS synchronization
+PASS: WebUI serves both clock favicon URLs without a session and preserves other static assets
+PASS: WebUI server Origin and CSRF checks, transport cookies, logout, session expiry, and password throttling
+PASS: WebUI accepts the full atomic form and rejects duplicate or oversized input
+PASS: WebUI imports zero to four NTP keys independently of compiled empty slots
+PASS: WebUI NTP and PTP reveals return their own default, stored and effective keys without reauthentication
+PASS: WebUI keeps proposals on the device and returns credential proposals only over HTTPS
+PASS: WebUI rejects malformed or oversized proposal storage without changing kept proposals
+PASS: WebUI takeover checks the ticket, waits for the old page to save its proposals, then replaces it
+PASS: WebUI signs out an unreachable old session after the grace period and allows only one session
+PASS: WebUI password is remembered across login bypass, authorizes bypass changes and cannot be the default
+PASS: WebUI applies independent live service switches only after durable commit, without reboot
+PASS: Live OTE enable, disable, replacement and removal respect readiness and durable commit
+PASS: WebUI publishes PTP ring and active key live after commit, with failed-stage and failed-save isolation
+PASS: WebUI publishes complete live PTP policies after commit, with independent generations and authentication validation
+PASS: WebUI display and MQTT policies apply only after commit; load shedding enforces firmware ceilings and stays staged
+PASS: WebUI rejects stale and HTTP key/reset submissions atomically and invalidates access on successful HTTPS reset
+PASS: Standalone WebUI restart requires authorization and preserves settings and proposals
+PASS: WebUI confirmed restart logs off every session before the controlled restart with the requested reason
+PASS: HTTPS WebUI toggles login with HTTP enabled using administrator authorization and durable confirmation
+PASS: WebUI assigned addresses include every LLA/ULA/GUA, omit other scopes and show unassigned
+PASS: WebUI certificate replacement and reversion select only verified, staged identities and invalidate sessions
+PASS: WebUI self-signed reset needs GNSS time and the self-signed identity, stages a new identity, enables HTTP and signs out
+PASS: WebUI certificate expiry warnings start six weeks ahead and escalate inside two weeks or after expiry
+PASS: WebUI history captures satellites per sample and serializes zero and unavailable counts correctly
+PASS: WebUI event timestamps share the displayed UTC snapshot, defer newer requests and retain sample-time history
+PASS: Every NTP request creates a newest-first IP/time row, including repeated IPs, with oldest-row eviction and ring wrap
+PASS: External switch fails closed fast, needs one steady closed second, does not poll and uses session-invalidating shutdown
+PASS: WebUI schema 1 records round-trip, require every field, skip unknown IDs and retain other schemas
+PASS: WebUI optional-feature selections persist and reject corruption and conflicts
+PASS: WebUI service selections persist without restart and respect compiled and network availability
+PASS: WebUI MQTT and LCD settings validate input, persist, and apply without restart
+PASS: WebUI stages enumerated IP preferences within compiled network options
+PASS: WebUI stages only bounded PTP/GNSS protocol settings
+PASS: WebUI secrets retain explicit removal and bound replacement inputs
+PASS: WebUI validates complete static, DHCP, hostname and unicast MAC proposals
+PASS: WebUI staged record activation retains the previous slot across failed writes
+PASS: WebUI display edits persist without requesting restart
+PASS: WebUI transport policy rejects no transport, port collision and unconfirmed HTTP bypass
+PASS: WebUI keys round-trip, retain without disclosure, and reject malformed rings and active IDs
+PASS: WebUI preserves validated timer bounds and restart semantics
+PASS: WebUI certificate requests enforce exact bundle framing, size bounds and clean revert or reset
+PASS: WebUI recent ring keeps the newest bounded entries and follower snapshots do not mutate tracking
 leap_seconds_test.cpp
 PASS: leap transitions, bulletin expiry, 2027 continuous-UTC cutover, receiver precedence/conflicts, historical timestamps and atomic policy state
 pps_capture_test.cpp
@@ -483,8 +601,11 @@ PASS: network mode 8, LCD width 20, health checks 1 (NTP=1, PTP=0)
 network_modes_test.cpp
 PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 test.cpp
+PASS: live NTP disable/re-enable gates IPv4 and IPv6 hardware replies without restarting
+PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies
 PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=0
 startup_test.cpp
+PASS: startup WebUI URL uses the complete lowercase hostname for short and maximum-length names
 PASS: GNSS startup polling jitter, invalid timing, missing PPS, slow queries and LCD progress
 sync_test.cpp
 PASS: stationary-mode RAM readback, ACK-without-change, missing ACK, read failure and first-sync gating
@@ -496,7 +617,9 @@ timestamp_test.cpp
 PASS: hardware timestamps, missing/stale timestamps, recovery signaling, no software downgrade
 transport_test.cpp
 PASS: first failed attempt restarts immediately, no-MQTT/no-input detection, stale link, healthy shedding, cable loss
+PASS: recent timing drops and software replies defer recovery verification; expired drops do not hide network failure
 ingress_test.cpp
+PASS: runtime NTP, PTP L2 and PTP L3 UDP Multicast enable flags route ingress frames
 PASS: bounded ingress at 9k/10k/11k/13k/50k, timed 10k/s worker with no pool saturation, control frames and full queues
 load_test.cpp
 PASS: sustained 8,500/10,000 rates at 11k/13k/50k offered load, bounded bursts, no window refill and indication expiry
@@ -509,8 +632,11 @@ PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or 
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 test.cpp
+PASS: live NTP disable/re-enable gates IPv4 and IPv6 hardware replies without restarting
+PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies
 PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=1
 startup_test.cpp
+PASS: startup WebUI URL uses the complete lowercase hostname for short and maximum-length names
 PASS: GNSS startup polling jitter, invalid timing, missing PPS, slow queries and LCD progress
 sync_test.cpp
 PASS: stationary-mode RAM readback, ACK-without-change, missing ACK, read failure and first-sync gating
@@ -522,7 +648,9 @@ timestamp_test.cpp
 PASS: hardware timestamps, missing/stale timestamps, recovery signaling, no software downgrade
 transport_test.cpp
 PASS: first failed attempt restarts immediately, no-MQTT/no-input detection, stale link, healthy shedding, cable loss
+PASS: recent timing drops and software replies defer recovery verification; expired drops do not hide network failure
 ingress_test.cpp
+PASS: runtime NTP, PTP L2 and PTP L3 UDP Multicast enable flags route ingress frames
 PASS: bounded ingress at 9k/10k/11k/13k/50k, timed 10k/s worker with no pool saturation, control frames and full queues
 load_test.cpp
 PASS: sustained 8,500/10,000 rates at 11k/13k/50k offered load, bounded bursts, no window refill and indication expiry
@@ -535,10 +663,10 @@ PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or 
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 
-SUITE COMPLETED: Full host regression (167.8 seconds)
+SUITE COMPLETED: Full host regression (198.6 seconds)
 
 === Network regression in both debug modes ===
-["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression2\\host","--network-only"]
+["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host","--network-only"]
 network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
@@ -592,9 +720,9 @@ PASS: network mode 8, LCD width 20, health checks 1 (NTP=1, PTP=0)
 network_modes_test.cpp
 PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 
-SUITE COMPLETED: Network regression in both debug modes (13.6 seconds)
+SUITE COMPLETED: Network regression in both debug modes (14.4 seconds)
 
-Total passes: 256
+Total passes: 366
 Total fails: 0
 Suites completed successfully: 2/2
-Finished: 2026-11-07T22:43:17.616Z
+Finished: 2026-12-13T19:01:41.266Z

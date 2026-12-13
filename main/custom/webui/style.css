@@ -357,6 +357,9 @@ input[type="checkbox"]:checked::before { background: var(--inverse); transform: 
   letter-spacing: -.04em;
   overflow-wrap: anywhere;
 }
+.clock[data-time-state="disciplining"] { color: #e6c200; }
+.clock[data-time-state="holdover"] { color: #ed8500; }
+.clock[data-time-state="free-run"] { color: #d22; }
 .clock-details, .service dl { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; }
 .clock-details { border-top: 1px solid var(--line); padding-top: .7rem; }
 .clock-details dd, .service dd { overflow-wrap: anywhere; }

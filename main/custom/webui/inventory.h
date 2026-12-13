@@ -343,7 +343,7 @@ namespace webui
                     WEBUI_BOOL(debugEnabled, "Development Debug Enabled"),
                     WEBUI_BOUND(serialMonitorSpeed, "Development Serial Monitor Speed", "baud", "Positive rate supported by the serial console.", "Monitor and firmware settings must agree.", nullptr),
                     WEBUI_FLAG(STARTUP_HEALTH_TEST_ENABLED, "Development Startup Health Test Enabled", "Runs boot-time tests when NTP is compiled in.", "Controls whether the health-test task and its instrumentation are compiled in."),
-                    WEBUI_FLAG(calculateStackSizesEnabled, "Development Calculate Stack Sizes Enabled", "Forces debug instrumentation; use only for development.", "Changes the task enumeration and compiles stack measurement code."),
+                    WEBUI_FLAG(calculateStackSizesEnabled, "Development Calculate Stack Sizes Enabled", "Use only for development.", "Changes the task enumeration and compiles stack measurement code."),
                     WEBUI_BOUND(Default_Safety_Margin_Percent, "Development Default Stack Safety Margin", "%", "Nonnegative percentage.", "Used by stack-size diagnostics.", nullptr),
                     WEBUI_STACK(Ethernet_Transport_Recovery_Task_Stack_Size, "Development Ethernet Transport Recovery Task Stack Size"),
                     WEBUI_STACK(GNSS_Recovery_Task_Stack_Size, "Development GNSS Recovery Task Stack Size"),
@@ -354,7 +354,6 @@ namespace webui
                     WEBUI_STACK(MQTT_Service_Task_Stack_Size, "Development MQTT Service Task Stack Size"),
                     WEBUI_STACK(NTP_Cache_Purge_Task_Stack_Size, "Development NTP Cache Purge Task Stack Size"),
                     WEBUI_STACK(NTP_Server_Task_Stack_Size, "Development NTP Server Task Stack Size"),
-                    WEBUI_STACK(OTE_Service_Task_Stack_Size, "Development OTE Service Task Stack Size"),
                     WEBUI_STACK(PPS_Discipline_Task_Stack_Size, "Development PPS Discipline Task Stack Size"))
 #if STARTUP_HEALTH_TEST_ENABLED
         WEBUI_GROUP("Development",

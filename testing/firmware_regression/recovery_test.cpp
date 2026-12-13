@@ -6,7 +6,9 @@
 #include <string>
 
 #define PTP_FREE_RUNNING 0
-#define CALCULATE_STACK_SIZES_ENABLED 0
+static constexpr bool calculateStackSizesEnabled = false;
+enum TaskToPinToCore_t { Ethernet_Transport_Recovery };
+static void report_current_task_stack_usage(TaskToPinToCore_t) {}
 #define pdMS_TO_TICKS(ms) (ms)
 using esp_err_t = int;
 using esp_eth_handle_t = void *;

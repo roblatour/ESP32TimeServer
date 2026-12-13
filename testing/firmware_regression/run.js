@@ -12,6 +12,7 @@ fs.mkdirSync(out, { recursive: true });
 
 function runWebUiTests() {
   run(process.execPath, [path.join(__dirname, "webui_actions_test.js")]);
+  write("webui_status_under_test.h", fn("static webui::Status webui_status()"));
   const webuiDir = path.join(root, "main", "custom", "webui");
   const webui = fs.readFileSync(path.join(webuiDir, "webui.cpp"), "utf8").replace(/\r\n/g, "\n");
   write("webui_assets_under_test.h", [
@@ -36,6 +37,7 @@ function runWebUiTests() {
     sourceSection(webui, "constexpr const char *certificate_keys[]", "constexpr int64_t second"),
     "struct AccessState { Session sessions[1]{}; Takeover takeover{}; char replaced[65]{};",
     "Transport replaced_transport = Transport::https; unsigned failed_logins = 0; int64_t next_login = 0;",
+    "int64_t authorize_until = 0; char authorize_code[25]{};",
     "Record record{}; Settings defaults{}, boot_settings{}; const char *revision = \"fixture-revision\"; int external_switch_gpio = -1;",
     "Identity identity{}; UploadedIdentity uploaded{};",
     "webui::Status current_status{}; webui::Status status() { return current_status; }",
@@ -44,6 +46,7 @@ function runWebUiTests() {
     "std::array<ptp::ActiveFollower, 1> follower_scratch{};",
     "Recent<HistorySample, max_history_count> history;",
     "std::atomic<int64_t> reboot_at{0}; std::atomic<bool> reload_certificate{false}, stopping{false};",
+    "std::atomic<Identity *> staged_identity{nullptr};",
     "const char *restart_reason = nullptr; void (*controlled_restart)(const char *) = nullptr; };",
     "static AccessState s_state;",
     "static unsigned commits = 0;",
@@ -55,6 +58,17 @@ function runWebUiTests() {
     "  ++commits; s_state.record = record; s_state.revision = \"updated-revision\"; return true;",
     "}",
     "bool provision_password(Record &record) { record.credential.bootstrap = 1; return commit(record); }",
+    "bool make_credential(const char *password, bool bootstrap, Credential &credential) {",
+    "  credential.salt.fill(1); credential.hash.fill(0); credential.bootstrap = bootstrap;",
+    "  std::memcpy(credential.hash.data(), password, std::min(std::strlen(password), credential.hash.size())); return true;",
+    "}",
+    "bool verify_password(const char *password) {",
+    "  ++password_checks;",
+    "  if (!mock_use_credential) return mock_password_ok;",
+    "  if (!password || std::strlen(password) < min_password_length || std::strlen(password) > max_password_length) return false;",
+    "  Credential candidate; make_credential(password, false, candidate);",
+    "  return candidate.hash == s_state.record.credential.hash;",
+    "}",
     "esp_err_t inspect_identity(std::span<const uint8_t>, std::span<const uint8_t>, int64_t, CertificateInfo &) {",
     "  return identity_valid ? ESP_OK : ESP_ERR_INVALID_SIZE;",
     "}",
@@ -94,11 +108,17 @@ function runWebUiTests() {
       "bool check_password_with_throttle(",
       "int hex_digit(", "bool decode_form_value("].map(name => sourceFunction(webui, name)),
     sourceSection(webui, "struct Form\n", "static_assert(std::size(editable)"),
-    "bool authorize_sensitive(httpd_req_t *request, Transport, const char *, esp_err_t &response) {",
-    "  if (mock_password_ok) return true;",
-    "  response = error(request, \"403 Forbidden\", \"Authorization not accepted.\"); return false;",
-    "}",
+    sourceFunction(webui, "bool authorize_sensitive("),
+    sourceFunction(webui, "esp_err_t change_password("),
     sourceSection(webui, "struct CertificateBody\n", "bool check_password_with_throttle("),
+    "std::atomic<bool> s_open_for_business{true};",
+    "static bool save_identity_ok = true; static unsigned identity_saves = 0;",
+    "bool save_builtin_identity(Identity &fresh) {",
+    "  if (!save_identity_ok || s_state.status().utc_epoch == 0) return false;",
+    "  ++identity_saves; std::memcpy(fresh.certificate, \"fresh\", sizeof(\"fresh\")); return true;",
+    "}",
+    sourceFunction(webui, "void discard_identity("),
+    sourceFunction(webui, "esp_err_t reset_self_signed_certificate("),
     sourceFunction(webui, "esp_err_t change_certificate("),
     sourceSection(webui, "class JsonBuffer\n", "void field_header("),
     sourceFunction(webui, "void field_header("),
@@ -343,7 +363,10 @@ write("native_startup_under_test.h", [
   fn("static bool initialize_nvs_storage()"),
   fn("static esp_err_t configure_console()"),
   fn("static void initialize_delayed_psram()"),
-  fn("static void confirm_running_ota_image()"),
+  fn("static void confirm_ota_image_is_good()"),
+  fn("void setup_log_levels()"),
+  fn("bool get_webui_ready_to_start(bool nvs_initialized)"),
+  fn("void start_webui(bool webui_ready_to_start)"),
   fn('extern "C" void app_main()'),
 ].join("\n"));
 write("pps_capture_under_test.h", [
@@ -461,6 +484,8 @@ write("mqtt_storage_under_test.h", [
 ].join("\n"));
 write("mqtt_destination_under_test.h", fn("static void mqtt_prepare_destination_queue("));
 write("mqtt_owner_under_test.h", [
+  sourceSection(source, "struct mqtt_ntp_event_t\n", "\n};") + "\n};",
+  fn("static void mqtt_enqueue_ntp_request(const struct sockaddr_storage &source_address)\n{"),
   fn("static void format_time_to_ISO8601("),
   fn("static bool mqtt_start_connection()"),
   fn("static void mqtt_service_task("),
@@ -495,7 +520,7 @@ write("restart_under_test.h", [
   fn("static void restart_deadline_callback("),
   fn("static void controlled_restart(const char *reason)\n"),
 ].join("\n"));
-const mqttFunction = fn("static bool mqtt_build_report(");
+const mqttFunction = section("using mqtt_follower_snapshot_t", "static bool mqtt_build_report_alloc(");
 write("mqtt_report_limits_under_test.h", "#define MQTT_USE_TF_CARD 1\n" + section("// The report buffer is sized from the client limits",
   "static constexpr size_t MQTT_NTP_EVENT_QUEUE_DEPTH"));
 {
@@ -521,7 +546,8 @@ for (const name of mqttNames) {
 }
 mqttMetrics.push(`static void mqtt_metrics_set_maximum()\n{\n${mqttCounters.join("\n")}\n}`);
 write("mqtt_metrics_under_test.h", mqttMetrics.join("\n"));
-write("mqtt_report_under_test.h", fn("static size_t json_append(") + mqttFunction);
+write("mqtt_report_under_test.h", fn("static size_t json_append(") + mqttFunction +
+  fn("static bool mqtt_build_report_alloc(char **payload, size_t *payload_length)\n{"));
 write("ptp_service_under_test.h", [
   section("static uint8_t s_ptp_source_mac", "static constexpr uint8_t PTP_L2_MULTICAST_MAC"),
   section("static constexpr uint8_t PTP_L2_MULTICAST_MAC", "static void ptp_write_u16(").replace(/\n#endif\s*$/, ""),
@@ -592,27 +618,39 @@ function runMacAddressTests() {
 }
 function runDebugSettingsTests() {
   const settings = sourceSection(settingsTemplate, "// (Optional) debug support", "// Baud for an ESP-IDF UART console");
-  for (const [debug, stacks] of [[false, 0], [true, 0], [false, 1]]) {
-    const enabled = debug || Boolean(stacks);
-    const name = `debug-constexpr-${Number(debug)}-stacks-${stacks}`;
-    write(`${name}.cpp`, [
+  const stackSetting = "static constexpr bool calculateStackSizesEnabled = false;";
+  if (!settings.includes("static constexpr bool debugEnabled = false;") || !settingsTemplate.includes(stackSetting))
+    throw new Error("debugEnabled or calculateStackSizesEnabled not found in the settings template");
+  const stackHeader = path.join(root, "main", "custom", "determine_stack_sizes.h").replace(/\\/g, "/");
+  for (const [debug, stacks] of [[false, false], [true, false], [true, true], [false, true]]) {
+    const name = `debug-constexpr-${Number(debug)}-stacks-${Number(stacks)}`;
+    // determine_stack_sizes.h includes ESP32TimeServerSettings.h; supply just the two settings it checks.
+    write(path.join(name, "ESP32TimeServerSettings.h"), [
+      "#pragma once",
+      "#include <cstddef>",
       settings.replace("debugEnabled = false;", `debugEnabled = ${debug};`),
+      stackSetting.replace("false;", `${stacks};`),
+    ].join("\n"));
+    write(`${name}.cpp`, [
+      `#include "${stackHeader}"`,
       "#ifdef debugEnabled",
       '#error "debugEnabled must be a C++ constant, not a macro"',
       "#endif",
-      `static_assert(debugEnabled == ${enabled});`,
-      enabled ? "int debug_only_path() { return 7; }" : "int debug_only_path();",
+      `static_assert(debugEnabled == ${debug});`,
+      debug ? "int debug_only_path() { return 7; }" : "int debug_only_path();",
       "int main() {",
       "  if (debugEnabled) return debug_only_path() == 7 ? 0 : 1;",
       "  else return 0;",
       "}",
     ].join("\n"));
-    // The disabled case deliberately has no definition: linking proves the debug-only call is eliminated.
-    run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/std:c++17",
-      `/DCALCULATE_STACK_SIZES_ENABLED=${stacks}`, path.join(out, `${name}.cpp`), `/Fe${name}.exe`]);
+    // Optimized like the firmware build. The disabled case deliberately has no definition: linking proves the
+    // debug-only call is eliminated.
+    const args = ["/nologo", "/EHsc", "/W4", "/WX", "/O2", "/std:c++17", `/I${path.join(out, name)}`,
+      path.join(out, `${name}.cpp`), `/Fe${name}.exe`];
+    run("cl.exe", args);
     run(path.join(out, `${name}.exe`), []);
   }
-  console.log("PASS: constexpr debug on/off, disabled-call elimination and forced debug for stack measurements");
+  console.log("PASS: constexpr debug on/off, disabled-call elimination and independent stack measurement");
 }
 if (process.argv.includes("--debug-only")) {
   runDebugSettingsTests();

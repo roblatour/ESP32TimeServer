@@ -8,6 +8,11 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # Required to build on ESP-IDF v6.0.2+
 CONFIG_LIBC_NEWLIB=y
 
+# Allocate mbedTLS record buffers to fit current traffic rather than reserving
+# the maximum record buffers for every TLS connection.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+
 # ==============================================================================
 # COMPILER WARNING CONFIGURATION
 # ==============================================================================

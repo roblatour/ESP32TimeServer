@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2
+// ESP32 Time Server v4.2.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -176,6 +176,8 @@ static esp_netif_t *s_eth_netif = nullptr;
 static std::atomic<bool> s_webui_ethernet_initialized{false};
 static webui::TimingSettings s_webui_timing{};
 static std::atomic<int32_t> s_webui_satellite_count{-1};
+static std::atomic<std::time_t> s_webui_initial_gnss_utc_epoch{0};
+static std::atomic<int64_t> s_webui_initial_gnss_sample_us{0};
 
 static constexpr i2c_port_t LCD_I2C_PORT = I2C_NUM_0;
 static constexpr gpio_num_t LCD_I2C_SDA_GPIO = static_cast<gpio_num_t>(LCDI2CSDAPin);
@@ -237,6 +239,8 @@ static int s_ote_progress_percent = -1;
 static int64_t s_ote_failure_display_until_us = 0;
 static int64_t s_ote_reboot_at_us = 0;
 static char s_ote_error_reason[lcdColumns + 1] = "";
+static std::atomic<bool> s_ote_listener_setup_complete{false};
+static bool s_ote_listener_running = false;
 
 static std::atomic<bool> s_time_setting_in_progress{false};
 static std::atomic<bool> s_time_has_been_set{false};
@@ -1003,12 +1007,12 @@ static_assert(MQTT_RAM_QUEUE_BYTES % 4 == 0, "MQTT_RAM_QUEUE_BYTES must be a mul
 static_assert(mqtt_queue::ReportQueue<MQTT_RAM_QUEUE_BYTES>::record_bytes(MQTT_REPORT_BUFFER_SIZE) <= MQTT_RAM_QUEUE_BYTES,
               "MQTT_RAM_QUEUE_BYTES must hold at least one largest report; raise it or lower the MQTT client report limits");
 
-static constexpr size_t MQTT_NTP_EVENT_QUEUE_DEPTH = 1024;
+static constexpr size_t MQTT_NTP_EVENT_QUEUE_DEPTH = 256;
 static constexpr size_t MQTT_NTP_EVENT_BATCH_LIMIT = 128;
+static constexpr uint32_t MQTT_QUEUED_PUBLISH_DELAY_MS = 50;
 
 static constexpr uint32_t MQTT_RESTART_PUBLISH_TIMEOUT_MS = 1000;
 static constexpr uint32_t MQTT_RESTART_LOCK_TIMEOUT_MS = 1500;
-static constexpr uint32_t MQTT_QUEUED_PUBLISH_DELAY_MS = 250;
 static constexpr char TF_MOUNT_POINT[] = "/tfcard";
 static constexpr char TF_QUEUE_DIRECTORY[] = "/tfcard/Queue";
 
@@ -1018,6 +1022,14 @@ struct mqtt_client_request_t
     uint8_t address[sizeof(struct in6_addr)] = {};
     uint32_t requests = 0;
 };
+
+struct mqtt_ntp_event_t
+{
+    uint8_t address_family = 0;
+    uint8_t reserved[3]{};
+    uint8_t address[sizeof(struct in6_addr)]{};
+};
+static_assert(sizeof(mqtt_ntp_event_t) == 20);
 
 static SemaphoreHandle_t s_mqtt_stats_mutex = nullptr;
 static QueueHandle_t s_mqtt_ntp_event_queue = nullptr;
@@ -1076,9 +1088,6 @@ static std::atomic<bool> s_mqtt_client_table_overflown{false};
 static size_t s_mqtt_client_count = 0;
 
 static int64_t s_mqtt_last_link_up_us = 0;
-// One buffer serves periodic reports, queued TF reports and the final restart report; s_mqtt_report_mutex
-// serializes it together with the RAM queue and the discarded-report counter.
-static char s_mqtt_payload[MQTT_REPORT_BUFFER_SIZE] = "";
 using mqtt_ram_queue_t = mqtt_queue::ReportQueue<MQTT_RAM_QUEUE_BYTES>;
 static mqtt_ram_queue_t *s_mqtt_ram_queue = nullptr;
 static bool s_mqtt_ram_queue_allocation_attempted = false;
@@ -2594,8 +2603,9 @@ static constexpr size_t IPV6_HEADER_SIZE = 40;
 static constexpr size_t UDP_HEADER_SIZE = 8;
 static constexpr size_t RAW_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV4_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
 static constexpr size_t RAW_IPV6_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV6_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
-static constexpr size_t HARDWARE_NTP_REQUEST_QUEUE_DEPTH = 256;
 static constexpr size_t HARDWARE_NTP_REQUEST_BUFFER_COUNT = 64; // Do not increase this value, larger pools caused unacceptable internal/DMA-memory pressure
+static constexpr size_t HARDWARE_NTP_REQUEST_QUEUE_DEPTH = HARDWARE_NTP_REQUEST_BUFFER_COUNT;
+static_assert(HARDWARE_NTP_REQUEST_QUEUE_DEPTH >= HARDWARE_NTP_REQUEST_BUFFER_COUNT);
 static constexpr size_t HARDWARE_NTP_REQUEST_BUFFER_SIZE = ETH_HEADER_SIZE + IPV6_HEADER_SIZE + 60 + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
 static constexpr uint32_t HARDWARE_NTP_TRANSMIT_RETRY_COUNT = 3;
 static constexpr uint32_t HARDWARE_NTP_TRANSMIT_RETRY_DELAY_US = 10;
@@ -8029,14 +8039,24 @@ static void setup_gnss()
             }
         }
 
+        nmea_rmc_time_t nmea_time{};
         if (!ubx_fix_ready && nmea_fallback_enabled)
         {
-            nmea_rmc_time_t nmea_time{};
             nmea_fix_ready = wait_for_nmea_rmc_time(&nmea_time, 1200UL);
         }
 
         if (ubx_fix_ready || nmea_fix_ready)
         {
+            if (s_webui_initial_gnss_utc_epoch.load(std::memory_order_relaxed) == 0)
+            {
+                const auto &pvt = s_gnss_time_solution;
+                const std::time_t initial_utc = nmea_fix_ready
+                                                    ? epoch_from_utc(nmea_time.year, nmea_time.month, nmea_time.day,
+                                                                     nmea_time.hour, nmea_time.minute, nmea_time.second)
+                                                    : epoch_from_utc(pvt.year, pvt.month, pvt.day, pvt.hour, pvt.minute, pvt.second);
+                s_webui_initial_gnss_sample_us.store(esp_timer_get_time(), std::memory_order_relaxed);
+                s_webui_initial_gnss_utc_epoch.store(initial_utc, std::memory_order_release);
+            }
             if (nmea_fix_ready)
                 s_use_nmea_fallback = true;
 
@@ -8140,26 +8160,41 @@ static void format_time_to_ISO8601(time_t value, char *output, size_t output_siz
 
 static void mqtt_enqueue_ntp_request(const struct sockaddr_storage &source_address)
 {
-    if (ntp_load_shedding_active() || s_mqtt_ntp_event_queue == nullptr ||
-        xQueueSend(s_mqtt_ntp_event_queue, &source_address, 0) != pdTRUE)
+    if (ntp_load_shedding_active() || s_mqtt_ntp_event_queue == nullptr)
+    {
         s_ntp_telemetry_events_dropped.fetch_add(1, std::memory_order_relaxed);
-}
+        return;
+    }
 
-static void mqtt_note_ntp_request(const struct sockaddr_storage &source_address)
-{
-    size_t address_size = 0;
-    const void *address = nullptr;
+    mqtt_ntp_event_t event{};
     if (source_address.ss_family == AF_INET)
     {
-        address = &reinterpret_cast<const struct sockaddr_in *>(&source_address)->sin_addr;
-        address_size = sizeof(struct in_addr);
+        event.address_family = static_cast<uint8_t>(AF_INET);
+        memcpy(event.address, &reinterpret_cast<const struct sockaddr_in *>(&source_address)->sin_addr,
+               sizeof(struct in_addr));
     }
     else if (source_address.ss_family == AF_INET6)
     {
-        address = &reinterpret_cast<const struct sockaddr_in6 *>(&source_address)->sin6_addr;
-        address_size = sizeof(struct in6_addr);
+        event.address_family = static_cast<uint8_t>(AF_INET6);
+        memcpy(event.address, &reinterpret_cast<const struct sockaddr_in6 *>(&source_address)->sin6_addr,
+               sizeof(struct in6_addr));
     }
     else
+    {
+        s_ntp_telemetry_events_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+
+    if (xQueueSend(s_mqtt_ntp_event_queue, &event, 0) != pdTRUE)
+        s_ntp_telemetry_events_dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
+static void mqtt_note_ntp_request(const mqtt_ntp_event_t &event)
+{
+    const sa_family_t address_family = static_cast<sa_family_t>(event.address_family);
+    const size_t address_size = address_family == AF_INET ? sizeof(struct in_addr) : address_family == AF_INET6 ? sizeof(struct in6_addr)
+                                                                                                                : 0;
+    if (address_size == 0)
         return;
 
     if (s_mqtt_stats_mutex == nullptr || xSemaphoreTake(s_mqtt_stats_mutex, portMAX_DELAY) != pdTRUE)
@@ -8170,8 +8205,8 @@ static void mqtt_note_ntp_request(const struct sockaddr_storage &source_address)
 
         for (size_t index = 0; index < s_mqtt_client_count; index++)
         {
-            if (s_mqtt_clients[index].address_family == source_address.ss_family &&
-                memcmp(s_mqtt_clients[index].address, address, address_size) == 0)
+            if (s_mqtt_clients[index].address_family == address_family &&
+                memcmp(s_mqtt_clients[index].address, event.address, address_size) == 0)
             {
                 s_mqtt_clients[index].requests++;
                 xSemaphoreGive(s_mqtt_stats_mutex);
@@ -8182,8 +8217,8 @@ static void mqtt_note_ntp_request(const struct sockaddr_storage &source_address)
         if (s_mqtt_client_count < MQTT_NTP_CLIENT_LIMIT)
         {
             mqtt_client_request_t &client = s_mqtt_clients[s_mqtt_client_count];
-            client.address_family = source_address.ss_family;
-            memcpy(client.address, address, address_size);
+            client.address_family = address_family;
+            memcpy(client.address, event.address, address_size);
             client.requests = 1;
             s_mqtt_client_count++;
             xSemaphoreGive(s_mqtt_stats_mutex);
@@ -8195,6 +8230,14 @@ static void mqtt_note_ntp_request(const struct sockaddr_storage &source_address)
             if (!s_mqtt_client_table_overflown)
             {
                 char address_text[IP_ADDRESS_TEXT_SIZE] = "";
+                struct sockaddr_storage source_address{};
+                source_address.ss_family = address_family;
+                if (address_family == AF_INET)
+                    memcpy(&reinterpret_cast<struct sockaddr_in *>(&source_address)->sin_addr,
+                           event.address, address_size);
+                else
+                    memcpy(&reinterpret_cast<struct sockaddr_in6 *>(&source_address)->sin6_addr,
+                           event.address, address_size);
                 format_socket_address(source_address, address_text, sizeof(address_text));
                 ESP_LOGW(TAG, "Client table has overflowed, request for %s not recorded.", address_text);
             }
@@ -8489,9 +8532,7 @@ static void mqtt_send_queued_messages()
             mqtt_fallback_from_tf();
         return;
     }
-    char *payload = s_mqtt_payload;
-    if (length >= sizeof(s_mqtt_payload))
-        payload = static_cast<char *>(mqtt_allocate_queue_storage(length + 1));
+    char *payload = static_cast<char *>(mqtt_allocate_queue_storage(length + 1));
     if (payload == nullptr)
     {
         TIMING_LOGW(TAG, "Insufficient safe heap to read legacy TF MQTT report; leaving it queued");
@@ -8503,7 +8544,11 @@ static void mqtt_send_queued_messages()
     const int close_result = fclose(file);
     payload[length] = '\0';
     if (!read_ok || close_result != 0)
+    {
+        heap_caps_free(payload);
         mqtt_fallback_from_tf();
+        return;
+    }
     else if (mqtt_publish_queued_report(payload, length))
     {
         if (debugEnabled)
@@ -8511,10 +8556,13 @@ static void mqtt_send_queued_messages()
             ESP_LOGW(TAG, "Published queued message (TF): %.200s", payload);
         }
         if (unlink(files.oldest_path) != 0 || !mqtt_tf_refresh_queue_count())
+        {
+            heap_caps_free(payload);
             mqtt_fallback_from_tf();
+            return;
+        }
     }
-    if (payload != s_mqtt_payload)
-        heap_caps_free(payload);
+    heap_caps_free(payload);
 }
 
 static uint32_t gnss_locked_seconds_this_period()
@@ -8543,6 +8591,16 @@ static uint32_t gnss_locked_seconds_this_period()
 // A length equal to payload_size marks failure; callers must not publish the partial JSON.
 static size_t json_append(char *payload, size_t payload_size, size_t len, const char *format, ...)
 {
+    if (payload == nullptr)
+    {
+        va_list arguments;
+        va_start(arguments, format);
+        const int written = vsnprintf(nullptr, 0, format, arguments);
+        va_end(arguments);
+        if (written < 0 || static_cast<size_t>(written) > SIZE_MAX - len)
+            return SIZE_MAX;
+        return len + static_cast<size_t>(written);
+    }
     if (len >= payload_size)
         return payload_size;
     va_list arguments;
@@ -8555,60 +8613,193 @@ static size_t json_append(char *payload, size_t payload_size, size_t len, const 
     return end >= payload_size ? payload_size : end;
 }
 
-static bool mqtt_build_report(char *payload, size_t payload_size)
+using mqtt_follower_snapshot_t = decltype(s_ptp_followers.snapshot_and_reset(0));
+
+struct mqtt_report_snapshot_t
 {
-    uint32_t queued_messages = static_cast<uint32_t>(s_mqtt_queued_messages_count.load());
-    uint32_t queued_messages_discarded = s_mqtt_queued_messages_discarded;
+    uint32_t queued_messages = 0;
+    uint32_t queued_messages_discarded = 0;
+    mqtt_follower_snapshot_t follower_snapshot{};
+    uint32_t most_requests_per_second = 0;
+    bool load_shedding_this_period = false;
+    char publishing_date_and_time[25]{};
+    char last_synchronized_and_disciplined[25]{};
+    char last_gnss_unsynchronized[25]{};
+    char last_pps_undisciplined[25]{};
+    int64_t link_up_us = 0;
+    uint8_t satellite_min = 0;
+    uint8_t satellite_max = 0;
+    uint8_t satellite_count = 0;
+    bool ethernet_connected = false;
+    bool gnss_locked = false;
+    bool gnss_timing_valid = false;
+    bool gnss_valid = false;
+    bool sync_fresh = false;
+    bool sanity_matched = false;
+    bool pps_active = false;
+    bool pps_discipline_active = false;
+    bool pps_synchronized = false;
+    unsigned long uptime = 0;
+    uint32_t malloc_cap_dma = 0;
+    uint32_t free_heap = 0;
+    uint32_t minimum_free_heap = 0;
+    uint32_t largest_free_8bit_block = 0;
+    uint32_t pps_pulses = 0;
+    uint32_t gnss_locked_seconds = 0;
+    uint32_t authenticated_valid = 0;
+    uint32_t authenticated_invalid = 0;
+    uint32_t unauthenticated_valid = 0;
+    uint32_t unauthenticated_invalid = 0;
+    uint32_t telemetry_dropped = 0;
+    uint32_t synchronized_responses = 0;
+    uint32_t gnss_unsynchronized_responses = 0;
+    uint32_t pps_undisciplined_responses = 0;
+    uint32_t drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
+    size_t client_count = 0;
+    bool clients_overflown = false;
+    bool clients_locked = false;
+};
+
+static mqtt_report_snapshot_t *mqtt_capture_report_snapshot()
+{
+    void *storage = mqtt_allocate_queue_storage(sizeof(mqtt_report_snapshot_t));
+    if (storage == nullptr)
+    {
+        TIMING_LOGW(TAG, "Insufficient safe heap to capture MQTT report; report not published");
+        return nullptr;
+    }
+    auto *captured = new (storage) mqtt_report_snapshot_t{};
+    auto &snapshot = *captured;
+    snapshot.queued_messages = static_cast<uint32_t>(s_mqtt_queued_messages_count.load());
+    snapshot.queued_messages_discarded = s_mqtt_queued_messages_discarded;
     s_mqtt_queued_messages_discarded = 0;
     const bool ptp_active = ptp_any_transport_time_qualified() && s_ptp_service_active.load(std::memory_order_acquire);
     portENTER_CRITICAL(&s_ptp_followers_mux);
     if (!ptp_active)
         s_ptp_followers.clear();
-    const auto follower_snapshot = s_ptp_followers.snapshot_and_reset(esp_timer_get_time());
+    s_ptp_followers.snapshot_and_reset(esp_timer_get_time(), snapshot.follower_snapshot);
     portEXIT_CRITICAL(&s_ptp_followers_mux);
-    uint32_t most_requests_per_second = s_ntp_most_requests_per_second.exchange(0, std::memory_order_relaxed);
-    const bool load_shedding_this_period = s_ntp_shed_during_period.exchange(false, std::memory_order_relaxed);
+    snapshot.most_requests_per_second = s_ntp_most_requests_per_second.exchange(0, std::memory_order_relaxed);
+    snapshot.load_shedding_this_period = s_ntp_shed_during_period.exchange(false, std::memory_order_relaxed);
 
-    char publishing_date_and_time[25] = "";
-    format_time_to_ISO8601(utc_now(), publishing_date_and_time, sizeof(publishing_date_and_time));
-
-    char last_synchronized_and_disciplined[25] = "";
-    char last_gnss_unsynchronized[25] = "";
-    char last_pps_undisciplined[25] = "";
-    format_time_to_ISO8601(s_last_synchronized_and_disciplined.load(), last_synchronized_and_disciplined, sizeof(last_synchronized_and_disciplined));
-    format_time_to_ISO8601(s_last_gnss_unsynchronized.load(), last_gnss_unsynchronized, sizeof(last_gnss_unsynchronized));
-    format_time_to_ISO8601(s_last_pps_undisciplined.load(), last_pps_undisciplined, sizeof(last_pps_undisciplined));
+    format_time_to_ISO8601(utc_now(), snapshot.publishing_date_and_time, sizeof(snapshot.publishing_date_and_time));
+    format_time_to_ISO8601(s_last_synchronized_and_disciplined.load(), snapshot.last_synchronized_and_disciplined,
+                           sizeof(snapshot.last_synchronized_and_disciplined));
+    format_time_to_ISO8601(s_last_gnss_unsynchronized.load(), snapshot.last_gnss_unsynchronized,
+                           sizeof(snapshot.last_gnss_unsynchronized));
+    format_time_to_ISO8601(s_last_pps_undisciplined.load(), snapshot.last_pps_undisciplined,
+                           sizeof(snapshot.last_pps_undisciplined));
 
     int64_t link_up_total_us = s_eth_link_up_total_us.load();
     int64_t connected_since_us = s_eth_link_connected_us.load();
     if (connected_since_us > 0)
         link_up_total_us += esp_timer_get_time() - connected_since_us;
-    int64_t link_up_us = link_up_total_us - s_mqtt_last_link_up_us;
+    snapshot.link_up_us = link_up_total_us - s_mqtt_last_link_up_us;
     s_mqtt_last_link_up_us = link_up_total_us;
 
-    uint8_t satellite_min = s_satellite_min.exchange(UINT8_MAX);
-    uint8_t satellite_max = s_satellite_max.exchange(0);
-    if (satellite_min == UINT8_MAX)
+    snapshot.satellite_min = s_satellite_min.exchange(UINT8_MAX);
+    snapshot.satellite_max = s_satellite_max.exchange(0);
+    if (snapshot.satellite_min == UINT8_MAX)
     {
-        satellite_min = s_satellite_count.load();
-        satellite_max = satellite_min;
+        snapshot.satellite_min = s_satellite_count.load();
+        snapshot.satellite_max = snapshot.satellite_min;
     }
+    snapshot.satellite_count = s_satellite_count.load();
+    snapshot.ethernet_connected = s_ethernet_connected.load();
+    snapshot.gnss_locked = s_gnss_locked.load();
+    snapshot.gnss_timing_valid = s_ntp_gnss_timing_valid.load();
+    snapshot.gnss_valid = !s_ntp_gnss_invalid.load();
+    snapshot.sync_fresh = !s_ntp_sync_stale.load();
+    snapshot.sanity_matched = !s_ntp_sanity_mismatch.load();
+    snapshot.pps_active = s_ntp_pps_active.load();
+    snapshot.pps_discipline_active = s_pps_discipline_active.load();
+    snapshot.pps_synchronized = !s_ntp_pps_missing.load();
+    snapshot.uptime = static_cast<unsigned long>(esp_timer_get_time() / 1000000LL);
+    if (s_mqtt_settings.memory)
+    {
+        snapshot.malloc_cap_dma = heap_caps_get_free_size(MALLOC_CAP_DMA);
+        snapshot.free_heap = esp_get_free_heap_size();
+        snapshot.minimum_free_heap = esp_get_minimum_free_heap_size();
+        snapshot.largest_free_8bit_block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    }
+    snapshot.pps_pulses = s_pps_pulses.exchange(0);
+    snapshot.gnss_locked_seconds = gnss_locked_seconds_this_period();
 
+    if (ntpServerEnabled)
+    {
+        snapshot.authenticated_valid = s_ntp_authenticated_valid_requests.exchange(0);
+        snapshot.authenticated_invalid = s_ntp_authenticated_invalid_requests.exchange(0);
+        snapshot.unauthenticated_valid = s_ntp_unauthenticated_valid_requests.exchange(0);
+        snapshot.unauthenticated_invalid = s_ntp_unauthenticated_invalid_requests.exchange(0);
+        s_ntp_valid_requests.exchange(0);
+        s_ntp_invalid_requests.exchange(0);
+        snapshot.telemetry_dropped = s_ntp_telemetry_events_dropped.exchange(0);
+        snapshot.synchronized_responses = s_ntp_responses_synchronized_and_disciplined.exchange(0);
+        snapshot.gnss_unsynchronized_responses = s_ntp_responses_gnss_unsynchronized.exchange(0);
+        snapshot.pps_undisciplined_responses = s_ntp_responses_pps_undisciplined.exchange(0);
+        for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
+            snapshot.drop_counts[index] = s_ntp_drop_counts[index].load(std::memory_order_relaxed);
+
+        if (s_mqtt_settings.clients && xSemaphoreTake(s_mqtt_stats_mutex, portMAX_DELAY) == pdTRUE)
+        {
+            std::sort(s_mqtt_clients, s_mqtt_clients + s_mqtt_client_count,
+                      [](const mqtt_client_request_t &left, const mqtt_client_request_t &right)
+                      {
+                          auto address_family_order = [](sa_family_t address_family)
+                          {
+                              if (address_family == AF_INET)
+                                  return 0;
+                              if (address_family == AF_INET6)
+                                  return 1;
+                              return 2;
+                          };
+                          int left_order = address_family_order(left.address_family);
+                          int right_order = address_family_order(right.address_family);
+                          if (left_order != right_order)
+                              return left_order < right_order;
+                          size_t address_size = left.address_family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
+                          return memcmp(left.address, right.address, address_size) < 0;
+                      });
+            snapshot.client_count = s_mqtt_client_count;
+            snapshot.clients_locked = true;
+        }
+        snapshot.clients_overflown = s_mqtt_client_table_overflown.exchange(false);
+    }
+    return captured;
+}
+
+static void mqtt_release_report_snapshot(mqtt_report_snapshot_t *snapshot)
+{
+    if (snapshot->clients_locked)
+    {
+        s_mqtt_client_count = 0;
+        xSemaphoreGive(s_mqtt_stats_mutex);
+    }
+    snapshot->~mqtt_report_snapshot_t();
+    heap_caps_free(snapshot);
+}
+
+static bool mqtt_render_report(char *payload, size_t payload_size, size_t *output_length,
+                               const mqtt_report_snapshot_t &snapshot)
+{
+    const uint32_t queued_messages = snapshot.queued_messages;
+    const uint32_t queued_messages_discarded = snapshot.queued_messages_discarded;
+    const auto &follower_snapshot = snapshot.follower_snapshot;
     size_t len = 0;
 
     len = json_append(payload, payload_size, len, "{");
 
     len = json_append(payload, payload_size, len, "\"current\":{");
-    len = json_append(payload, payload_size, len, "\"time\":\"%s\",", publishing_date_and_time);
-    len = json_append(payload, payload_size, len, "\"uptime\":%lu,", (unsigned long)(esp_timer_get_time() / 1000000LL));
-    len = json_append(payload, payload_size, len, "\"ethernet_up\":%s,", s_ethernet_connected.load() ? "true" : "false");
+    len = json_append(payload, payload_size, len, "\"time\":\"%s\",", snapshot.publishing_date_and_time);
+    len = json_append(payload, payload_size, len, "\"uptime\":%lu,", snapshot.uptime);
+    len = json_append(payload, payload_size, len, "\"ethernet_up\":%s,", snapshot.ethernet_connected ? "true" : "false");
 
     // to make this easy on the user - the following have been simplified for reporting so the user sees true when things are ok and false when they are not
-    bool current_gnss_locked = s_gnss_locked.load();                 // Indicates whether GNSS currently has a satellite lock
-    bool current_gnss_timing_valid = s_ntp_gnss_timing_valid.load(); // Tracks if GNSS timing data is valid
-    bool current_gnss_valid = !s_ntp_gnss_invalid.load();            // Signals GNSS timing missing, expired, or unusable
-    bool current_sync_fresh = !s_ntp_sync_stale.load();              // Shows if last successful sync is too old
-    bool current_sanity_matched = !s_ntp_sanity_mismatch.load();     // Marks detected mismatch between GNSS time and sanity checks (if the gnss time is outside the timeframe that it should be)
+    const bool current_gnss_locked = snapshot.gnss_locked;             // Indicates whether GNSS currently has a satellite lock
+    const bool current_gnss_timing_valid = snapshot.gnss_timing_valid; // Tracks if GNSS timing data is valid
+    const bool current_gnss_valid = snapshot.gnss_valid;               // Signals GNSS timing missing, expired, or unusable
+    const bool current_sync_fresh = snapshot.sync_fresh;               // Shows if last successful sync is too old
+    const bool current_sanity_matched = snapshot.sanity_matched;       // Marks detected mismatch between GNSS time and sanity checks
     bool current_gnss_ok = current_gnss_locked && current_gnss_timing_valid && current_gnss_valid && current_sync_fresh && current_sanity_matched;
 
     len = json_append(payload, payload_size, len, "\"gnss_synchronized\":%s,", current_gnss_ok ? "true" : "false");
@@ -8624,10 +8815,10 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
     }
 
     // to make this easy on the user - the following have been simplified for reporting so the user sees true when things are ok and false when they are not
-    bool current_pps_active = s_ntp_pps_active.load();                   // Is PPS present right now?
-    bool current_pps_discipline_active = s_pps_discipline_active.load(); // Is the PPS disciplining algorithm engaged?
-    bool current_pps_synchronized = !s_ntp_pps_missing.load();           // Is PPS missing in a way that constitutes a synchronization fault?
-    bool current_pps_ok = current_pps_active && current_pps_discipline_active && current_pps_synchronized;
+    const bool current_pps_active = snapshot.pps_active;                       // Is PPS present right now?
+    const bool current_pps_discipline_active = snapshot.pps_discipline_active; // Is the PPS disciplining algorithm engaged?
+    const bool current_pps_synchronized = snapshot.pps_synchronized;           // Is PPS missing in a way that constitutes a synchronization fault?
+    const bool current_pps_ok = current_pps_active && current_pps_discipline_active && current_pps_synchronized;
 
     len = json_append(payload, payload_size, len, "\"pps_disciplined\":%s,", current_pps_ok ? "true" : "false");
     if (!current_pps_ok)
@@ -8639,7 +8830,7 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
         len = json_append(payload, payload_size, len, "},");
     }
 
-    len = json_append(payload, payload_size, len, "\"satellites\":%u", (unsigned int)s_satellite_count.load());
+    len = json_append(payload, payload_size, len, "\"satellites\":%u", (unsigned int)snapshot.satellite_count);
 
     if (s_mqtt_settings.memory)
     {
@@ -8648,12 +8839,12 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
         // len = json_append(payload, payload_size, len, "\"malloc_cap_8bit\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT));
         // len = json_append(payload, payload_size, len, "\"malloc_cap_32bit\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_32BIT));
         // len = json_append(payload, payload_size, len, "\"malloc_cap_internal\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-        len = json_append(payload, payload_size, len, "\"malloc_cap_dma\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_DMA));
+        len = json_append(payload, payload_size, len, "\"malloc_cap_dma\":%lu,", (unsigned long)snapshot.malloc_cap_dma);
         // len = json_append(payload, payload_size, len, "\"malloc_cap_spiram\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
         // len = json_append(payload, payload_size, len, "\"malloc_cap_default\":%lu,", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
-        len = json_append(payload, payload_size, len, "\"free_heap\":%lu,", (unsigned long)esp_get_free_heap_size());
-        len = json_append(payload, payload_size, len, "\"minimum_free_heap\":%lu,", (unsigned long)esp_get_minimum_free_heap_size());
-        len = json_append(payload, payload_size, len, "\"largest_free_8bit_block\":%lu", (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        len = json_append(payload, payload_size, len, "\"free_heap\":%lu,", (unsigned long)snapshot.free_heap);
+        len = json_append(payload, payload_size, len, "\"minimum_free_heap\":%lu,", (unsigned long)snapshot.minimum_free_heap);
+        len = json_append(payload, payload_size, len, "\"largest_free_8bit_block\":%lu", (unsigned long)snapshot.largest_free_8bit_block);
         len = json_append(payload, payload_size, len, "}},");
     }
     else
@@ -8670,107 +8861,92 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
     };
 
     len = json_append(payload, payload_size, len, "\"this_period\":{");
-    len = json_append(payload, payload_size, len, "\"ethernet_up_secs\":%lld,", (long long)(link_up_us / 1000000LL));
-    len = json_append(payload, payload_size, len, "\"pps_pulses\":%lu,", (unsigned long)s_pps_pulses.exchange(0));
-    len = json_append(payload, payload_size, len, "\"gnss_locked_secs\":%lu,", (unsigned long)gnss_locked_seconds_this_period());
+    len = json_append(payload, payload_size, len, "\"ethernet_up_secs\":%lld,", (long long)(snapshot.link_up_us / 1000000LL));
+    len = json_append(payload, payload_size, len, "\"pps_pulses\":%lu,", (unsigned long)snapshot.pps_pulses);
+    len = json_append(payload, payload_size, len, "\"gnss_locked_secs\":%lu,", (unsigned long)snapshot.gnss_locked_seconds);
     len = json_append(payload, payload_size, len, "\"satellites\":{");
-    len = json_append(payload, payload_size, len, "\"min\":%u,", (unsigned int)satellite_min);
-    len = json_append(payload, payload_size, len, "\"max\":%u", (unsigned int)satellite_max);
+    len = json_append(payload, payload_size, len, "\"min\":%u,", (unsigned int)snapshot.satellite_min);
+    len = json_append(payload, payload_size, len, "\"max\":%u", (unsigned int)snapshot.satellite_max);
     len = json_append(payload, payload_size, len, "}");
     if (ntpServerEnabled)
     {
         len = json_append(payload, payload_size, len, ",\"ntp\":{");
         len = json_append(payload, payload_size, len, "\"requests\":{");
-        const uint32_t authenticated_valid = s_ntp_authenticated_valid_requests.exchange(0);
-        const uint32_t authenticated_invalid = s_ntp_authenticated_invalid_requests.exchange(0);
-        const uint32_t unauthenticated_valid = s_ntp_unauthenticated_valid_requests.exchange(0);
-        const uint32_t unauthenticated_invalid = s_ntp_unauthenticated_invalid_requests.exchange(0);
-        s_ntp_valid_requests.exchange(0);
-        s_ntp_invalid_requests.exchange(0);
-
         if (s_mqtt_settings.distinguish_authenticated && ntpAuthenticationEnabled)
         {
-            len = json_append(payload, payload_size, len, "\"authenticated\":{\"valid\":%lu,\"invalid\":%lu},", (unsigned long)authenticated_valid, (unsigned long)authenticated_invalid);
-            len = json_append(payload, payload_size, len, "\"unauthenticated\":{\"valid\":%lu,\"invalid\":%lu},", (unsigned long)unauthenticated_valid, (unsigned long)unauthenticated_invalid);
+            len = json_append(payload, payload_size, len, "\"authenticated\":{\"valid\":%lu,\"invalid\":%lu},",
+                              (unsigned long)snapshot.authenticated_valid, (unsigned long)snapshot.authenticated_invalid);
+            len = json_append(payload, payload_size, len, "\"unauthenticated\":{\"valid\":%lu,\"invalid\":%lu},",
+                              (unsigned long)snapshot.unauthenticated_valid, (unsigned long)snapshot.unauthenticated_invalid);
         }
         else
         {
-            len = json_append(payload, payload_size, len, "\"valid\":%lu,", (unsigned long)(authenticated_valid + unauthenticated_valid));
-            len = json_append(payload, payload_size, len, "\"invalid\":%lu,", (unsigned long)(authenticated_invalid + unauthenticated_invalid));
+            len = json_append(payload, payload_size, len, "\"valid\":%lu,",
+                              (unsigned long)(snapshot.authenticated_valid + snapshot.unauthenticated_valid));
+            len = json_append(payload, payload_size, len, "\"invalid\":%lu,",
+                              (unsigned long)(snapshot.authenticated_invalid + snapshot.unauthenticated_invalid));
         }
 
-        len = json_append(payload, payload_size, len, "\"load_shedding\":%s,", load_shedding_this_period ? "true" : "false");
-        len = json_append(payload, payload_size, len, "\"telemetry_dropped\":%lu,", (unsigned long)s_ntp_telemetry_events_dropped.exchange(0));
-        len = json_append(payload, payload_size, len, "\"max_per_second\":%lu", (unsigned long)most_requests_per_second);
+        len = json_append(payload, payload_size, len, "\"load_shedding\":%s,",
+                          snapshot.load_shedding_this_period ? "true" : "false");
+        len = json_append(payload, payload_size, len, "\"telemetry_dropped\":%lu,", (unsigned long)snapshot.telemetry_dropped);
+        len = json_append(payload, payload_size, len, "\"max_per_second\":%lu", (unsigned long)snapshot.most_requests_per_second);
         len = json_append(payload, payload_size, len, "},");
         len = json_append(payload, payload_size, len, "\"responses\":{");
-        len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":%lu,", (unsigned long)s_ntp_responses_synchronized_and_disciplined.exchange(0));
-        len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":%lu,", (unsigned long)s_ntp_responses_gnss_unsynchronized.exchange(0));
-        len = json_append(payload, payload_size, len, "\"pps_undisciplined\":%lu", (unsigned long)s_ntp_responses_pps_undisciplined.exchange(0));
+        len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":%lu,", (unsigned long)snapshot.synchronized_responses);
+        len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":%lu,", (unsigned long)snapshot.gnss_unsynchronized_responses);
+        len = json_append(payload, payload_size, len, "\"pps_undisciplined\":%lu", (unsigned long)snapshot.pps_undisciplined_responses);
         len = json_append(payload, payload_size, len, "},\"drops\":{");
         for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
             len = json_append(payload, payload_size, len, "%s\"%s\":%" PRIu32,
                               index == 0 ? "" : ",", NTP_DROP_REASON_NAMES[index],
-                              s_ntp_drop_counts[index].load(std::memory_order_relaxed));
+                              snapshot.drop_counts[index]);
         len = json_append(payload, payload_size, len, "}");
 
         if (s_mqtt_settings.clients)
         {
             len = json_append(payload, payload_size, len, ",\"clients\":[");
             bool first_client = true;
-            if (xSemaphoreTake(s_mqtt_stats_mutex, portMAX_DELAY) == pdTRUE)
+            for (size_t index = 0; index < snapshot.client_count &&
+                                   index < s_mqtt_settings.ntp_client_limit &&
+                                   (payload == nullptr || len < payload_size);
+                 index++)
             {
-                std::sort(s_mqtt_clients, s_mqtt_clients + s_mqtt_client_count,
-                          [](const mqtt_client_request_t &left, const mqtt_client_request_t &right)
-                          {
-                              auto address_family_order = [](sa_family_t address_family)
-                              {
-                                  if (address_family == AF_INET)
-                                      return 0;
-                                  if (address_family == AF_INET6)
-                                      return 1;
-                                  return 2;
-                              };
-                              int left_order = address_family_order(left.address_family);
-                              int right_order = address_family_order(right.address_family);
-                              if (left_order != right_order)
-                                  return left_order < right_order;
-                              size_t address_size = left.address_family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
-                              return memcmp(left.address, right.address, address_size) < 0;
-                          });
-                for (size_t index = 0; index < s_mqtt_client_count &&
-                                       index < s_mqtt_settings.ntp_client_limit && len < payload_size;
-                     index++)
-                {
-                    struct sockaddr_storage address{};
-                    address.ss_family = s_mqtt_clients[index].address_family;
-                    if (address.ss_family == AF_INET)
-                        memcpy(&reinterpret_cast<struct sockaddr_in *>(&address)->sin_addr, s_mqtt_clients[index].address, sizeof(struct in_addr));
-                    else if (address.ss_family == AF_INET6)
-                        memcpy(&reinterpret_cast<struct sockaddr_in6 *>(&address)->sin6_addr, s_mqtt_clients[index].address, sizeof(struct in6_addr));
-                    else
-                        continue;
+                struct sockaddr_storage address{};
+                address.ss_family = s_mqtt_clients[index].address_family;
+                if (address.ss_family == AF_INET)
+                    memcpy(&reinterpret_cast<struct sockaddr_in *>(&address)->sin_addr, s_mqtt_clients[index].address, sizeof(struct in_addr));
+                else if (address.ss_family == AF_INET6)
+                    memcpy(&reinterpret_cast<struct sockaddr_in6 *>(&address)->sin6_addr, s_mqtt_clients[index].address, sizeof(struct in6_addr));
+                else
+                    continue;
 
-                    char address_text[IP_ADDRESS_TEXT_SIZE] = "";
-                    if (!format_socket_address(address, address_text, sizeof(address_text)))
-                        continue;
-                    len = json_append(payload, payload_size, len, "%s{\"address\":\"%s\",\"requests\":%lu}",
-                                      first_client ? "" : ",", address_text,
-                                      static_cast<unsigned long>(s_mqtt_clients[index].requests));
-                    first_client = false;
-                }
-                s_mqtt_client_count = 0;
-                xSemaphoreGive(s_mqtt_stats_mutex);
+                char address_text[IP_ADDRESS_TEXT_SIZE] = "";
+                if (!format_socket_address(address, address_text, sizeof(address_text)))
+                    continue;
+                len = json_append(payload, payload_size, len, "%s{\"address\":\"%s\",\"requests\":%lu}",
+                                  first_client ? "" : ",", address_text,
+                                  static_cast<unsigned long>(s_mqtt_clients[index].requests));
+                first_client = false;
             }
             len = json_append(payload, payload_size, len, "],");
-            len = json_append(payload, payload_size, len, "\"clients_overflown\":%s", s_mqtt_client_table_overflown.exchange(false) ? "true" : "false");
+            len = json_append(payload, payload_size, len, "\"clients_overflown\":%s",
+                              snapshot.clients_overflown ? "true" : "false");
         }
         len = json_append(payload, payload_size, len, "}");
     }
     if (ptpL2ServerEnabled || ptpL3ServerEnabled)
     {
         len = json_append(payload, payload_size, len, ",");
-        if (len < payload_size)
+        if (payload == nullptr)
+        {
+            const int written = ptp::format_follower_report(nullptr, 0, follower_snapshot);
+            if (written < 0 || static_cast<size_t>(written) > SIZE_MAX - len)
+                len = SIZE_MAX;
+            else
+                len += static_cast<size_t>(written);
+        }
+        else if (len < payload_size)
         {
             const int written = ptp::format_follower_report(payload + len, payload_size - len, follower_snapshot);
             if (written < 0 || static_cast<size_t>(written) >= payload_size - len)
@@ -8785,27 +8961,79 @@ static bool mqtt_build_report(char *payload, size_t payload_size)
         len = json_append(payload, payload_size, len, "},");
         len = json_append(payload, payload_size, len, "\"historical\":{");
         len = json_append(payload, payload_size, len, "\"gnss_receiver_last\":{");
-        len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":\"%s\",", last_synchronized_and_disciplined);
-        len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":\"%s\",", last_gnss_unsynchronized);
-        len = json_append(payload, payload_size, len, "\"pps_undisciplined\":\"%s\"", last_pps_undisciplined);
+        len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":\"%s\",", snapshot.last_synchronized_and_disciplined);
+        len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":\"%s\",", snapshot.last_gnss_unsynchronized);
+        len = json_append(payload, payload_size, len, "\"pps_undisciplined\":\"%s\"", snapshot.last_pps_undisciplined);
         len = json_append(payload, payload_size, len, "}");
     }
 
     len = json_append(payload, payload_size, len, "}");
     len = json_append(payload, payload_size, len, "}");
 
-    if (len >= payload_size)
+    if (payload != nullptr && len >= payload_size)
     {
         if (payload_size != 0)
             payload[0] = '\0';
         TIMING_LOGW(TAG, "MQTT report exceeds the buffer or formatting failed; report not published");
         return false;
     }
-    if (debugEnabled)
+    if (output_length != nullptr)
+        *output_length = len;
+    if (debugEnabled && payload != nullptr)
     {
         ESP_LOGI(TAG, "Published:");
         ESP_LOGI(TAG, "%s", payload);
     }
+    return true;
+}
+
+[[maybe_unused]] static bool mqtt_build_report(char *payload, size_t payload_size)
+{
+    auto *snapshot = mqtt_capture_report_snapshot();
+    if (snapshot == nullptr)
+        return false;
+    const bool built = mqtt_render_report(payload, payload_size, nullptr, *snapshot);
+    mqtt_release_report_snapshot(snapshot);
+    return built;
+}
+
+static bool mqtt_build_report_alloc(char **payload, size_t *payload_length)
+{
+    if (payload == nullptr || payload_length == nullptr)
+        return false;
+    *payload = nullptr;
+    *payload_length = 0;
+
+    auto *snapshot = mqtt_capture_report_snapshot();
+    if (snapshot == nullptr)
+        return false;
+    size_t required = 0;
+    const bool measured = mqtt_render_report(nullptr, 0, &required, *snapshot);
+    if (!measured || required >= MQTT_REPORT_BUFFER_SIZE || required == SIZE_MAX)
+    {
+        mqtt_release_report_snapshot(snapshot);
+        TIMING_LOGW(TAG, "MQTT report length is invalid or exceeds the configured maximum");
+        return false;
+    }
+
+    char *buffer = static_cast<char *>(mqtt_allocate_queue_storage(required + 1));
+    if (buffer == nullptr)
+    {
+        mqtt_release_report_snapshot(snapshot);
+        TIMING_LOGW(TAG, "Insufficient safe heap to allocate MQTT report; report not published");
+        return false;
+    }
+    size_t written = 0;
+    const bool built = mqtt_render_report(buffer, required + 1, &written, *snapshot) && written == required;
+    mqtt_release_report_snapshot(snapshot);
+    if (!built)
+    {
+        heap_caps_free(buffer);
+        TIMING_LOGW(TAG, "MQTT report changed size during rendering; report not published");
+        return false;
+    }
+    *payload = buffer;
+    *payload_length = written;
     return true;
 }
 
@@ -8815,15 +9043,20 @@ static void mqtt_publish_final_report()
     if (!s_mqtt_connected.load() || !mqtt_policy_current())
         return;
 
-    if (!mqtt_build_report(s_mqtt_payload, sizeof(s_mqtt_payload)))
+    char *payload = nullptr;
+    size_t length = 0;
+    if (!mqtt_build_report_alloc(&payload, &length))
         return;
 
     s_mqtt_restart_publish_id.store(-1);
     s_mqtt_restart_publish_completed.store(false);
-    int message_id = esp_mqtt_client_publish(s_mqtt_client, s_mqtt_report_topic, s_mqtt_payload, static_cast<int>(strlen(s_mqtt_payload)),
+    int message_id = esp_mqtt_client_publish(s_mqtt_client, s_mqtt_report_topic, payload, static_cast<int>(length),
                                              s_mqtt_settings.qos, s_mqtt_report_retain);
     if (message_id < 0)
+    {
+        heap_caps_free(payload);
         return;
+    }
 
     s_mqtt_restart_publish_id.store(message_id);
     TickType_t wait_started = xTaskGetTickCount();
@@ -8832,8 +9065,11 @@ static void mqtt_publish_final_report()
         vTaskDelay(pdMS_TO_TICKS(10));
 
     s_mqtt_restart_publish_id.store(-1);
+    heap_caps_free(payload);
 }
 
+// Do not reserve the restart payload on the MQTT owner's stack during periodic reports.
+[[gnu::noinline]]
 static bool mqtt_publish_pending_restart_notification()
 {
     if (!s_mqtt_connected.load() || !mqtt_policy_current())
@@ -8893,6 +9129,8 @@ static bool mqtt_publish_pending_restart_notification()
 
 // Retained TF reports are bound to a destination across reboot. Missing legacy
 // bindings are deliberately not trusted after an upgrade.
+// Keep TF binding/purge scratch out of the report-formatting call chain.
+[[gnu::noinline]]
 static void mqtt_prepare_destination_queue(bool changed)
 {
     if (changed)
@@ -9082,13 +9320,13 @@ static void mqtt_service_task(void *parameter)
             s_mqtt_setup_failed.store(!mqtt_start_connection());
             next_retry = now + pdMS_TO_TICKS(5000);
         }
-        struct sockaddr_storage source_address{};
+        mqtt_ntp_event_t event{};
         for (size_t count = 0; s_mqtt_ntp_event_queue != nullptr && count < MQTT_NTP_EVENT_BATCH_LIMIT &&
-                               xQueueReceive(s_mqtt_ntp_event_queue, &source_address, 0) == pdTRUE;
+                               xQueueReceive(s_mqtt_ntp_event_queue, &event, 0) == pdTRUE;
              ++count)
         {
             if (enabled)
-                mqtt_note_ntp_request(source_address);
+                mqtt_note_ntp_request(event);
         }
 
         bool connected = enabled && s_mqtt_connected.load();
@@ -9107,9 +9345,14 @@ static void mqtt_service_task(void *parameter)
 
             if (report_due)
             {
-                if (mqtt_build_report(s_mqtt_payload, sizeof(s_mqtt_payload)) &&
-                    !mqtt_publish_report(s_mqtt_payload, strlen(s_mqtt_payload)))
-                    mqtt_enqueue_report(s_mqtt_payload);
+                char *payload = nullptr;
+                size_t length = 0;
+                if (mqtt_build_report_alloc(&payload, &length))
+                {
+                    if (!mqtt_publish_report(payload, length))
+                        mqtt_enqueue_report(payload);
+                    heap_caps_free(payload);
+                }
                 next_report = now + pdMS_TO_TICKS(s_mqtt_settings.report_seconds * 1000UL);
                 s_webui_next_mqtt_report_tick.store(next_report, std::memory_order_relaxed);
             }
@@ -9492,7 +9735,7 @@ static void setup_mqtt()
 
     // Both MQTT and NTP may be enabled after boot.
     s_mqtt_stats_mutex = xSemaphoreCreateMutex();
-    s_mqtt_ntp_event_queue = xQueueCreate(MQTT_NTP_EVENT_QUEUE_DEPTH, sizeof(struct sockaddr_storage));
+    s_mqtt_ntp_event_queue = xQueueCreate(MQTT_NTP_EVENT_QUEUE_DEPTH, sizeof(mqtt_ntp_event_t));
     if (s_mqtt_stats_mutex == nullptr || s_mqtt_ntp_event_queue == nullptr)
     {
         s_mqtt_setup_failed.store(true);
@@ -10424,10 +10667,76 @@ static void OTE_set_success_state()
         s_ote_error_reason[0] = '\0';
         xSemaphoreGive(s_ote_mutex);
     }
+
+    if (xTaskCreatePinnedToCore(
+            [](void *)
+            {
+                vTaskDelay(pdMS_TO_TICKS(OTE_Reboot_Delay_Ms));
+                controlled_restart("over_the_ethernet_update");
+                vTaskDelete(nullptr);
+            },
+            "ote_reboot", OTE_Reboot_Task_Stack_Size, nullptr, 5, nullptr, 0) != pdPASS)
+    {
+        esp_timer_create_args_t timer_args{};
+        timer_args.callback = restart_deadline_callback;
+        timer_args.name = "ote_reboot";
+        esp_timer_handle_t timer = nullptr;
+        esp_err_t result = esp_timer_create(&timer_args, &timer);
+        if (result == ESP_OK)
+            result = esp_timer_start_once(timer, static_cast<uint64_t>(OTE_Reboot_Delay_Ms) * 1000ULL);
+        if (result != ESP_OK)
+        {
+            if (timer != nullptr)
+                (void)esp_timer_delete(timer);
+            ESP_LOGE(TAG, "Unable to schedule OTE reboot: %s", esp_err_to_name(result));
+            esp_restart();
+        }
+    }
+}
+
+static void OTE_update_listener(bool startup = false)
+{
+    if (!startup && !s_ote_listener_setup_complete.load(std::memory_order_acquire))
+        return;
+
+    webui::OteSettings settings;
+    webui::ote_settings_snapshot(settings);
+    const bool wanted = settings.enabled && settings.password[0] != '\0';
+
+    bool upload_in_progress = false;
+    if (xSemaphoreTake(s_ote_mutex, portMAX_DELAY) != pdTRUE)
+    {
+        ESP_LOGE(TAG, "Unable to inspect OTE upload state");
+        return;
+    }
+    upload_in_progress = s_ote_in_progress;
+    xSemaphoreGive(s_ote_mutex);
+
+    if (!wanted && s_ote_listener_running && upload_in_progress)
+        return;
+    if (wanted == s_ote_listener_running)
+        return;
+
+    const native_ote_callbacks_t callbacks{OTE_set_running_state, OTE_set_failure_state, OTE_set_success_state};
+    const esp_err_t result = wanted ? native_ote_start(s_eth_netif, callbacks) : native_ote_stop();
+    if (result == ESP_OK)
+        s_ote_listener_running = wanted;
+    else
+    {
+        webui::set_ote_ready(false);
+        ESP_LOGE(TAG, "Unable to %s native OTE: %s", wanted ? "start" : "stop", esp_err_to_name(result));
+        OTE_set_failure_state("OTE listener update failed");
+    }
+}
+
+static void OTE_update_listener_callback()
+{
+    OTE_update_listener();
 }
 
 static bool render_ote_display()
 {
+
     bool OTE_in_progress = false;
     bool OTE_failed = false;
     bool OTE_success = false;
@@ -10478,73 +10787,27 @@ static bool render_ote_display()
     if (OTE_success)
     {
         (void)OTE_reboot_at_us;
+
+        int display_seconds_remaining = static_cast<int>((OTE_reboot_at_us - now_us) / 1000000LL);
+        char time_remaining[21];
+        snprintf(time_remaining, sizeof(time_remaining), "Restarting in %d secs", display_seconds_remaining);
+
         display_line(1, "OTE successful");
         display_line(2, "100% complete");
-        display_line(3, "Rebooting in 5 sec");
+        display_line(3, time_remaining);
+
         return true;
     }
 
+    int display_seconds_remaining = static_cast<int>((OTE_failure_display_until_us - now_us) / 1000000LL);
+    char time_remaining[21];
+    snprintf(time_remaining, sizeof(time_remaining), "Resuming in %d secs", display_seconds_remaining);
+
     display_line(1, "OTE failed");
     display_line(2, ote_error_reason[0] == '\0' ? "Unknown reason" : ote_error_reason);
-    display_line(3, "Resuming in 10 sec");
+    display_line(3, time_remaining);
+
     return true;
-}
-
-static void ote_service_task(void *parameter)
-{
-    if (debugEnabled)
-    {
-        const auto OTEPort = s_webui_timing.ote_port;
-        ESP_LOGI(TAG, "OTE service task started on port %u", static_cast<unsigned int>(OTEPort));
-    }
-
-    webui::set_ote_ready(true);
-    bool listener_running = false;
-    const native_ote_callbacks_t callbacks{OTE_set_running_state, OTE_set_failure_state, OTE_set_success_state};
-    webui::OteSettings previous;
-    bool have_previous = false;
-    for (;;)
-    {
-        webui::OteSettings settings;
-        webui::ote_settings_snapshot(settings);
-        if (!have_previous || settings != previous)
-        {
-            previous = settings;
-            have_previous = true;
-            const bool wanted = settings.enabled && settings.password[0] != '\0';
-            if (wanted != listener_running)
-            {
-                const esp_err_t result = wanted ? native_ote_start(s_eth_netif, callbacks) : native_ote_stop();
-                if (result == ESP_OK)
-                    listener_running = wanted;
-                else
-                {
-                    webui::set_ote_ready(false);
-                    ESP_LOGE(TAG, "Unable to %s native OTE: %s", wanted ? "start" : "stop", esp_err_to_name(result));
-                    OTE_set_failure_state("OTE listener update failed");
-                }
-            }
-        }
-        bool should_reboot = false;
-        TickType_t loop_delay_ticks = pdMS_TO_TICKS(50);
-        if (xSemaphoreTake(s_ote_mutex, portMAX_DELAY) == pdTRUE)
-        {
-            bool OTE_idle = !s_ote_in_progress && !s_ote_failed && !s_ote_success;
-            if (OTE_idle)
-                loop_delay_ticks = pdMS_TO_TICKS(200);
-
-            if (s_ote_success && s_ote_reboot_at_us > 0 && esp_timer_get_time() >= s_ote_reboot_at_us)
-                should_reboot = true;
-            xSemaphoreGive(s_ote_mutex);
-        }
-
-        vTaskDelay(loop_delay_ticks);
-        if (should_reboot)
-            controlled_restart("over_the_ethernet_update");
-
-        if (calculateStackSizesEnabled)
-            report_current_task_stack_usage(OTE_Service);
-    }
 }
 
 void setup_for_ote_updates()
@@ -10553,13 +10816,15 @@ void setup_for_ote_updates()
     {
         display_line(1, "Setup OTE");
         display_line(2, "");
-        if (s_ote_mutex == nullptr ||
-            xTaskCreatePinnedToCore(ote_service_task, "ote_service", OTE_Service_Task_Stack_Size, nullptr, 5, nullptr, 0) != pdPASS)
+        if (s_ote_mutex == nullptr)
         {
-            ESP_LOGE(TAG, "Unable to start OTE reboot service");
+            ESP_LOGE(TAG, "Unable to initialize OTE service state");
             display_line(2, "OTE setup failed");
             return;
         }
+        webui::set_ote_ready(true);
+        OTE_update_listener(true);
+        s_ote_listener_setup_complete.store(true, std::memory_order_release);
     }
 }
 
@@ -12142,7 +12407,7 @@ static void log_webui_certificate_expiry()
         return;
     const char *const kind = notice.self_signed ? "self-signed" : "uploaded";
     const char *const renew = notice.self_signed
-                                  ? "run 'webui certificate-default' on the serial console, then trust the new certificate"
+                                  ? "run 'webui self-signed-certificate-reset' on the serial console, then trust the new certificate"
                                   : "upload a replacement certificate";
     if (notice.expiry_epoch <= 0)
     {
@@ -12435,8 +12700,17 @@ static void initialize_delayed_psram()
 #endif
 }
 
-static void confirm_running_ota_image()
+static void confirm_ota_image_is_good()
 {
+
+    // iI this is a newly installed OTA update still on its trial boot then
+    // tells the ESP-IDF bootloader to keep the firmware that’s now running.
+    //
+    // Doing this ensures a failure later in startup won’t trigger OTA rollback once the image is marked valid.
+    //
+    // Of note: this runs before NVS initialization and before the network and time services start.
+    // Also, while it confirms that the firmware reached this point in startup, it doesn't confirm NTP or PTP are working.
+
 #if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     const esp_partition_t *running = esp_ota_get_running_partition();
     if (running == nullptr)
@@ -12663,7 +12937,7 @@ static bool accept_peripheral_pins(const char *peripheral, const board_pin_t *pi
 
 // The optional features are runtime variables (firmware defaults, optionally replaced by the WebUI at startup).
 // Unsupported combinations and conflicting peripheral GPIOs are logged and the affected feature is disabled.
-static int check_feature_settings(bool webui_ready)
+static int check_feature_settings(bool webui_ready_to_start)
 {
     if (L2_ONLY && (oteUpdatesEnabled || mqttEnabled))
     {
@@ -12706,7 +12980,7 @@ static int check_feature_settings(bool webui_ready)
     }
     // The pin is checked whenever the WebUI runs so it can confirm the switch is on before switch mode is chosen.
     // It is only monitored in switch mode; other modes stay quiet about conflicts.
-    if (webui_ready)
+    if (webui_ready_to_start)
     {
         const board_pin_t pins[] = {{"WebUI external switch", webuiExternalSwitchPin, false, false}};
         if (accept_peripheral_pins("WebUI external switch", pins, 1, accepted, accepted_count, capacity,
@@ -12735,13 +13009,19 @@ static void webui_format_date_time(std::time_t utc_time, char *output, size_t si
 static webui::Status webui_status()
 {
     webui::Status result;
+    const std::time_t initial_gnss_utc = s_webui_initial_gnss_utc_epoch.load(std::memory_order_acquire);
+    result.gnss_initially_synchronized = initial_gnss_utc != 0;
+    result.pps_initially_disciplined = s_open_for_business_message_written.load(std::memory_order_acquire);
     const auto locked = get_timing_reference_status(0);
     result.synchronized = locked.stratum == 1;
     result.pps_state = result.synchronized ? "Locked" : time_service_holdover_active() ? "Holdover"
                                                                                        : "Free-run / withdrawn";
-    if (result.synchronized)
+    if (result.gnss_initially_synchronized)
     {
-        result.utc_epoch = utc_now();
+        // Before clock synchronization, advance the first GNSS fix without changing the timing servo.
+        result.utc_epoch = s_time_has_been_set.load(std::memory_order_acquire) ? utc_now()
+                                                                               : initial_gnss_utc + static_cast<std::time_t>(
+                                                                                                        (esp_timer_get_time() - s_webui_initial_gnss_sample_us.load(std::memory_order_relaxed)) / 1000000);
         char date[16];
         char clock[24];
         if (result.utc_epoch != 0)
@@ -12797,27 +13077,24 @@ static size_t webui_followers(int64_t now_us, ptp::ActiveFollower *out, size_t l
     return count;
 }
 
-extern "C" void app_main()
+void setup_log_levels()
 {
+
     if constexpr (!debugEnabled)
     {
         esp_log_level_set("esp_https_server", ESP_LOG_NONE);
         esp_log_level_set("esp-tls-mbedtls", ESP_LOG_NONE);
         esp_log_level_set("httpd", ESP_LOG_NONE);
     }
+}
 
-    const uint32_t chip_revision = validate_board_configuration();
+bool get_webui_ready_to_start(bool nvs_initialized)
+{
 
     webui::enable_entropy();
-    setup_pps_input(); // (keep this near the very beginning of the setup sequence)
 
-    initialize_delayed_psram();
+    bool webui_ready_to_start = webui::load_boot_settings(nvs_initialized);
 
-    confirm_running_ota_image();
-
-    const bool nvs_initialized = initialize_nvs_storage();
-
-    const bool webui_ready = webui::load_boot_settings(nvs_initialized);
     const auto ip_mode = webui::effective_ip_mode();
     L2_ONLY = ip_mode == 7;
     IPV4_ENABLED = !L2_ONLY && ip_mode != 2;
@@ -12828,10 +13105,41 @@ extern "C" void app_main()
     webuiButtonUptimeDisplaySeconds.store(s_webui_timing.button_uptime_display_seconds, std::memory_order_release);
     apply_webui_time_service_settings();
     apply_webui_feature_settings();
+
     check_NTP_and_PTP_settings(); // after the WebUI settings are applied and before any time-service task starts
+
     webui::set_ptp_holdover_supported(PTP_FREE_RUNNING);
-    const int webui_switch_gpio = check_feature_settings(webui_ready);
-    setup_mqtt_tf_queue(); // this is done early to allow the TF card reader status to be shown in the opening messages
+
+    return webui_ready_to_start;
+}
+
+void start_webui(bool webui_ready_to_start)
+{
+
+    webui::set_ote_service_callback(OTE_update_listener_callback);
+
+    const int webui_switch_gpio = check_feature_settings(webui_ready_to_start);
+    const uint32_t chip_revision = validate_board_configuration();
+    webui::start(webui_ready_to_start, webui_switch_gpio, webui_ready_ethernet, webui_status, webui_followers, webui_format_date_time,
+                 chip_revision, controlled_restart);
+}
+
+extern "C" void app_main()
+{
+
+    setup_log_levels();
+
+    setup_pps_input(); // keep this near the very beginning of the setup sequence
+
+    initialize_delayed_psram();
+
+    confirm_ota_image_is_good();
+
+    const bool nvs_initialized = initialize_nvs_storage();
+
+    const bool webui_ready_to_start = get_webui_ready_to_start(nvs_initialized);
+
+    setup_mqtt_tf_queue(); // done here to ensure the TF card reader status is shown in the opening messages
 
     write_opening_messages_to_the_console();
 
@@ -12847,16 +13155,16 @@ extern "C" void app_main()
 
     start_RGB_LED_LCD_and_Button_refresh();
 
-    webui::start(webui_ready, webui_switch_gpio, webui_ready_ethernet, webui_status, webui_followers, webui_format_date_time,
-                 chip_revision, controlled_restart);
-    const bool ethernet_setup_started = start_ethernet_setup_task(xTaskGetCurrentTaskHandle()); // also starts the PTP server if enabled
+    start_webui(webui_ready_to_start);
 
-    setup_the_gnss();
+    const bool ethernet_setup_started = start_ethernet_setup_task(xTaskGetCurrentTaskHandle()); // also starts the PTP server if enabled
 
     if (ethernet_setup_started)
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
     setup_for_ote_updates();
+
+    setup_the_gnss();
 
     setup_mqtt();
 

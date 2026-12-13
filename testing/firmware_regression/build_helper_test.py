@@ -258,6 +258,36 @@ class ProfileSwitcherTests(unittest.TestCase):
         self.assertEqual(actual["idf.cmakeCompilerArgs"], ["-G", "Ninja", "-DESP_PLATFORM=1", "-DUSER=1"])
         self.assertEqual(actual["clangd.arguments"], ["--query-driver=**", f"--compile-commands-dir={directory}"])
 
+    def test_cpp_properties_compile_commands_follow_profile(self):
+        properties = self.root / ".vscode" / "c_cpp_properties.json"
+        properties.write_text(
+            '{\n  // top-level comment\n  "configurations": [\n'
+            '    {"name": "ESP-IDF", "compileCommands": "old/compile_commands.json", "cStandard": "c17"},\n'
+            '    {"name": "List", "compileCommands": ["old/a.json"]},\n'
+            '    {"name": "Host", "includePath": ["${workspaceFolder}/**"]},\n'
+            '  ],\n  "version": 4\n}\n', encoding="utf-8")
+        directory = switcher.switch_profile("v3_1")
+        text = properties.read_text(encoding="utf-8")
+        actual, _ = switcher.parse_settings(text)
+        expected = str(directory / "compile_commands.json")
+        self.assertIn("// top-level comment", text)
+        self.assertEqual(actual, {"configurations": [
+            {"name": "ESP-IDF", "compileCommands": expected, "cStandard": "c17"},
+            {"name": "List", "compileCommands": expected},
+            {"name": "Host", "includePath": ["${workspaceFolder}/**"]}], "version": 4})
+        switcher.switch_profile("v3_1")
+        self.assertEqual(properties.read_text(encoding="utf-8"), text)
+
+    def test_invalid_cpp_properties_leave_both_files_unchanged(self):
+        properties = self.root / ".vscode" / "c_cpp_properties.json"
+        original = self.settings.read_bytes()
+        for text in ('{broken', '[]', '{"configurations": {}}', '{"configurations": [1]}'):
+            properties.write_text(text, encoding="utf-8")
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                switcher.switch_profile("s31")
+            self.assertEqual(properties.read_text(encoding="utf-8"), text)
+            self.assertEqual(self.settings.read_bytes(), original)
+
     def test_reload_message_depends_on_previous_build_path(self):
         properties = self.root / ".vscode" / "c_cpp_properties.json"
         properties.write_text(json.dumps({"configurations": [{"name": "ESP-IDF", "compileCommands": str(
@@ -285,6 +315,19 @@ class ProfileSwitcherTests(unittest.TestCase):
                         self.assertEqual(switcher.main(arguments), 0)
                     self.assertIn(expected, stdout.getvalue())
                     self.assertNotIn("\x1b[", stdout.getvalue())
+
+    def test_missing_compile_commands_warning(self):
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                directory = self.root / "build_s31"
+                directory.mkdir(exist_ok=True)
+                database = directory / "compile_commands.json"
+                if exists:
+                    database.write_text("[]", encoding="utf-8")
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    self.assertEqual(switcher.main(["--profile", "s31"]), 0)
+                self.assertEqual("IntelliSense is unavailable" in stdout.getvalue(), not exists)
 
     def test_rejects_incompatible_configs_and_caches_without_changing_settings(self):
         directory = self.root / "build_s31"

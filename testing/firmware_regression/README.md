@@ -64,6 +64,10 @@ For focused MQTT live-policy validation, use the existing runner with
 This covers owner/readiness failures, live reconnects and rapid toggles,
 reporting options and limits, QoS backlog reuse, TF startup, and destination
 isolation. The owner and destination cases also run as part of the normal suite.
+The report cases also cover temporary snapshot/payload allocation failures,
+cleanup, and preservation of counters when snapshot allocation fails. Host tests
+do not detect an ESP32 task-stack overflow: validate compiler stack usage and
+exercise periodic reports and controlled-restart reports on the device.
 
 Runtime time-service settings (for example `ntpServerEnabled` or
 `ptpL2HoldoverDurationUs`) come from a generated `runtime_settings_fixture.h`
@@ -201,6 +205,9 @@ display order.
 Live response checks also verify UTC request-age mapping against the displayed
 device-time snapshot, requests arriving during a slow response, unavailable time,
 and preservation of the original 60-second history sample timestamps.
+Device-time checks cover the first GNSS fix before the system clock is set,
+startup PPS discipline, continued time in holdover/free run, and color precedence
+for every combination of enabled NTP, PTP L2 and PTP L3 UDP Multicast states.
 NTP row checks retain event timestamps across different polling phases and
 exercise separate repeated-IP requests, newest-first IP/time pairing, oldest-row
 eviction and ring wrap using the production request recorder.
@@ -269,15 +276,14 @@ node .\testing\firmware_regression\check_build_variants.js ^
   .\build-esp32p4-rev-3-1 C:\Temp\ESP32TimeServer-variants
 ```
 
-`debugEnabled` is a `static constexpr bool`; its console guards use
-`if constexpr` so disabled diagnostics are eliminated at compile time. Set it
-to `true` in the settings header to enable them. The
-`CALCULATE_STACK_SIZES_ENABLED` macro is also configured there and forces
-`debugEnabled` to `true` while measuring stacks. Compiler variants cover both
-debug values and the stack-measurement override.
-The host suite also checks both values, links a disabled debug branch without
-its debug-only function definition, and verifies that stack measurement forces
-debug processing on. Run just these cases with
+`debugEnabled` is a `static constexpr bool`; its console guards are ordinary
+`if (debugEnabled)` checks that the optimized firmware build eliminates when it
+is `false`. Set it to `true` in the settings header to enable them.
+`calculateStackSizesEnabled`, also configured there, is independent of
+`debugEnabled`. Compiler variants cover both debug values and stack measurement
+with and without debug. The host suite also checks both debug values, links an
+optimized disabled debug branch without its debug-only function definition, and
+compiles every debug/stack-measurement combination. Run just these cases with
 `node .\run.js <output-directory> --debug-only`.
 
 Run the check before building a different target in the same checkout: Component

@@ -108,8 +108,8 @@
             <form class="identity certificate-form" id="certificate-form" method="post" autocomplete="off"
               aria-labelledby="certificate-form-title" hidden>
               <h4 id="certificate-form-title">Web UI Security Manage HTTPS Certificate</h4>
-              <p>Select both PEM files to replace the HTTPS identity.<br>Uploading or reverting requires administrator
-                authorization.</p>
+              <p>Select both PEM files to replace the HTTPS identity.<br>Uploading, reverting or resetting requires
+                administrator authorization.</p>
               <div class="certificate-inputs">
                 <div>
                   <label for="certificate-chain">PEM certificate chain</label>
@@ -128,6 +128,7 @@
               <div class="certificate-actions">
                 <button type="submit" class="primary" id="certificate-upload">Upload certificate and key</button>
                 <button type="button" id="certificate-revert">Revert to device self-signed certificate</button>
+                <button type="button" class="destructive" id="certificate-reset">Self-signed certificate reset</button>
               </div>
               <p class="certificate-status" id="certificate-status" role="status" aria-atomic="true"></p>
             </form>
@@ -138,7 +139,7 @@
             <p class="eyebrow">Configuration changes</p>
             <h3 id="commit-title" tabindex="-1">Review and commit</h3>
             <p>All proposals will be applied together.</p>
-            <p>Administrator password confirmation is needed if any proposals require a restart.</p>            
+            <p>Administrator password confirmation is needed if any proposals require a restart.</p>
           </header>
           <div class="table-wrap draft-recap" id="draft-recap" tabindex="0" role="region"
             aria-label="Uncommitted proposals" hidden>
@@ -224,8 +225,8 @@
             </section>
           </div>
           <section class="history" id="history" aria-labelledby="history-title" hidden>
-            <h3 id="history-title" class="live-group-title"><span class="group-num"
-                aria-hidden="true">06</span>Recent history</h3>
+            <h3 id="history-title" class="live-group-title"><span class="group-num" aria-hidden="true">06</span>Recent
+              history</h3>
             <div id="history-data"></div>
           </section>
         </div>

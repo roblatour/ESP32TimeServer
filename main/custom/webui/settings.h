@@ -179,7 +179,7 @@ namespace webui
         if (!settings.login_required && bootstrap)
             return "Replace the default password before enabling login bypass.";
         if (!settings.login_required && settings.http_enabled && !settings.http_bypass_confirmed)
-            return "HTTP with login bypass requires physical serial confirmation.";
+            return "HTTP with login bypass requires administrator confirmation.";
         if ((settings.http_enabled && port_80_in_use) || (settings.https_enabled && port_443_in_use))
             return "An enabled transport conflicts with the configured OTE port.";
         return nullptr;

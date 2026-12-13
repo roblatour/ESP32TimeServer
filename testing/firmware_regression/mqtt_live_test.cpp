@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -10,12 +11,23 @@ using TickType_t = uint32_t;
 using SemaphoreHandle_t = void *;
 using QueueHandle_t = void *;
 using esp_mqtt_client_handle_t = void *;
-struct sockaddr_storage {};
+using sa_family_t = uint16_t;
+constexpr sa_family_t AF_INET = 2, AF_INET6 = 10;
+struct in_addr { uint8_t bytes[4]; };
+struct in6_addr { uint8_t bytes[16]; };
+struct sockaddr_in { sa_family_t sin_family; uint16_t port; in_addr sin_addr; };
+struct sockaddr_in6 { sa_family_t sin6_family; uint16_t port; uint32_t flow; in6_addr sin6_addr; };
+struct sockaddr_storage { sa_family_t ss_family; uint8_t bytes[126]; };
+struct mqtt_ntp_event_t;
 constexpr int pdTRUE = 1, pdPASS = 1, ESP_OK = 0, MQTT_EVENT_ANY = 0, MQTT_QOS = 1;
 constexpr uint32_t portMAX_DELAY = UINT32_MAX;
-constexpr uint32_t MQTTFrequencyOfKeepAliveRequest = 30, MQTT_QUEUED_PUBLISH_DELAY_MS = 250;
-constexpr size_t MQTT_NTP_EVENT_BATCH_LIMIT = 128, MQTT_NTP_EVENT_QUEUE_DEPTH = 1024;
+constexpr uint32_t MQTTFrequencyOfKeepAliveRequest = 30, MQTT_QUEUED_PUBLISH_DELAY_MS = 50;
+constexpr size_t MQTT_NTP_EVENT_BATCH_LIMIT = 128, MQTT_NTP_EVENT_QUEUE_DEPTH = 256;
 constexpr size_t MQTT_Service_Task_Stack_Size = 4096;
+constexpr uint32_t MQTTReportingPeriod = 900;
+constexpr bool calculateStackSizesEnabled = false;
+enum TaskToPinToCore_t { MQTT_Service };
+static void report_current_task_stack_usage(TaskToPinToCore_t) {}
 #define pdMS_TO_TICKS(ms) (ms)
 #define ESP_LOGI(...) ((void)0)
 #define TIMING_LOGW(...) ((void)0)
@@ -28,6 +40,8 @@ static mqtt_runtime::Settings s_mqtt_settings, requested;
 static std::atomic<bool> s_mqtt_connected{false}, s_mqtt_has_connected{false};
 static std::atomic<bool> s_mqtt_setup_failed{false}, s_webui_mqtt_report_scheduled{false};
 static std::atomic<bool> s_mqtt_client_table_overflown{false}, s_tf_queue_available{false};
+static std::atomic<uint32_t> s_ntp_telemetry_events_dropped{0};
+static bool load_shedding = false;
 static std::atomic<int64_t> s_mqtt_disconnected_since_us{0};
 static std::atomic<int> s_mqtt_restart_publish_id{-1};
 static std::atomic<uint32_t> s_webui_next_mqtt_report_tick{0};
@@ -41,6 +55,9 @@ static unsigned mutex_calls = 0, fail_mutex_at = 0;
 static uint32_t now = 0;
 static unsigned starts = 0, stops = 0, destroys = 0, allocations = 0, reports = 0, tasks = 0;
 static unsigned iteration = 0;
+static size_t created_queue_depth = 0, created_queue_item_size = 0;
+static std::array<uint8_t, 20> last_queued_event{};
+static unsigned queued_events = 0;
 static std::string broker, username, password, topic;
 struct esp_mqtt_client_config_t
 {
@@ -66,19 +83,40 @@ static int esp_mqtt_client_destroy(void *) { ++destroys; return ESP_OK; }
 static int esp_mqtt_client_publish(void *, const char *, const char *, int, int, bool) { return 1; }
 static bool mqtt_allocate_ram_queue() { ++allocations; return true; }
 static bool mqtt_build_report(char *, size_t) { ++reports; return true; }
+static bool mqtt_build_report_alloc(char **payload, size_t *length)
+{
+    ++reports;
+    *payload = nullptr;
+    *length = 0;
+    return false;
+}
+static void heap_caps_free(void *) {}
 static bool mqtt_publish_report(const char *, size_t) { return true; }
 static bool mqtt_enqueue_report(const char *) { return true; }
 static void mqtt_publish_pending_restart_notification() {}
 static void mqtt_send_queued_messages() {}
-static void mqtt_note_ntp_request(const sockaddr_storage &) {}
+static void mqtt_note_ntp_request(const mqtt_ntp_event_t &) {}
+static bool ntp_load_shedding_active() { return load_shedding; }
 static int xSemaphoreTake(void *, uint32_t) { return pdTRUE; }
 static int xSemaphoreGive(void *) { return pdTRUE; }
 static void *xSemaphoreCreateMutex()
 {
     return ++mutex_calls == fail_mutex_at ? nullptr : reinterpret_cast<void *>(1);
 }
-static void *xQueueCreate(size_t, size_t) { return fail_queue ? nullptr : reinterpret_cast<void *>(1); }
+static void *xQueueCreate(size_t depth, size_t item_size)
+{
+    created_queue_depth = depth;
+    created_queue_item_size = item_size;
+    return fail_queue ? nullptr : reinterpret_cast<void *>(1);
+}
 static int xQueueReceive(void *, void *, int) { return 0; }
+static int xQueueSend(void *queue, const void *event, uint32_t wait)
+{
+    assert(queue == s_mqtt_ntp_event_queue && wait == 0);
+    std::memcpy(last_queued_event.data(), event, last_queued_event.size());
+    ++queued_events;
+    return pdTRUE;
+}
 static void xQueueReset(void *) {}
 static int xTaskCreatePinnedToCore(void (*)(void *), const char *, size_t, void *, int, void *, int)
 { ++tasks; return fail_task ? 0 : pdPASS; }
@@ -155,6 +193,21 @@ int main()
     requested.report_seconds = 60;
     setup_mqtt();
     assert(ready && tasks == 1 && s_mqtt_stats_mutex != nullptr && s_mqtt_ntp_event_queue != nullptr);
+    assert(created_queue_depth == MQTT_NTP_EVENT_QUEUE_DEPTH && created_queue_item_size == 20);
+    sockaddr_in ipv4{AF_INET, 0, {{192, 0, 2, 17}}};
+    sockaddr_storage source{};
+    std::memcpy(&source, &ipv4, sizeof(ipv4));
+    mqtt_enqueue_ntp_request(source);
+    mqtt_ntp_event_t event{};
+    std::memcpy(&event, last_queued_event.data(), sizeof(event));
+    assert(queued_events == 1 && event.address_family == AF_INET);
+    assert(std::memcmp(event.address, ipv4.sin_addr.bytes, sizeof(ipv4.sin_addr.bytes)) == 0);
+    sockaddr_in6 ipv6{AF_INET6, 0, 0, {{0x20, 1, 0xdb, 8}}};
+    std::memcpy(&source, &ipv6, sizeof(ipv6));
+    mqtt_enqueue_ntp_request(source);
+    std::memcpy(&event, last_queued_event.data(), sizeof(event));
+    assert(queued_events == 2 && event.address_family == AF_INET6);
+    assert(std::memcmp(event.address, ipv6.sin6_addr.bytes, sizeof(ipv6.sin6_addr.bytes)) == 0);
     try { mqtt_service_task(nullptr); } catch (const std::runtime_error &) {}
     assert(iteration == 7);
     L2_ONLY = true;

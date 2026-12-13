@@ -64,7 +64,7 @@ const variants = [
       name: `udp-only-ip-${preferIPvX}`, preferIPvX, flags: {
         ntpServerEnabled: false, ptpL2ServerEnabled: false, ptpL3ServerEnabled: true,
         mqttEnabled: false, oteUpdatesEnabled: false, STARTUP_HEALTH_TEST_ENABLED: 1,
-        CALCULATE_STACK_SIZES_ENABLED: 1
+        debugEnabled: 1, calculateStackSizesEnabled: true
       }
     },
     {
@@ -153,8 +153,8 @@ const variants = [
     name: "ptp-only-minimal", flags: {
       ntpServerEnabled: false, ptpL2ServerEnabled: true,
       mqttEnabled: false, oteUpdatesEnabled: false, ntpAuthenticationEnabled: false,
-      lcdEnabled: true,
-      STARTUP_HEALTH_TEST_ENABLED: 1, CALCULATE_STACK_SIZES_ENABLED: 1
+      lcdEnabled: true, debugEnabled: 1,
+      STARTUP_HEALTH_TEST_ENABLED: 1, calculateStackSizesEnabled: true
     }, preferIPvX: 7
   },
   {
@@ -219,13 +219,13 @@ const variants = [
   {
     name: "health-and-stack-diagnostics", flags: {
       debugEnabled: 1,
-      STARTUP_HEALTH_TEST_ENABLED: 1, CALCULATE_STACK_SIZES_ENABLED: 1
+      STARTUP_HEALTH_TEST_ENABLED: 1, calculateStackSizesEnabled: true
     }
   },
   {
     name: "health-no-auth-or-mqtt", flags: {
-      STARTUP_HEALTH_TEST_ENABLED: 1,
-      CALCULATE_STACK_SIZES_ENABLED: 1, ntpAuthenticationEnabled: false,
+      STARTUP_HEALTH_TEST_ENABLED: 1, debugEnabled: 1,
+      calculateStackSizesEnabled: true, ntpAuthenticationEnabled: false,
       mqttEnabled: false
     }
   },
@@ -242,9 +242,9 @@ const variants = [
     }
   },
   {
-    name: "stack-forces-debug", flags: {
+    name: "stack-without-debug", flags: {
       debugEnabled: 0,
-      CALCULATE_STACK_SIZES_ENABLED: 1
+      calculateStackSizesEnabled: true
     }
   },
   {
@@ -308,7 +308,8 @@ for (const variant of variants) {
   const header = path.join(out, `${variant.name}_settings.h`);
   let headerText = configure(settings, { ptpL3ServerEnabled: false, ...variant.flags });
   for (const [name, value] of Object.entries(variant.flags))
-    if (/^[a-z]/.test(name) && !headerText.includes(`${name} = ${value};`))
+    if (/^[a-z]/.test(name) &&
+      !headerText.includes(`${name} = ${name === "debugEnabled" ? Boolean(value) : value};`))
       throw new Error(`Runtime setting ${name} not found in the settings template`);
   if (variant.preferIPvX !== undefined)
     headerText = headerText.replace(/(PreferIPvX = )\d+/, `$1${variant.preferIPvX}`);

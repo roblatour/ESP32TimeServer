@@ -41,6 +41,7 @@ namespace webui_access_test
     constexpr int64_t second = 1000000;
     int64_t mock_now = second;
     bool mock_password_ok = false;
+    bool mock_use_credential = false;
     unsigned password_checks = 0;
     unsigned direct_restarts = 0;
     bool mock_ntp_auth_available = true;
@@ -101,11 +102,7 @@ namespace webui_access_test
 
     int64_t esp_timer_get_time() { return mock_now; }
     int mbedtls_ct_memcmp(const void *a, const void *b, size_t size) { return std::memcmp(a, b, size); }
-    bool verify_password(const char *)
-    {
-        ++password_checks;
-        return mock_password_ok;
-    }
+    bool verify_password(const char *);
 
     esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *request, const char *name, char *out, size_t capacity)
     {
@@ -798,6 +795,82 @@ namespace webui_access_test
         s_state.record.settings.secrets = saved_stored;
     }
 
+    void test_password_authorization()
+    {
+        const Record saved_record = s_state.record;
+        const Settings saved_boot = s_state.boot_settings;
+        const unsigned saved_commits = commits, saved_checks = password_checks;
+        const char *saved_revision = s_state.revision;
+        mock_use_credential = true;
+        assert(make_credential("admin-secret", false, s_state.record.credential));
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 0;
+        httpd_req_t request;
+        const auto authorize = [&](Transport transport, const char *proof)
+        {
+            mock_now = std::max(mock_now, s_state.next_login);
+            request = {};
+            esp_err_t response = ESP_OK;
+            return authorize_sensitive(&request, transport, proof, response);
+        };
+        const auto change = [&](const char *old_password, const char *new_password)
+        {
+            mock_now = std::max(mock_now, s_state.next_login);
+            request = {};
+            request.payload = std::string{"oldPassword="} + old_password + "&password=" + new_password;
+            request.content_len = request.payload.size();
+            Form form;
+            assert(form.read(&request));
+            assert(change_password(&request, Transport::https, form) == ESP_OK);
+        };
+
+        change("admin-secret", default_password);
+        assert(request.status == "400 Bad Request" && last_error.find("reserved") != std::string::npos &&
+               commits == saved_commits && verify_password("admin-secret"));
+
+        // With login off, the remembered password and a fresh HTTPS serial code both authorize.
+        assert(authorize(Transport::https, "admin-secret") && authorize(Transport::http, "admin-secret"));
+        assert(!authorize(Transport::https, "wrong-secret") && request.status == "403 Forbidden" &&
+               last_error.find("webui authorize") != std::string::npos);
+        std::memcpy(s_state.authorize_code, "0123456789abcdef01234567", sizeof(s_state.authorize_code));
+        s_state.authorize_until = mock_now + 60 * second;
+        assert(!authorize(Transport::http, s_state.authorize_code));
+        const std::string code = s_state.authorize_code;
+        assert(authorize(Transport::https, code.c_str()) && s_state.authorize_until == 0);
+        assert(!authorize(Transport::https, code.c_str()));
+
+        change("admin-secret", "new-secret");
+        assert(request.status.empty() && commits == saved_commits + 1);
+        assert(verify_password("new-secret") && !verify_password("admin-secret"));
+
+        // The password survives a restart with login off and is still required once login is enabled again.
+        Record stored{Settings{}, s_state.record.credential};
+        assert(assign_device_text(stored.settings.device, lcd_title_field, "Clock Fixture"));
+        stored.settings.login_required = 0;
+        const auto encoded = encode(stored);
+        Record reloaded{};
+        assert(decode(encoded.data(), encoded.size(), stored.settings, reloaded) == DecodeResult::ok);
+        assert(reloaded.settings.login_required == 0 && reloaded.credential.hash == s_state.record.credential.hash &&
+               reloaded.credential.salt == s_state.record.credential.salt && reloaded.credential.bootstrap == 0);
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 1;
+        std::memcpy(s_state.authorize_code, "0123456789abcdef01234567", sizeof(s_state.authorize_code));
+        s_state.authorize_until = mock_now + 60 * second;
+        assert(!authorize(Transport::https, s_state.authorize_code));
+        assert(authorize(Transport::https, "new-secret"));
+
+        s_state.authorize_until = 0;
+        s_state.record = saved_record;
+        s_state.boot_settings = saved_boot;
+        s_state.revision = saved_revision;
+        s_state.failed_logins = 0;
+        s_state.next_login = 0;
+        for (auto &active : s_state.sessions)
+            active = {};
+        commits = saved_commits;
+        password_checks = saved_checks;
+        mock_use_credential = false;
+        std::puts("PASS: WebUI password is remembered across login bypass, authorizes bypass changes and cannot be the default");
+    }
+
     void test_settings_updates()
     {
         assert(assign_network_value(s_state.defaults.network, 0, "test-clock", sizeof("test-clock") - 1));
@@ -810,6 +883,7 @@ namespace webui_access_test
         httpd_req_t request;
         const auto apply = [&](Transport transport, std::string payload)
         {
+            mock_now = std::max(mock_now, s_state.next_login);
             request = {};
             request.payload = std::move(payload);
             request.content_len = request.payload.size();
@@ -1367,6 +1441,77 @@ namespace webui_access_test
         s_state.restart_reason = nullptr;
         s_state.boot_settings = s_state.defaults;
         std::puts("PASS: WebUI confirmed restart logs off every session before the controlled restart with the requested reason");
+
+        const Record access_record = s_state.record;
+        const Settings access_boot = s_state.boot_settings;
+        mock_use_credential = true;
+        assert(make_credential("admin-secret", false, s_state.record.credential));
+        assert(assign_device_text(s_state.record.settings.device, lcd_title_field, "Clock Fixture"));
+        s_state.record.settings.http_enabled = s_state.boot_settings.http_enabled = 1;
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 1;
+        const auto access_before = s_state.record.settings;
+        const auto access_running = s_state.boot_settings;
+        const unsigned access_commits = commits;
+        const auto access_form = [&](const char *fields)
+        {
+            return std::string{"revision="} + s_state.revision + "&action=restart" + fields;
+        };
+        apply(Transport::https, access_form("&loginRequired=0&password=admin-secret"));
+        assert(request.status == "400 Bad Request" && commits == access_commits &&
+               s_state.record.settings == access_before && s_state.reboot_at == 0);
+        for (const char *fields : {"&loginRequired=0&confirm=yes",
+                                   "&loginRequired=0&confirm=yes&password=wrong-secret"})
+        {
+            apply(Transport::https, access_form(fields));
+            assert(request.status == "403 Forbidden" &&
+                   commits == access_commits && s_state.record.settings == access_before && s_state.reboot_at == 0);
+        }
+        apply(Transport::http, access_form("&loginRequired=0&confirm=yes&password=admin-secret"));
+        assert(request.status == "403 Forbidden" && commits == access_commits && s_state.record.settings == access_before);
+        commit_ok = false;
+        apply(Transport::https, access_form("&loginRequired=0&confirm=yes&password=admin-secret"));
+        assert(request.status == "500 Internal Server Error" && s_state.record.settings == access_before &&
+               s_state.boot_settings == access_running && s_state.reboot_at == 0);
+        commit_ok = true;
+        std::fill_n(session.token, sizeof(session.token) - 1, 'a');
+        apply(Transport::https, access_form("&loginRequired=0&confirm=yes&password=admin-secret"));
+        assert(request.response == "{\"restarting\":true}" && !s_state.record.settings.login_required &&
+               s_state.record.settings.http_bypass_confirmed && session.token[0] == '\0');
+        assert(verify_password("admin-secret") && !s_state.record.credential.bootstrap);
+        Record access_reloaded;
+        const auto access_encoded = encode(s_state.record);
+        assert(decode(access_encoded.data(), access_encoded.size(), s_state.defaults, access_reloaded) == DecodeResult::ok);
+        assert(access_reloaded.settings.http_bypass_confirmed && !access_reloaded.settings.login_required &&
+               access_reloaded.credential.hash == s_state.record.credential.hash);
+
+        s_state.reboot_at = 0;
+        s_state.boot_settings = access_reloaded.settings;
+        std::memcpy(s_state.authorize_code, "0123456789abcdef01234567", sizeof(s_state.authorize_code));
+        s_state.authorize_until = mock_now + 60 * second;
+        apply(Transport::https, access_form("&loginRequired=1&confirm=yes&password=0123456789abcdef01234567"));
+        assert(request.response == "{\"restarting\":true}" && s_state.record.settings.login_required &&
+               !s_state.record.settings.http_bypass_confirmed && s_state.authorize_until == 0 && verify_password("admin-secret"));
+        s_state.reboot_at = 0;
+        apply(Transport::https, access_form("&loginRequired=1&confirm=yes&password=0123456789abcdef01234567"));
+        assert(request.status == "403 Forbidden" && s_state.reboot_at == 0);
+        s_state.boot_settings = s_state.record.settings;
+        s_state.record.settings.http_enabled = s_state.boot_settings.http_enabled = 0;
+        apply(Transport::https, access_form("&httpEnabled=1&loginRequired=0&confirm=yes&password=admin-secret"));
+        assert(request.response == "{\"restarting\":true}" && s_state.record.settings.http_enabled &&
+               !s_state.record.settings.login_required && s_state.record.settings.http_bypass_confirmed);
+        s_state.reboot_at = 0;
+        s_state.boot_settings = s_state.record.settings;
+        apply(Transport::https, access_form("&loginRequired=1&confirm=yes&password=admin-secret"));
+        assert(request.response == "{\"restarting\":true}" && s_state.record.settings.login_required &&
+               !s_state.record.settings.http_bypass_confirmed && verify_password("admin-secret"));
+        s_state.record = access_record;
+        s_state.boot_settings = access_boot;
+        s_state.reboot_at = 0;
+        s_state.restart_reason = nullptr;
+        s_state.failed_logins = 0;
+        s_state.next_login = 0;
+        mock_use_credential = false;
+        std::puts("PASS: HTTPS WebUI toggles login with HTTP enabled using administrator authorization and durable confirmation");
     }
 
     void test_certificate_expiry()
@@ -1463,6 +1608,9 @@ namespace webui_access_test
         httpd_req_t request;
         assert(live_response(&request) == ESP_OK);
         assert(request.response.find("\"dateTime\":\"UTC 10000\"") != std::string::npos);
+        assert(request.response.find("\"gnssInitiallySynchronized\":false,\"ppsInitiallyDisciplined\":false") != std::string::npos);
+        status.gnss_initially_synchronized = true;
+        status.pps_initially_disciplined = true;
         assert(request.response.find("\"sampleUs\":100000000,\"stratum\":1,\"dateTime\":\"UTC 10000\"") != std::string::npos);
         assert(request.response.find("\"sampleUs\":72000000,\"stratum\":1,\"dateTime\":\"UTC 9972\"") != std::string::npos);
         assert(request.response.find("\"sampleUs\":102000000") == std::string::npos);
@@ -1475,6 +1623,7 @@ namespace webui_access_test
         request = {};
         assert(live_response(&request) == ESP_OK);
         assert(request.response.find("\"sampleUs\":100000000,\"stratum\":1,\"dateTime\":\"UTC 10000\"") != std::string::npos);
+        assert(request.response.find("\"gnssInitiallySynchronized\":true,\"ppsInitiallyDisciplined\":true") != std::string::npos);
         assert(s_recent_requests.newest(1).utc_epoch == 10000);
         status.utc_epoch = 0;
         status.date_time[0] = '\0';
@@ -1565,6 +1714,7 @@ namespace webui_access_test
         httpd_req_t request;
         const auto submit = [&](const std::string &body)
         {
+            mock_now = std::max(mock_now, s_state.next_login);
             request = {};
             request.type = "application/octet-stream";
             request.payload = std::string{s_state.revision} + '\n' + body;
@@ -1600,11 +1750,70 @@ namespace webui_access_test
         assert(commits == baseline + 2 && s_state.record.settings.certificate_slot == 0);
         assert(s_state.reload_certificate.load() && staged_slot == "tls_b");
         std::puts("PASS: WebUI certificate replacement and reversion select only verified, staged identities and invalidate sessions");
+
+        // Reset replaces the self-signed identity from GNSS time and enables HTTP for the untrusted interval.
+        const auto reset_baseline = commits;
+        const Record saved_record = s_state.record;
+        const Settings saved_boot = s_state.boot_settings;
+        const auto saved_status = s_state.current_status;
+        s_state.reload_certificate.store(false);
+        s_state.record.settings.http_enabled = s_state.boot_settings.http_enabled = 0;
+        s_state.record.settings.https_enabled = s_state.boot_settings.https_enabled = 1;
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 1;
+        const auto reset_rejected = [&](const char *status)
+        {
+            std::fill_n(session.token, sizeof(session.token) - 1, 'a');
+            s_state.revision = "00112233445566778899aabbccddeeff";
+            submit("reset\nmock-authorization\n");
+            assert(request.status == status && commits == reset_baseline && identity_saves == 0);
+            assert(s_state.staged_identity.load() == nullptr && !s_state.reload_certificate.load());
+            assert(session.token[0] != '\0' && !s_state.record.settings.http_enabled && !s_state.boot_settings.http_enabled);
+        };
+        s_state.current_status.utc_epoch = 0;
+        reset_rejected("503 Service Unavailable");
+        s_state.current_status.utc_epoch = 1'800'000'000;
+        s_open_for_business.store(false);
+        reset_rejected("503 Service Unavailable");
+        s_open_for_business.store(true);
+        save_identity_ok = false;
+        reset_rejected("500 Internal Server Error");
+        save_identity_ok = true;
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 0;
+        s_state.record.credential.bootstrap = 0;
+        reset_rejected("400 Bad Request");
+        s_state.record.settings.login_required = s_state.boot_settings.login_required = 1;
+        s_state.record.settings.certificate_slot = 1;
+        reset_rejected("409 Conflict");
+        s_state.record.settings.certificate_slot = 0;
+        const auto reset_succeeds = [&]
+        {
+            s_state.revision = "00112233445566778899aabbccddeeff";
+            submit("reset\nmock-authorization\n");
+            assert(request.response == "{\"saved\":true,\"reconnect\":true}");
+            assert(session.token[0] == '\0' && s_state.reload_certificate.load());
+            assert(s_state.record.settings.http_enabled && s_state.boot_settings.http_enabled);
+        };
+        reset_succeeds();
+        assert(identity_saves == 1 && commits == reset_baseline + 1 && s_state.record.settings.certificate_slot == 0);
+        Identity *const staged = s_state.staged_identity.exchange(nullptr);
+        assert(staged != nullptr && std::memcmp(staged->certificate, "fresh", sizeof("fresh")) == 0);
+        discard_identity(staged);
+        // With HTTP already enabled, nothing else needs saving.
+        s_state.reload_certificate.store(false);
+        reset_succeeds();
+        assert(identity_saves == 2 && commits == reset_baseline + 1);
+        discard_identity(s_state.staged_identity.exchange(nullptr));
+        s_state.reload_certificate.store(false);
+        s_state.record = saved_record;
+        s_state.boot_settings = saved_boot;
+        s_state.current_status = saved_status;
+        std::puts("PASS: WebUI self-signed reset needs GNSS time and the self-signed identity, stages a new identity, enables HTTP and signs out");
     }
 }
 
 namespace webui
 {
+    int32_t last_ntp_rate() { return -1; }
     bool service_enabled(Service service)
     {
         return (webui_access_test::s_state.boot_settings.services & service) != 0;
@@ -1669,13 +1878,76 @@ namespace webui_asset_test
     }
 }
 
+namespace webui_status_test
+{
+    std::atomic<bool> s_time_has_been_set{false}, s_open_for_business_message_written{false};
+    std::atomic<std::time_t> s_webui_initial_gnss_utc_epoch{0};
+    std::atomic<int64_t> s_webui_initial_gnss_sample_us{0};
+    std::atomic<unsigned> s_ptp_service_active{0};
+    std::atomic<int64_t> s_ntp_last_pps_seen_us{0};
+    std::atomic<int> s_satellite_count{0}, s_webui_satellite_count{0}, s_mqtt_queue_fallback_status{0},
+        s_mqtt_queued_messages_count{0};
+    std::atomic<bool> s_webui_mqtt_report_scheduled{false}, s_mqtt_connected{false};
+    using TickType_t = unsigned;
+    std::atomic<TickType_t> s_webui_next_mqtt_report_tick{0};
+    constexpr unsigned configTICK_RATE_HZ = 100;
+    constexpr int64_t Gnss_Validity_Timeout_Us = 3500000;
+    TickType_t xTaskGetTickCount() { return 0; }
+    int64_t esp_timer_get_time() { return 10000000; }
+    std::time_t mock_utc = 1800000000;
+    std::time_t utc_now() { return mock_utc; }
+    struct ntp_reply_status_t
+    {
+        int stratum = 16;
+        bool holdover = false;
+    };
+    ntp_reply_status_t mock_timing;
+    ntp_reply_status_t get_timing_reference_status(int64_t) { return mock_timing; }
+    ntp_reply_status_t get_ntp_reply_status() { return mock_timing; }
+    bool time_service_holdover_active() { return mock_timing.holdover; }
+    bool ptp_time_qualified(int64_t) { return mock_timing.stratum == 1 || mock_timing.holdover; }
+    void format_local_date_time(std::time_t utc, char *date, size_t date_size, char *clock, size_t clock_size)
+    {
+        std::snprintf(date, date_size, "%lld", static_cast<long long>(utc));
+        std::snprintf(clock, clock_size, "12:34:56");
+    }
+#include "webui_status_under_test.h"
+
+    void test_status()
+    {
+        auto status = webui_status();
+        assert(!status.gnss_initially_synchronized && !status.pps_initially_disciplined);
+        assert(status.utc_epoch == 0 && status.date_time[0] == '\0');
+        s_webui_initial_gnss_sample_us = esp_timer_get_time() - 2000000;
+        s_webui_initial_gnss_utc_epoch = mock_utc - 2;
+        status = webui_status();
+        assert(status.gnss_initially_synchronized && !status.pps_initially_disciplined);
+        assert(!status.synchronized && status.utc_epoch == mock_utc && status.date_time[0] != '\0');
+        s_time_has_been_set = true;
+        s_open_for_business_message_written = true;
+        for (const auto timing : {ntp_reply_status_t{1, false}, ntp_reply_status_t{16, true},
+                                  ntp_reply_status_t{16, false}})
+        {
+            mock_timing = timing;
+            ++mock_utc;
+            status = webui_status();
+            assert(status.gnss_initially_synchronized && status.pps_initially_disciplined);
+            assert(status.synchronized == (timing.stratum == 1));
+            assert(status.utc_epoch == mock_utc && status.date_time[0] != '\0');
+        }
+        std::puts("PASS: WebUI device time survives startup discipline, holdover and free run after initial GNSS synchronization");
+    }
+}
+
 int main()
 {
+    webui_status_test::test_status();
     webui_asset_test::test_assets();
     webui_access_test::test_access();
     webui_access_test::test_key_responses();
     webui_access_test::test_draft_storage();
     webui_access_test::test_takeover();
+    webui_access_test::test_password_authorization();
     webui_access_test::test_settings_updates();
     webui_access_test::test_assigned_addresses();
     webui_access_test::test_certificate_updates();
@@ -2146,8 +2418,12 @@ int main()
     assert(!parse_certificate(upload + "-1\nck"));
     assert(!parse_certificate(upload + "1\nc" + std::string("\0key", 4)));
     assert(!parse_certificate(revert + "unexpected"));
-    assert(parse_certificate(revert) && request.revert && request.chain.empty() && request.key.empty());
-    std::puts("PASS: WebUI certificate requests enforce exact bundle framing, size bounds and clean revert");
+    assert(parse_certificate(revert) && request.revert && !request.reset && request.chain.empty() && request.key.empty());
+    const std::string reset = revision + "\nreset\n" + password + "\n";
+    assert(!parse_certificate(reset + "unexpected"));
+    assert(parse_certificate(reset) && request.reset && !request.revert && request.chain.empty() && request.key.empty());
+    assert(!parse_certificate(revision + "\nregenerate\n" + password + "\n"));
+    std::puts("PASS: WebUI certificate requests enforce exact bundle framing, size bounds and clean revert or reset");
 
     Recent<int, 50> history;
     for (int i = 0; i < 53; ++i)

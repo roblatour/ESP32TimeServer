@@ -296,19 +296,51 @@ def switch_profile(profile, build_dir=None, port=None):
             cursor += 1
         updates["clangd.arguments"] = filtered + [f"--compile-commands-dir={directory}"]
     updated = update_settings(text, updates)
+    properties_path = settings_path.parent / "c_cpp_properties.json"
+    updated_properties = cpp_properties_update(properties_path, directory / "compile_commands.json")
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
+    write_atomically(settings_path, updated)
+    if updated_properties is not None:
+        write_atomically(properties_path, updated_properties)
+    return directory
+
+
+def cpp_properties_update(path, compile_commands):
+    if path.is_symlink():
+        raise ValueError("C/C++ properties must not be a symlink")
+    if not path.exists():
+        return None
+    text = path.read_text(encoding="utf-8-sig")
+    try:
+        properties, _ = parse_settings(text)
+    except ValueError as error:
+        raise ValueError(f"invalid C/C++ properties {path}: {error}") from error
+    configurations = properties.get("configurations")
+    if not isinstance(configurations, list) or not all(isinstance(entry, dict) for entry in configurations):
+        raise ValueError("c_cpp_properties.json configurations must be a list of objects")
+    replacement = []
+    for entry in configurations:
+        entry = dict(entry)
+        if "compileCommands" in entry:
+            entry["compileCommands"] = str(compile_commands)
+        replacement.append(entry)
+    if replacement == configurations:
+        return None
+    return update_settings(text, {"configurations": replacement})
+
+
+def write_atomically(path, text):
     temporary_path = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                         dir=settings_path.parent, delete=False) as temporary:
+                                         dir=path.parent, delete=False) as temporary:
             temporary_path = Path(temporary.name)
-            temporary.write(updated)
-        os.replace(temporary_path, settings_path)
+            temporary.write(text)
+        os.replace(temporary_path, path)
     finally:
         if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()
-    return directory
 
 
 def configured_build_path(root):
@@ -402,12 +434,17 @@ def main(argv=None):
     print(f"Configuration: {directory / 'sdkconfig'}")
     print("Now use ESP-IDF Build, Flash and Monitor in VS Code. No build or flash was performed.")
     print("Use this script again to switch profiles; do not run Set Target afterwards.")
-    if build_path_changed(previous_directory, directory):
+    changed = build_path_changed(previous_directory, directory)
+    if changed:
         print(colored(f"The project will be built to {directory} once a Developer: Reload is complete.", "32"))
         print(colored("Important next step: In VS Code press 'F1' and then find and run "
                       "'Developer: Reload Windows'", "31"))
     else:
         print(colored(f"The project will be built to {directory} (this remains unchanged).", "33"))
+    if not (directory / "compile_commands.json").is_file():
+        first = "After that reload, build" if changed else "Build"
+        print(colored(f"IntelliSense is unavailable until {directory / 'compile_commands.json'} exists. "
+                      f"{first} the project once, then run 'Developer: Reload Window' again.", "33"))
     return 0
 
 
