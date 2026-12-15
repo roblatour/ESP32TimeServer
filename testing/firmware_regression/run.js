@@ -433,6 +433,7 @@ write("network_under_test.h", [
   fn("static void ethernet_ip_event_handler("),
   fn("static bool configure_static_ip()\n"),
   fn("static void attach_ethernet_network()"),
+  fn("static void wait_for_startup_ethernet_readiness()"),
 ].join("\n"));
 const macAddressFunctions = [
   fn("static esp_err_t read_active_ethernet_mac(uint8_t mac[6])\n{"),

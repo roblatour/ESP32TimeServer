@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.2
+// ESP32 Time Server v4.2.3
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -195,7 +195,6 @@ static constexpr EventBits_t ETH_GOT_IP_BIT = BIT1;
 static constexpr EventBits_t ETH_GOT_IP6_BIT = BIT2;
 static constexpr EventBits_t ETH_GOT_ROUTABLE_IP6_BIT = BIT3;
 static constexpr size_t IP_ADDRESS_TEXT_SIZE = INET6_ADDRSTRLEN;
-static constexpr uint32_t ROUTABLE_IPV6_ACQUISITION_TIMEOUT_MS = 30000;
 static constexpr uint32_t OTE_Failure_Display_Time_Ms = 10000;
 static constexpr uint32_t OTE_Reboot_Delay_Ms = 5000;
 
@@ -886,6 +885,7 @@ static std::atomic<bool> s_hardware_ntp_accepting{false};
 static std::atomic<bool> s_ntp_external_responses_enabled{false};
 static std::atomic<bool> s_ntp_server_ready{false};
 static std::atomic<bool> s_gnss_pps_startup_qualification_in_progress{false};
+static std::atomic<bool> s_startup_network_gate_met{false};
 static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled);
 static led_strip_handle_t s_ws2812_strip = nullptr;
 static uint8_t s_ws2812_brightness = 0;
@@ -10097,28 +10097,30 @@ static void start_ethernet_driver()
     ESP_ERROR_CHECK(log_active_ethernet_mac());
 }
 
+// Open for business needs one acquired address in an enabled IP version (an IPv6 link-local address is
+// sufficient; ULA/GUA are preferred automatically when they arrive later). L2-only needs only the link.
+// Once seen, a later loss does not re-block startup.
 static void wait_for_startup_ethernet_readiness()
 {
-    const auto PreferIPvX = webui::effective_ip_mode();
-    if (PreferIPvX == 1)
+    if (L2_ONLY)
     {
-        xEventGroupWaitBits(s_net_event_group, ETH_GOT_IP_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+        xEventGroupWaitBits(s_net_event_group, ETH_CONNECTED_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
         return;
     }
 
-    const int64_t wait_started_us = esp_timer_get_time();
+    const auto PreferIPvX = webui::effective_ip_mode();
+    const EventBits_t acquired = PreferIPvX == 1   ? ETH_GOT_IP_BIT
+                                 : PreferIPvX == 2 ? ETH_GOT_IP6_BIT
+                                                   : ETH_GOT_IP_BIT | ETH_GOT_IP6_BIT;
     for (;;)
     {
-        refresh_network_ipv6_addresses();
-        if ((xEventGroupGetBits(s_net_event_group) & ETH_GOT_ROUTABLE_IP6_BIT) != 0)
+        const EventBits_t bits = xEventGroupGetBits(s_net_event_group);
+        if ((bits & acquired) != 0)
             return;
-
-        const bool timeout_elapsed = esp_timer_get_time() - wait_started_us >=
-                                     static_cast<int64_t>(ROUTABLE_IPV6_ACQUISITION_TIMEOUT_MS) * 1000;
-        if (timeout_elapsed && s_pps_discipline_active.load(std::memory_order_acquire))
-            return;
-
-        vTaskDelay(pdMS_TO_TICKS(100));
+        // Link-local addresses may become valid without an IP event, so poll while the link is up.
+        if ((bits & ETH_CONNECTED_BIT) != 0)
+            refresh_network_ipv6_addresses();
+        xEventGroupWaitBits(s_net_event_group, acquired, pdFALSE, pdFALSE, pdMS_TO_TICKS(100));
     }
 }
 
@@ -10166,9 +10168,11 @@ static void setup_ethernet()
             ESP_LOGI(TAG, "Waiting for L2 Ethernet link (IPv4 and IPv6 disabled)...");
         else
             ESP_LOGI(TAG,
-                     "Waiting for Ethernet %s address%s...",
-                     StaticIPAddress[0] != '\0' ? "static" : "DHCP",
-                     PreferIPvX == 1 ? "" : " and routable IPv6");
+                     "Waiting for Ethernet %s...",
+                     PreferIPvX == 2                ? "IPv6 address"
+                     : PreferIPvX == 1              ? (StaticIPAddress[0] != '\0' ? "static IPv4 address" : "DHCP IPv4 address")
+                     : StaticIPAddress[0] != '\0' ? "static IPv4 or IPv6 address"
+                                                    : "DHCP IPv4 or IPv6 address");
     }
     const bool ptp_policy_ready = !ptpL2AuthenticationEnabled || ptp_l2_auth_initialize();
     if (!ptp_policy_ready)
@@ -10186,10 +10190,13 @@ static void setup_ethernet()
             if (ptpL3ServerEnabled)
                 controlled_restart("ptp_l3_udp_start_failed");
         }
-    if (ntpServerEnabled)
-        wait_for_startup_ethernet_readiness();
-    else
-        xEventGroupWaitBits(s_net_event_group, ETH_CONNECTED_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
+}
+
+// Independent of GNSS/PPS so time acquisition proceeds without a network.
+static void wait_for_ethernet_connection()
+{
+    wait_for_startup_ethernet_readiness();
+    s_startup_network_gate_met.store(true, std::memory_order_release);
     if (debugEnabled)
     {
         const network_address_snapshot_t addresses = get_network_address_snapshot();
@@ -10580,19 +10587,19 @@ static esp_err_t configure_mac_address()
     return ESP_OK;
 }
 
-void setup_ethernet_connection()
+// Notifies the startup task twice: once the driver, hardware clock and PTP services are initialized
+// (GNSS setup may then begin) and again once the network connection is ready.
+static void ethernet_setup_task(void *parameter)
 {
+    const auto startup_task = static_cast<TaskHandle_t>(parameter);
     ESP_ERROR_CHECK(configure_mac_address());
     display_line(1, "Connecting Ethernet");
     display_line(2, "");
     setup_ethernet();
+    xTaskNotifyGive(startup_task);
+    wait_for_ethernet_connection();
     display_selected_ip_address(static_cast<int>(time(nullptr) % 10));
-}
-
-static void ethernet_setup_task(void *parameter)
-{
-    setup_ethernet_connection();
-    xTaskNotifyGive(static_cast<TaskHandle_t>(parameter));
+    xTaskNotifyGive(startup_task);
     vTaskDelete(nullptr);
 }
 
@@ -11956,6 +11963,10 @@ static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled)
             green_duty = 128;
             blue_duty = 128;
             break;
+        case RGB_LED_Colour::cyan:
+            green_duty = 255;
+            blue_duty = 255;
+            break;
         case RGB_LED_Colour::off:
             break;
         }
@@ -12075,6 +12086,13 @@ static void update_RGB_LED()
             break;
         }
     }
+    else if (!s_startup_network_gate_met.load(std::memory_order_acquire))
+    {
+        // PPS is ready but Open for business still waits for the network gating criteria.
+        const bool pps_disciplined = s_pps_discipline_active.load();
+        Colour = pps_disciplined ? RGB_LED_Colour::cyan : LED_startup;
+        flashing = pps_disciplined;
+    }
     else
     {
         Colour = LED_startup;
@@ -12137,6 +12155,7 @@ static void update_LED_LCD_Button_task(void *parameter)
                 |-------- | -------------------- | --------------- | ------------------------------------------------------------------ |
                 |   n/a   | ESP32 Time Server    | Blue            | The server is in startup mode                                      |
                 |   n/a   | ESP32 Time Server    | Blue flashing   | The server is almost ready, but needs to complete PPS disciplining |
+                |   n/a   | ESP32 Time Server    | Cyan flashing   | The server is almost ready, but needs a network connection         |
                 |         |                      |                 |                                                                    |
                 |    0    | ESP32 Time Server    | Green           | The server is operating normally                                   |
                 |    3    | ESP32 Time Server[3] | Green flashing  | There are queued MQTT items                                        |
@@ -12448,7 +12467,11 @@ void write_open_for_business_messages_to_the_console()
     // Gating criteria:
     //  - An IPv4 or IPv6 address has been acquired; either one is sufficient to facilitate external NTP responses to be processed
     //  - The time has been synchronized and the PPS disciplined
-    //  - The NTP server is running and ready to respond to external NTP requests
+    //  - All enable servers ('NTP' / 'PTP L2' / 'PTP L3 UDP Multicast') are ready to respond to external NTP requests
+    //
+    // Exception:
+    //  - In Layer 2 only mode no IP interface exists, so no address can be acquired;
+    //    the Ethernet link being up replaces the IPv4 or IPv6 address criterion
     //
     // Non-gating criteria:
     //  - MQTT need not be connected to its broker
@@ -13159,12 +13182,17 @@ extern "C" void app_main()
 
     const bool ethernet_setup_started = start_ethernet_setup_task(xTaskGetCurrentTaskHandle()); // also starts the PTP server if enabled
 
+    // Wait only for the Ethernet driver and hardware clock; GNSS acquisition and PPS disciplining
+    // then proceed in parallel with the network connection.
     if (ethernet_setup_started)
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-
-    setup_for_ote_updates();
+        ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
 
     setup_the_gnss();
+
+    if (ethernet_setup_started)
+        ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+
+    setup_for_ote_updates();
 
     setup_mqtt();
 

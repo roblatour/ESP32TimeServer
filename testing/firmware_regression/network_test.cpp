@@ -106,13 +106,30 @@ static void netif_ethernet_event_handler(void *, esp_event_base_t, int32_t event
 static int64_t esp_timer_get_time() { return 123456; }
 static void xEventGroupSetBits(int, uint32_t bits) { s_bits |= bits; }
 static void xEventGroupClearBits(int, uint32_t bits) { s_bits &= ~bits; }
+using EventBits_t = uint32_t;
+static constexpr int pdFALSE = 0;
+static constexpr uint32_t portMAX_DELAY = UINT32_MAX;
+#define pdMS_TO_TICKS(ms) static_cast<uint32_t>(ms)
+static int s_ipv6_refreshes = 0, s_waits = 0, s_bits_arrive_after_waits = 0;
+static uint32_t s_arriving_bits = 0;
+static uint32_t xEventGroupGetBits(int) { return s_bits; }
+// Each wait stands for one 100 ms poll; scripted bits arrive after a set number of polls.
+static uint32_t xEventGroupWaitBits(int, uint32_t bits, int, int, uint32_t ticks)
+{
+    if (++s_waits == s_bits_arrive_after_waits)
+        s_bits |= s_arriving_bits;
+    if (s_waits > 1000 || (ticks == portMAX_DELAY && (s_bits & bits) == 0))
+        throw std::runtime_error("startup still waiting");
+    return s_bits & bits;
+}
+static int PreferIPvX = 0;
 static esp_err_t esp_netif_create_ip6_linklocal(esp_netif_t *netif)
 {
     assert(netif != nullptr && netif == s_eth_netif && s_netif_up);
     ++s_linklocal_requests;
     return ESP_OK;
 }
-static void refresh_network_ipv6_addresses() {}
+static void refresh_network_ipv6_addresses() { ++s_ipv6_refreshes; }
 static void mqtt_note_ethernet_disconnected() { ++s_mqtt_disconnects; }
 static void clear_network_addresses() { ++s_clears; }
 static void clear_network_ipv4_address() { ++s_ipv4_clears; }
@@ -386,7 +403,42 @@ int main()
     assert(!s_ethernet_connected && s_bits == 0);
     dispatch_ethernet_event(ETHERNET_EVENT_CONNECTED, &handle);
     assert(s_bits == ETH_CONNECTED_BIT && s_linklocal_requests == 0 && s_configuration_calls.empty());
+
+    const auto startup_waits = [](int mode, bool l2_only, uint32_t initial, uint32_t arriving, int after)
+    {
+        PreferIPvX = mode;
+        L2_ONLY = l2_only;
+        s_bits = initial;
+        s_arriving_bits = arriving;
+        s_bits_arrive_after_waits = after;
+        s_waits = s_ipv6_refreshes = 0;
+        try
+        {
+            wait_for_startup_ethernet_readiness();
+            return true;
+        }
+        catch (const std::runtime_error &)
+        {
+            return false;
+        }
+    };
+    // No cable: never open, however long PPS has been disciplined (the old routable-IPv6 timeout escaped here).
+    for (const int mode : {0, 1, 2, 4, 6, 8, 9})
+        assert(!startup_waits(mode, false, 0, 0, 0) && s_ipv6_refreshes == 0);
+    // Link up without any address keeps waiting; a link-local IPv6 address is sufficient where IPv6 is enabled.
+    assert(!startup_waits(0, false, ETH_CONNECTED_BIT, 0, 0) && s_ipv6_refreshes > 300);
+    assert(startup_waits(0, false, ETH_CONNECTED_BIT, ETH_GOT_IP6_BIT, 2) && s_waits == 2);
+    assert(startup_waits(2, false, ETH_CONNECTED_BIT, ETH_GOT_IP6_BIT, 2));
+    assert(startup_waits(6, false, ETH_CONNECTED_BIT, ETH_GOT_IP_BIT, 2));
+    // IPv4-only needs IPv4.
+    assert(!startup_waits(1, false, ETH_CONNECTED_BIT | ETH_GOT_IP6_BIT, 0, 0));
+    assert(startup_waits(1, false, ETH_CONNECTED_BIT, ETH_GOT_IP_BIT, 3) && s_waits == 3);
+    // L2-only needs only the link.
+    assert(!startup_waits(7, true, 0, 0, 0));
+    assert(startup_waits(7, true, ETH_CONNECTED_BIT, 0, 0) && s_waits == 1);
+    L2_ONLY = false;
     std::puts("PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations");
     std::puts("PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection");
     std::puts("PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or IPv6 link-local");
+    std::puts("PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L2-only needs the link");
 }

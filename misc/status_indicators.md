@@ -5,6 +5,7 @@
 | -------------------- | --------------- | ------------------------------------------------------------------ |
 | ESP32 Time Server    | Blue            | The server is in startup mode                                      |
 | ESP32 Time Server    | Blue flashing   | The server is almost ready, but needs to complete PPS disciplining |
+| ESP32 Time Server    | Cyan flashing   | The server is almost ready, but needs a network connection         |
 |                      |                 |                                                                    |
 | ESP32 Time Server    | Green           | The server is operating normally                                   |
 | ESP32 Time Server[3] | Green flashing  | There are queued MQTT items                                        |

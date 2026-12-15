@@ -167,8 +167,13 @@ input[type="checkbox"]:checked::before { background: var(--inverse); transform: 
 .access-intro > p:last-child { color: var(--muted); }
 .auth-form { display: grid; gap: .55rem; max-width: 25rem; margin-top: 1.5rem; }
 .auth-form label { font-size: .9rem; font-weight: 650; }
-.auth-form input + label { margin-top: .35rem; }
+.auth-form input + label, .auth-form .secret-entry + label { margin-top: .35rem; }
 .auth-form button, #retry-session { justify-self: start; margin-top: .45rem; }
+.secret-entry { display: flex; gap: .35rem; min-width: 0; }
+.secret-entry > input { flex: 1; min-width: 0; }
+.auth-form .secret-entry > .auth-eye, .secret-entry > .auth-eye {
+  flex: none; width: 2.65rem; margin-top: 0; padding: 0; font-size: 1.1rem; line-height: 1;
+}
 #retry-session { margin-top: 1rem; }
 .tabbar { display: flex; gap: .3rem; border-bottom: 1px solid var(--line-strong); }
 .tabbar button {
@@ -268,6 +273,7 @@ input[type="checkbox"]:checked::before { background: var(--inverse); transform: 
 .setting h4, .setting dd, .setting p { overflow-wrap: anywhere; }
 .setting p, .proposal > label, .proposal label > span { font-size: .82rem; }
 .setting p { color: var(--muted); margin-top: .35rem; }
+.setting > .setting-description-wide { grid-column: 1 / -1; margin: 0; }
 .setting p.field-error { color: var(--error); }
 .setting p.field-changed { color: var(--accent); }
 .assigned-addresses { grid-template-columns: minmax(9rem, 1fr) minmax(0, 2.45fr); }

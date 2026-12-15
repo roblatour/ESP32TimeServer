@@ -198,19 +198,31 @@ function testConfirmationLabels() {
     close() { this.open = false; }
   };
   const elements = new Map([["confirmation", dialog]]);
+  let focused;
   const popup = vm.createContext({
     $: (id) => {
-      if (!elements.has(id)) elements.set(id, {});
+      if (!elements.has(id)) elements.set(id, {
+        setAttribute(name, value) { this[name] = value; },
+        focus() { focused = id; }
+      });
       return elements.get(id);
     },
     session: {},
     settleConfirmation: undefined
   });
+  vm.runInContext(section("function maskAuthEntries(", "for (const id of authEntryIds)"), popup);
   vm.runInContext(section("function confirmAction(", '$("confirmation").querySelector("form")'), popup);
   vm.runInContext('confirmAction("Discard?", "Discard proposals", false, true)', popup);
   assert.equal(yes.textContent, "Yes");
   assert.equal(no.textContent, "No");
+  assert.equal(focused, undefined, "Prompts without a credential keep the dialog's default focus");
+  elements.get("confirmation-password").type = "text";
+  elements.get("confirmation-password-eye")["aria-pressed"] = "true";
   vm.runInContext('finishConfirmation(false); confirmAction("Authorize?", "Authorize changes", true)', popup);
+  assert.equal(focused, "confirmation-password", "Credential prompts focus the entry so typing goes into it");
+  assert.equal(elements.get("confirmation-password").type, "password", "Credential prompts always open masked");
+  assert.equal(elements.get("confirmation-password-eye")["aria-pressed"], "false");
+  assert.equal(elements.get("confirmation-password-eye").disabled, false);
   assert.equal(yes.textContent, "Continue", "Other confirmation labels are preserved");
   assert.equal(no.textContent, "Cancel");
   vm.runInContext('finishConfirmation(false); confirmAction("Restart the ESP32TimeServer?", "Restart detail", true, false, "Restart the ESP32TimeServer")', popup);
@@ -1110,6 +1122,16 @@ async function testNtpKeys() {
   username.input.value = "";
   username.input.input();
   assert.equal(ui.drafts.get("MQTTUsername").value, "", "Blank username removes it live");
+  const readingLabels = (article) => article.children[1].children.map((reading) => reading.children[0].text);
+  ui.field = {
+    id: "ESP32_HARDWARE_MAC_ADDRESS", label: "Hardware ESP32 MAC Address", type: "text", mode: "build-only",
+    effectiveSource: "hardware", default: "AA:BB:CC:DD:EE:FF", stored: null
+  };
+  assert.deepEqual(readingLabels(vm.runInContext("buildRow(field, 5)", ui)), ["Hardware"],
+    "Hardware rows label their value Hardware");
+  ui.field = { ...ui.field, id: "firmwareVersion", effectiveSource: "image" };
+  assert.deepEqual(readingLabels(vm.runInContext("buildRow(field, 6)", ui)), ["Firmware default"],
+    "Other read-only rows keep the Firmware default label");
   ui.field = fields[1];
   vm.runInContext("buildRow(field, 3)", ui);
   const password = ui.rows.get("MQTTPassword");

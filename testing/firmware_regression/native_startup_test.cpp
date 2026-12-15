@@ -11,6 +11,7 @@
 #define PTP_FREE_RUNNING 1
 #define CONFIG_ESP_CONSOLE_UART_NUM 0
 #define pdTRUE 1
+#define pdFALSE 0
 
 enum esp_log_level_t
 {
@@ -145,12 +146,14 @@ static void setup_the_button() {}
 static void start_RGB_LED_LCD_and_Button_refresh() {}
 static void *xTaskGetCurrentTaskHandle() { return &s_running; }
 static bool start_ethernet_setup_task(void *task) { return task == &s_running; }
-static void setup_the_gnss() {}
+static void setup_the_gnss() { s_events.emplace_back("gnss"); }
 static void ulTaskNotifyTake(int clear, TickType_t timeout)
 {
-    assert(clear == pdTRUE && timeout == portMAX_DELAY);
+    // The Ethernet setup task notifies twice, so each wait consumes one notification.
+    assert(clear == pdFALSE && timeout == portMAX_DELAY);
+    s_events.emplace_back("ethernet-wait");
 }
-static void setup_for_ote_updates() {}
+static void setup_for_ote_updates() { s_events.emplace_back("ote"); }
 static void setup_mqtt() {}
 static void setup_ntp_server() {}
 static void setup_recovery_task() {}
@@ -304,7 +307,13 @@ static void test_startup_order()
     assert(s_events[index++] == "nvs-storage" && s_nvs_passed);
     // Feature-switch and board checks run immediately before the WebUI starts.
     assert(s_events[index++] == "features");
-    assert(s_events[index] == "board");
+    assert(s_events[index++] == "board");
+    // GNSS waits only for the Ethernet driver and hardware clock, not for the network connection;
+    // network-dependent services still wait for the connection.
+    assert(s_events[index++] == "ethernet-wait");
+    assert(s_events[index++] == "gnss");
+    assert(s_events[index++] == "ethernet-wait");
+    assert(s_events[index] == "ote");
 
     s_nvs_error = ESP_ERR_NVS_NO_FREE_PAGES;
     app_main();

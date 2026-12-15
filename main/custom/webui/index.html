@@ -47,16 +47,32 @@
       </div>
       <form class="auth-form" id="login-form" method="post" action="/api/login" hidden>
         <label for="login-password">Administrator password</label>
-        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <div class="secret-entry">
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+          <button type="button" class="key-eye auth-eye" id="login-password-eye" aria-controls="login-password"
+            aria-label="Show or hide administrator password" aria-pressed="false">&#x1F441;</button>
+        </div>
         <button type="submit" class="primary">Sign in</button>
       </form>
       <form class="auth-form" id="password-form" method="post" action="/api/password" hidden>
         <label for="old-password" id="old-password-label">Current password</label>
-        <input id="old-password" name="oldPassword" type="password" autocomplete="current-password" required>
+        <div class="secret-entry">
+          <input id="old-password" name="oldPassword" type="password" autocomplete="current-password" required>
+          <button type="button" class="key-eye auth-eye" id="old-password-eye" aria-controls="old-password"
+            aria-label="Show or hide current password" aria-pressed="false">&#x1F441;</button>
+        </div>
         <label for="new-password">New password</label>
-        <input id="new-password" name="password" type="password" autocomplete="new-password" required>
+        <div class="secret-entry">
+          <input id="new-password" name="password" type="password" autocomplete="new-password" required>
+          <button type="button" class="key-eye auth-eye" id="new-password-eye" aria-controls="new-password"
+            aria-label="Show or hide new password" aria-pressed="false">&#x1F441;</button>
+        </div>
         <label for="repeat-password">Confirm new password</label>
-        <input id="repeat-password" type="password" autocomplete="new-password" required>
+        <div class="secret-entry">
+          <input id="repeat-password" type="password" autocomplete="new-password" required>
+          <button type="button" class="key-eye auth-eye" id="repeat-password-eye" aria-controls="repeat-password"
+            aria-label="Show or hide confirmed new password" aria-pressed="false">&#x1F441;</button>
+        </div>
         <button type="submit" class="primary">Change password and sign out</button>
         <button type="button" class="quiet" id="cancel-password" hidden>Cancel</button>
       </form>
@@ -247,10 +263,14 @@
       <h2 id="confirmation-title"></h2>
       <p id="confirmation-copy"></p>
       <p id="confirmation-action" hidden></p>
-      <label id="confirmation-credential" hidden>
-        <span id="confirmation-credential-label">Current administrator password</span>
-        <input id="confirmation-password" type="password" autocomplete="current-password">
-      </label>
+      <div id="confirmation-credential" hidden>
+        <label for="confirmation-password" id="confirmation-credential-label">Current administrator password</label>
+        <div class="secret-entry">
+          <input id="confirmation-password" type="password" autocomplete="current-password">
+          <button type="button" class="key-eye auth-eye" id="confirmation-password-eye" aria-controls="confirmation-password"
+            aria-label="Show or hide password or authorization code" aria-pressed="false">&#x1F441;</button>
+        </div>
+      </div>
       <div class="dialog-actions">
         <button value="yes">Continue</button>
         <button value="no" formnovalidate autofocus>Cancel</button>

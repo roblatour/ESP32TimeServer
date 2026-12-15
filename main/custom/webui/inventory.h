@@ -87,7 +87,7 @@ namespace webui
     CompiledField { #id, label, group, "integer", static_cast<int64_t>(id), nullptr, unit, legal, dependency, reason }
 #define WEBUI_TEXT(id, label) \
     CompiledField { #id, label, group, "text", 0, id, nullptr }
-#define WEBUI_COLOR(id, label) CompiledField{#id, label, group, "text", 0, led_color_name(id), nullptr, "Off, red, green, blue, yellow, white, orange, pink, or teal.", "Applies when an RGB LED driver is compiled in."}
+#define WEBUI_COLOR(id, label) CompiledField{#id, label, group, "text", 0, led_color_name(id), nullptr, "Off, red, green, blue, yellow, white, orange, pink, teal, or cyan.", "Applies when an RGB LED driver is compiled in."}
 #define WEBUI_SECRET(id, label, configured) \
     CompiledField { #id, label, group, "secret", 0, (configured) ? "Configured" : "Not configured", nullptr }
 #define WEBUI_VALUE(id, label, type, value, unit) \
@@ -128,6 +128,8 @@ namespace webui
             return "Pink";
         case RGB_LED_Colour::teal:
             return "Teal";
+        case RGB_LED_Colour::cyan:
+            return "Cyan";
         }
         return "Unknown";
     }
@@ -136,7 +138,7 @@ namespace webui
     // entry to reposition it. WEBUI_SLOT marks where a row defined elsewhere (editable, timing, key and
     // address fields in webui.cpp and timing_settings.h) appears. Section order is set by groupOrder in app.js.
     template <typename Send>
-    bool send_compiled_fields(const Send &send, const char *chip_revision, const char *settings_revision)
+    bool send_compiled_fields(const Send &send, const char *chip_revision, const char *hardware_mac, const char *settings_revision)
     {
         WEBUI_GROUP("NTP",
                     CompiledField{"NTP_SERVER_ENABLED", "NTP Enabled", group, "bool", (firmware_time_defaults.services & ntp_service) != 0, nullptr, nullptr,
@@ -365,6 +367,9 @@ namespace webui
                                   nullptr, nullptr, nullptr, "hardware"},
                     CompiledField{"ESP32_CHIP_REVISION", "Hardware ESP32 Chip Revision", group, "text", 0, chip_revision, nullptr,
                                   nullptr, nullptr, nullptr, "hardware"},
+                    CompiledField{"ESP32_HARDWARE_MAC_ADDRESS", "Hardware ESP32 MAC Address", group, "text", 0, hardware_mac, nullptr,
+                                  nullptr, "The ESP32's actual MAC Address is shown above. 'Network/Ethernet' > 'Network Custom ESP32 MAC Address' may be used to override it.",
+                                  nullptr, "hardware"},
                     CompiledField{"firmwareVersion", "Firmware Version", group, "text", 0, get_app_metadata()->version, nullptr,
                                   nullptr, nullptr, "Read from the running firmware image.", "image"})
         // CompiledField{"settingsRevision", "Firmware Settings Revision", group, "text", 0, settings_revision, nullptr,

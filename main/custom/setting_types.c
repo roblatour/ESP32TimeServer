@@ -14,7 +14,8 @@ enum class RGB_LED_Colour : uint8_t
     white,
     orange,
     pink,
-    teal
+    teal,
+    cyan
 };
 
 #include "symmetric_key.h"

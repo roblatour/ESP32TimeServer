@@ -25,6 +25,7 @@
 #include "esp_heap_caps.h"
 #include "esp_https_server.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -217,6 +218,7 @@ namespace webui
             Transport replaced_transport = Transport::https;
             char revision[33]{};
             char chip_revision[16]{};
+            char hardware_mac[18]{};
             uint8_t active_slot = no_active_slot;
             uint8_t failed_logins = 0;
             int64_t next_login = 0;
@@ -2360,7 +2362,7 @@ namespace webui
                    field.unit != nullptr && std::strcmp(field.unit, "GPIO") == 0 ? "Board-valid GPIO; optional signals may use -1." : nullptr);
         */        
         field_text(row, "description", field.dependency != nullptr ? field.dependency :
-                   field.unit != nullptr && std::strcmp(field.unit, "GPIO") == 0 ? "Must match the selected board and its enabled peripherals." : nullptr);
+                   field.unit != nullptr && std::strcmp(field.unit, "GPIO") == 0 ? "Matched based on ESP32 chip type." : nullptr);
         const auto append_value = [&]
         {
             if (field.text != nullptr)
@@ -2387,7 +2389,7 @@ namespace webui
                 bool ok = true;
                 if (send_placed(field.id, ok))
                     return ok;
-                return std::strcmp(field.type, "slot") == 0 || send_inventory_row(field); }, s_state.chip_revision, s_state.revision);
+                return std::strcmp(field.type, "slot") == 0 || send_inventory_row(field); }, s_state.chip_revision, s_state.hardware_mac, s_state.revision);
             // Rows missing from inventory.h still appear, after the inventory-ordered rows of their section.
             for (size_t i = 0; sent && i < std::size(editable); ++i)
                 if (!editable_sent[i])
@@ -4323,6 +4325,13 @@ namespace webui
         s_state.external_switch_gpio = external_switch_gpio;
         std::snprintf(s_state.chip_revision, sizeof(s_state.chip_revision), "%u.%u",
                       static_cast<unsigned>(chip_revision / 100), static_cast<unsigned>(chip_revision % 100));
+        // Read before the Ethernet setup task applies any custom MAC override with esp_iface_mac_addr_set.
+        uint8_t mac[6]{};
+        if (esp_read_mac(mac, ESP_MAC_ETH) == ESP_OK)
+            std::snprintf(s_state.hardware_mac, sizeof(s_state.hardware_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        else
+            std::snprintf(s_state.hardware_mac, sizeof(s_state.hardware_mac), "Unavailable");
         s_state.format_date_time = format_date_time;
         s_state.ready_ethernet = ready_ethernet;
         s_state.status = status;

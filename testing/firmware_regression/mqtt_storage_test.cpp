@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cerrno>
@@ -275,6 +276,7 @@ static std::atomic<bool> s_ethernet_connected{true}, s_ntp_external_responses_en
 static std::atomic<bool> s_mqtt_setup_failed{false}, s_gnss_locked{true};
 static std::atomic<bool> s_open_for_business_message_written{true};
 static std::atomic<bool> s_gnss_pps_startup_qualification_in_progress{false}, s_pps_discipline_active{false};
+static std::atomic<bool> s_startup_network_gate_met{true};
 static void *s_net_event_group = nullptr;
 static unsigned xEventGroupGetBits(void *) { return 1; }
 static bool has_usable_network_address(unsigned bits) { return bits != 0; }
@@ -369,6 +371,30 @@ static void check_status()
     }
     s_mqtt_queue_fallback_status.store(0);
     s_mqtt_connected.store(true);
+
+    // Startup: solid blue without PPS or network, cyan flashing once PPS waits on the network, then blue rules.
+    s_open_for_business_message_written.store(false);
+    const auto startup_led = [](bool network, bool pps, bool qualifying, int64_t second)
+    {
+        s_startup_network_gate_met.store(network);
+        s_pps_discipline_active.store(pps);
+        s_gnss_pps_startup_qualification_in_progress.store(qualifying);
+        now_us = second * 1000000;
+        update_RGB_LED();
+        return std::array<unsigned, 3>{rgb_red, rgb_green, rgb_blue};
+    };
+    using rgb_t = std::array<unsigned, 3>;
+    assert((startup_led(false, false, false, 1) == rgb_t{0, 0, 255}));
+    assert((startup_led(false, false, true, 1) == rgb_t{0, 0, 255}));
+    assert((startup_led(false, true, false, 0) == rgb_t{0, 255, 255}));
+    assert((startup_led(false, true, false, 1) == rgb_t{0, 0, 0}));
+    assert((startup_led(true, false, false, 1) == rgb_t{0, 0, 255}));
+    assert((startup_led(true, true, false, 1) == rgb_t{0, 0, 0}));
+    assert((startup_led(true, false, true, 0) == rgb_t{0, 0, 255}));
+    s_startup_network_gate_met.store(true);
+    s_pps_discipline_active.store(false);
+    s_gnss_pps_startup_qualification_in_progress.store(false);
+    s_open_for_business_message_written.store(true);
 }
 
 static void reset()
@@ -438,6 +464,7 @@ int main()
 #endif
     reset();
     check_status();
+    std::puts("PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network");
     mqtt_tf_queue_snapshot_t snapshot;
     assert(mqtt_tf_queue_files(snapshot));
     assert(snapshot.count == 2 && snapshot.next_sequence == 0x1003);

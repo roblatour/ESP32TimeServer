@@ -423,6 +423,37 @@ const accessCopy = {
   disconnected: ["Device unavailable", "Check your network and the device’s management address, then reconnect."]
 };
 
+// Sign-in and credential confirmation entries have their own reveal buttons, independent of the Settings secrets reveal.
+const authEntryIds = ["login-password", "old-password", "new-password", "repeat-password", "confirmation-password"];
+
+function maskAuthEntries(ids = authEntryIds) {
+  for (const id of ids) {
+    $(id).type = "password";
+    $(`${id}-eye`).setAttribute("aria-pressed", "false");
+  }
+}
+
+for (const id of authEntryIds) {
+  $(`${id}-eye`).addEventListener("click", () => {
+    const input = $(id);
+    const reveal = input.type === "password";
+    input.type = reveal ? "text" : "password";
+    $(`${id}-eye`).setAttribute("aria-pressed", reveal ? "true" : "false");
+    input.focus();
+  });
+}
+
+function authEntry(next) {
+  if (next === "signedOut") return $("login-password");
+  if (next === "bootstrap" || next === "password") return $("old-password");
+  return null;
+}
+
+function focusAuthEntry() {
+  const entry = authEntry(view);
+  if (entry && !entry.disabled) entry.focus();
+}
+
 function showView(next, moveFocus = false) {
   view = next;
   const consoleOpen = next === "console";
@@ -442,7 +473,10 @@ function showView(next, moveFocus = false) {
     [$("access-title").textContent, $("access-copy").textContent] = accessCopy[next];
     stopPolling();
   }
-  if (moveFocus) (consoleOpen ? $(`tab-${activeTab}`) : $("access-title")).focus();
+  maskAuthEntries(authEntryIds.filter((id) => id !== "confirmation-password"));
+  // A disabled entry is focused when setAuthBusy(false) re-enables it.
+  if (authEntry(next)) focusAuthEntry();
+  else if (moveFocus) (consoleOpen ? $(`tab-${activeTab}`) : $("access-title")).focus();
 }
 
 function clearSession(next, message = "", tone) {
@@ -539,6 +573,7 @@ function setAuthBusy(busy) {
   for (const element of document.querySelectorAll(".auth-form input, .auth-form button, #logout, #retry-session")) {
     element.disabled = busy;
   }
+  if (!busy) focusAuthEntry();
 }
 
 async function connect() {
@@ -692,6 +727,8 @@ function confirmAction(title, copy, credential = false, yesNo = false, actionLab
   input.required = credential;
   input.disabled = !credential;
   input.value = "";
+  $("confirmation-password-eye").disabled = !credential;
+  maskAuthEntries(["confirmation-password"]);
   dialog.returnValue = "no";
   return new Promise((resolve) => {
     settleConfirmation = (confirmed) => {
@@ -700,6 +737,8 @@ function confirmAction(title, copy, credential = false, yesNo = false, actionLab
       resolve(data);
     };
     dialog.showModal();
+    // Overrides the Cancel autofocus so typing goes straight into the credential.
+    if (credential) input.focus();
   });
 }
 
@@ -1279,16 +1318,23 @@ function buildRow(field, index, number) {
   details.append(title, make("span", badgeLabel, "badge"));
   if (field.type === "secret" && field.pendingRestart) details.append(make("p", "Stored change pending restart."));
   if (typeof field.reason === "string" && field.reason) details.append(make("p", field.reason));
-  if (typeof field.description === "string" && field.description !== field.reason)
-    details.append(make("p", field.description));
+  const description = typeof field.description === "string" && field.description !== field.reason
+    ? make("p", field.description) : undefined;
+  const fullWidthDescription = field.id === "ESP32_HARDWARE_MAC_ADDRESS";
+  if (description && !fullWidthDescription) details.append(description);
   if (typeof field.legalValues === "string" && field.legalValues)
     details.append(make("p", field.legalValues));
   const fields = make("dl", undefined, "values");
-  const defaultReading = addReading(fields, "Firmware default", settingText(field, field.default));
+  const defaultReading = addReading(fields, field.effectiveSource === "hardware" ? "Hardware" : "Firmware default",
+    settingText(field, field.default));
   let storedReading;
   if (field.mode !== "build-only" || managedCredential || httpsRequired)
     storedReading = addReading(fields, "Stored", settingText(field, field.stored));
   article.append(details, fields);
+  if (description && fullWidthDescription) {
+    description.className = "setting-description-wide";
+    article.append(description);
+  }
   const credential = editableCredential(field);
   if (httpsRequired || field.mode === "build-only" || (field.type === "secret" && !credential)) {
     if (httpsRequired && !field.reason) article.append(make("p", "Connect over HTTPS to change this value."));
