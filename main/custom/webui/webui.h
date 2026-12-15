@@ -102,7 +102,7 @@ namespace webui
     // format_date_time renders a UTC time exactly as the LCD shows it (display format and time zone).
     // external_switch_gpio is a conflict-free switch pin or -1; it is only monitored in switch mode.
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
-               size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
+               std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
                void (*format_date_time)(std::time_t, char *, size_t), uint32_t chip_revision,
                void (*controlled_restart)(const char *));
     void note_ntp_rate(uint32_t rate);

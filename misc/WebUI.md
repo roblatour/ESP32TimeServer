@@ -1,20 +1,20 @@
 # Web UI (User Interface) Help
 
-Use the Web UI to check the time server and manage its settings from a browser on
-your network.
+ESP32TimeServer's Web User Interface is used to view the server's Live Action
+operations and to manage its settings.
 
 ## First time connect and sign in
 
-1. With ESP32TimeServer connected to a USB port on your computer, start the 
+1. With ESP32TimeServer connected to a USB port on your computer, start the
    program with a serial monitor attached.
-2. Look for the line `To access the Web User interface browse to: `
-   and then open the specified address (normally `https://esp32timeserver.local` )
-   in your browser.
-3. The first connection may show a certificate warning because the device uses 
-   its own certificate.
-   Before entering a password, compare the certificate's SHA-256 fingerprint
-   with the value shown on the physical serial console. If they do not match,
-   stop and check that you have reached the right device.
+2. Look for the line `To access the Web User interface browse to: ` and then
+   open the specified address (normally `https://esp32timeserver.local` ) in
+   your browser.
+3. The first connection may show a certificate warning because the device uses
+   its own self-signed certificate. Before entering a password, compare the
+   certificate's SHA-256 fingerprint with the value shown on the physical serial
+   console. If they do not match, stop and check that you have reached the right
+   device.
 4. Sign in with the default password `esp32timeserver` if it has not been
    changed. You will be asked to choose a new password before changing settings.
 
@@ -26,29 +26,23 @@ see `secured_WebUI_access_setup.md` in the project files.
 
 The WebUI has two main tabs:
 
-In **Settings > Web User Interface**, **Web UI Show Reference Numbers** controls
-the tab and group numbers in both tabs. Live Action groups are numbered
-01 Device date and time, 02 NTP, 03 PTP L2, 04 PTP L3 UDP Multicast, 05 MQTT,
-and 06 Recent history. When disabled, group headings have no number or reserved
-space for one.
-
-- **Live Action**: where you can view real time server activity and related 
+- **Live Action**: where you can view real time server activity and related
   history
-> Of note, Live Action updates are paused when the 'Live Action' tab or browser 
-> page is hidden. Also, while the default refresh rate of once per second may be
-> changed in the `Settings` tab, that default rate shouldn't impact ESP32TimeServer's
-> performance or accuracy for most home labs environments under normal load 
-> (as requests from them are normally no where near the server's capacity 
-> which is measured in thousands of request per second).
+  > Of note, Live Action updates are paused when the 'Live Action' tab or
+  > browser page is hidden. Also, while the default refresh rate of once per
+  > second may be changed in the `Settings` tab. That default rate shouldn't
+  > impact ESP32TimeServer's performance or accuracy for most home labs
+  > environments under normal load (as requests from them are normally no where
+  > near the server's capacity which is measured in thousands of request per
+  > second).
 
 Device date and time shows **Date and time not yet synchronized** in red until
-the first GNSS fix. It then always displays the date and time,
-in yellow until startup PPS discipline passes the **Open for business**
-checkpoint. After that, an enabled NTP, PTP L2 or PTP L3 UDP Multicast service
-in free run makes the display red. Otherwise, enabled NTP or PTP L2 holdover
-makes it orange; PTP L3 UDP Multicast holdover alone does not. Red takes
-precedence over orange, and normal synchronized time retains its usual color
-(black in the light theme).
+the first GNSS fix. It then always displays the date and time, in yellow until
+startup PPS discipline passes the **Open for business** checkpoint. After that,
+an enabled NTP, PTP L2 or PTP L3 UDP Multicast service in free run makes the
+display red. Otherwise, enabled NTP or PTP L2 holdover makes it orange; PTP L3
+UDP Multicast holdover alone does not. Red takes precedence over orange, and
+normal synchronized time retains its usual color (black in the light theme).
 
 The NTP Recent requests table lists individual requests, newest first, including
 repeated requests from the same IP address. Each new request moves older rows
@@ -57,35 +51,36 @@ Each request's local date and time is assigned from the device's UTC snapshot
 when first displayed, with up to one second of rounding, and is retained across
 refreshes rather than recalculated.
 
-- **Settings**: where you can view and update device settings. Setting types include:
->- **Firmware defaults** which are compiled from the program's settings file,
->- **Stored** which supersede the Firmware defaults and may be changed by you, and
->- **Proposed** which are your pending changes to be stored. 
+- **Settings**: where you can view and update device settings. Setting types
+  include:
+  > - **Firmware defaults** which are compiled from the program's settings file,
+  > - **Stored** which supersede the Firmware defaults and may be changed by
+  >   you, and
+  > - **Proposed** which are your pending changes to be stored.
 
->**Note:** Some settings may be changed in real time (live), others require
-> a restart, and some can only be viewed and need to be updated by rebuilding 
+> **Note:** Some settings may be changed in real time (live), others require a
+> restart, and some can only be viewed and need to be updated by rebuilding
 
-
-After changing a setting, use **Apply now** when shown to save a live change, 
-otherwise it will be queued along with other changes that you make, including 
+After changing a setting, use **Apply now** when shown to save a live change,
+otherwise it will be queued along with other changes that you make, including
 those that require a restart, in the `Configuration Changes` area at the bottom
 of the window.
 
-In the `Configuration changes` area choose **Apply all proposed changes** to save 
-them (and automatically restart the program if needed).  Alternatively, you can 
-also **Cancel all proposed changes** here as well.  Note: proposed changes remain
-queued until you either apply or cancel them; this includes across browser 
-sign offs and system restarts.  To cancel only one particular change, as opposed
-to all of them, go back to its setting and change its proposed value back its 
-current stored value. 
+In the `Configuration changes` area choose **Apply all proposed changes** to
+save them (and automatically restart the program if needed). Alternatively, you
+can also **Cancel all proposed changes** here as well. Note: proposed changes
+remain queued until you either apply or cancel them; this includes across
+browser sign offs and system restarts. To cancel only one particular change, as
+opposed to all of them, go back to its setting and change its proposed value
+back its current stored value.
 
 ## Keep access secure
 
 HTTPS and login are enabled by default. Avoid enabling HTTP or turning off login
 unless the device is on a trusted, isolated network. Do not expose WebUI access
 to the internet. If you use the optional external access switch, the WebUI is
-available only while the switch is in the `on` position (closed) - this being 
-a simple method to further secure the server if needed.
+available only while the switch is in the `on` position (closed) - this being a
+simple method to further secure the server if needed.
 
 You can manage the HTTPS certificate in **Settings**, under the WebUI security
 options. An uploaded certificate must match its private key. After changing a
@@ -113,12 +108,11 @@ MQTT/OTE credentials, certificates, broker destinations and restoring defaults
 require HTTPS; using HTTP does not remove these safeguards.
 
 Actions requiring administrator authorization still prompt: enter the current
-password, or, over HTTPS, a fresh
-single-use code from `webui authorize` on the physical serial console. Turning
-login back on requires the same current password to sign in. Password changes
-remain available while login is off and require either form of authorization.
-Explicit password recovery and factory-default resets still restore the system
-default password.
+password, or, over HTTPS, a fresh single-use code from `webui authorize` on the
+physical serial console. Turning login back on requires the same current
+password to sign in. Password changes remain available while login is off and
+require either form of authorization. Explicit password recovery and
+factory-default resets still restore the system default password.
 
 ## If you cannot sign in
 
@@ -134,8 +128,8 @@ exact confirmation line printed by the device within 60 seconds.
 - `webui recover` restores the default password and ends browser sessions.
 - `webui access-defaults` restores the default WebUI access policy: HTTPS with
   login required.
-- `webui network-defaults` restores the firmware's network settings and
-  restarts the device.
+- `webui network-defaults` restores the firmware's network settings and restarts
+  the device.
 - `webui self-signed-certificate-reset` creates and selects a new self-signed
   certificate. The device must be **Open for business**.
 

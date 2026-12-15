@@ -1,4 +1,4 @@
-# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.1)
+# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.2)
 
 An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 
@@ -10,7 +10,7 @@ An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 
 This project was born with a simple goal: create a low-budget, **Stratum 1
 Network Time Protocol (NTP) time server** with no need for periodic OS updates.
-Rather just set it up and let it do its job.  Recently server support has been 
+Rather just set it up and let it do its job. Recently server support has been
 extended to provide **Precision Time Protocol (PTP) L2** and **PTP L3 UDP
 Multicast** as well.
 
@@ -33,8 +33,7 @@ Multicast** as well.
 - IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or
   customized MAC address are all supported
 - Local viewing of **Live Action** operations and **Setting updates** are
-  provide through a
-  [web user interface](./misc/screenshot.jpg) 
+  provide through a [web user interface](./misc/screenshot.jpg)
 - **MQTT reporting** is provided along with the queuing of messages when the
   broker is down
 - **Home Assistant** [integration instructions](./HomeAssistant/README.md) also
@@ -47,9 +46,9 @@ Multicast** as well.
 - It is designed to work best with the **ublox MAX-M10S GNSS receiver**, but
   also supports **other ublox receivers**, **compatible ublox receivers**, and
   the (non-ublox compatible) **GT-U16 GNSS** receiver
-- A 4×20 I²C **Liquid Crystal Display** (LCD), WS2812/KY-016 **RGB LED**, 
-  **up time / reset button**, and **Web Access toggle switch** may also 
-  be included in the hardware setup 
+- A 4×20 I²C **Liquid Crystal Display** (LCD), WS2812/KY-016 **RGB LED**, **up
+  time / reset button**, and **Web Access toggle switch** may also be included
+  in the hardware setup
 - Extensive testing tools and documentation covering health checks, firmware
   regression, memory leak, drift, jitter, server alignment, and RFC9769
   compliance testing are included
@@ -84,7 +83,7 @@ Multicast** as well.
 | 1   | _(Optional)_ 4×20 I²C LCD display with HD44780 controller with PCF8574 I²C backpack (3.3v) ([AliExpress](https://www.aliexpress.com/item/1005006829045609.html))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 1   | _(Optional)_ Momentary push button for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 1   | _(Optional)_ Toggle switch for enabling/disabling the web interface ([AliExpress](https://s.click.aliexpress.com/e/_c3ZLbxbb))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 1   | _(Optional)_ USB C extension cable (with right angle end) ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx)) + two M3*8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 1   | _(Optional)_ USB C extension cable (with right angle end) ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx)) + two M3\*8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 1   | _(Optional)_ TF Card Reader (only needed for the ESP32-S31 Functional Coreboard-1; the WaveShare ESP32-P4-ETH series boards have a built in TF Card Reader) ([AliExpress](https://s.click.aliexpress.com/e/_c34w6E9D))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | 1   | _(Optional)_ TF Card, formatted as FAT32, if you're using MQTT and want a larger queue, kept through power loss, should broker communications be down                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | —   | Miscellaneous: Ethernet cable, [female Dupont connection wires](https://s.click.aliexpress.com/e/_c3UwFX2R), small 4" .1" zip ties, solder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -414,12 +413,13 @@ idf.py --preview -B .\build_s31 -p COMx flash monitor
 Following the initial flash, OTE updates can be performed while OTE updates are
 enabled (`oteUpdatesEnabled`, or the WebUI setting that overrides it). For more
 information, please see
-[`UsefulPowerShellCommands.md`](./misc/UsefullPowerShellCommands.md). 
+[`UsefulPowerShellCommands.md`](./misc/UsefullPowerShellCommands.md).
 
-An update requiring a partition table update cannot be performed via an OTE 
+An update requiring a partition table update cannot be performed via an OTE
 update; in this case a flash update is required.
 
-The OTE update process checks the image chip and revision before starting the update -  never bypass those checks.
+The OTE update process checks the image chip and revision before starting the
+update - never bypass those checks.
 
 ---
 

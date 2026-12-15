@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.1
+// ESP32 Time Server v4.2.2
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -13120,8 +13120,8 @@ void start_webui(bool webui_ready_to_start)
 
     const int webui_switch_gpio = check_feature_settings(webui_ready_to_start);
     const uint32_t chip_revision = validate_board_configuration();
-    webui::start(webui_ready_to_start, webui_switch_gpio, webui_ready_ethernet, webui_status, webui_followers, webui_format_date_time,
-                 chip_revision, controlled_restart);
+    webui::start(webui_ready_to_start, webui_switch_gpio, webui_ready_ethernet, webui_status, utc_now, webui_followers,
+                 webui_format_date_time, chip_revision, controlled_restart);
 }
 
 extern "C" void app_main()

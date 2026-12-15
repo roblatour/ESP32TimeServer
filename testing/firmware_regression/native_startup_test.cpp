@@ -115,6 +115,7 @@ static void apply_webui_feature_settings() { s_events.emplace_back("webui-featur
 static void webui_format_date_time(std::time_t, char *output, size_t size) { std::snprintf(output, size, "%s", ""); }
 static esp_netif_obj *webui_ready_ethernet() { return nullptr; }
 static webui::Status webui_status() { return {}; }
+static std::time_t utc_now() { return 0; }
 static size_t webui_followers(int64_t, ptp::ActiveFollower *, size_t) { return 0; }
 static void check_NTP_and_PTP_settings() { s_events.emplace_back("settings"); }
 static int check_feature_settings(bool)

@@ -243,6 +243,7 @@ namespace webui
             int external_switch_gpio = -1;
             esp_netif_t *(*ready_ethernet)() = nullptr;
             Status (*status)() = nullptr;
+            std::time_t (*utc_now)() = nullptr;
             size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t) = nullptr;
             Recent<HistorySample, max_history_count> history;
             std::array<ptp::ActiveFollower, MQTT_PTP_CLIENT_REPORT_LIMIT> follower_scratch{};
@@ -3049,6 +3050,49 @@ namespace webui
             s_state.history.push({now, status.utc_epoch, ntp_requests, status.synchronized, l2, l3, status.satellites});
         }
 
+        bool history_sample_due(std::time_t utc, std::time_t handled_minute)
+        {
+            return utc > 0 && utc / 60 != handled_minute;
+        }
+
+        void sample_history_if_due(std::time_t &handled_minute)
+        {
+            const auto utc = s_state.utc_now();
+            if (utc <= 0)
+                return;
+            if (handled_minute == -1)
+                handled_minute = utc / 60 - (utc % 60 <= 1 ? 1 : 0);
+            if (!history_sample_due(utc, handled_minute))
+                return;
+            const RequestLock lock;
+            if (!lock.acquired || s_state.reboot_at.load() != 0)
+                return;
+            const auto status = s_state.status();
+            if (!history_sample_due(status.utc_epoch, handled_minute))
+                return;
+
+            const int64_t now = esp_timer_get_time();
+            const size_t count = s_state.followers(now, s_state.follower_scratch.data(), s_state.follower_scratch.size());
+            int32_t l2 = -1;
+            int32_t l3 = -1;
+            if (count != SIZE_MAX)
+            {
+                if (service_enabled(ptp_l2_service))
+                    l2 = 0;
+                if (service_enabled(ptp_l3_service))
+                    l3 = 0;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    if (s_state.follower_scratch[i].transport == 0)
+                        ++l2;
+                    else
+                        ++l3;
+                }
+            }
+            record_history_sample(status, now, l2, l3);
+            handled_minute = status.utc_epoch / 60;
+        }
+
         void history_fields(JsonBuffer &entry, const HistorySample &sample)
         {
             if (sample.ntp_requests >= 0)
@@ -3442,7 +3486,7 @@ namespace webui
             httpd_handle_t https = nullptr;
             httpd_handle_t http = nullptr;
 
-            httpd_handle_t history_server() const { return https != nullptr ? https : http; }
+            bool active() const { return https != nullptr || http != nullptr; }
         };
 
         bool stop(Listeners &listeners)
@@ -3861,7 +3905,7 @@ namespace webui
             size_t line_length = 0;
             bool overflow = false;
             int64_t retry_at = 0;
-            int64_t sample_at = esp_timer_get_time() + 60 * second;
+            std::time_t handled_minute = -1;
             for (;;)
             {
                 const int64_t now = esp_timer_get_time();
@@ -3963,7 +4007,7 @@ namespace webui
                                                     !s_state.storage_fault.load()
                                                 ? s_state.ready_ethernet()
                                                 : nullptr;
-                if ((!wanted || s_state.stopping.load()) && listeners.history_server() != nullptr)
+                if ((!wanted || s_state.stopping.load()) && listeners.active())
                 {
                     if (!stop(listeners))
                     {
@@ -3990,7 +4034,7 @@ namespace webui
                     }
                     if (started)
                         log_listener_memory("started");
-                    const bool collecting = listeners.history_server() != nullptr;
+                    const bool collecting = listeners.active();
                     if (collecting && !s_collect_rate.load(std::memory_order_relaxed))
                         s_history_ntp_requests.store(0, std::memory_order_relaxed);
                     s_collect_rate.store(collecting, std::memory_order_relaxed);
@@ -4000,40 +4044,8 @@ namespace webui
                         retry_at = now + 30 * second;
                     }
                 }
-                const auto server = listeners.history_server();
-                if (server != nullptr && now >= sample_at && s_state.reboot_at.load() == 0)
-                {
-                    const auto collect = [](void *)
-                    {
-                        const RequestLock lock;
-                        if (!lock.acquired)
-                            return;
-                        const auto status = s_state.status();
-                        const int64_t now = esp_timer_get_time();
-                        const size_t count = s_state.followers(now, s_state.follower_scratch.data(), s_state.follower_scratch.size());
-                        int32_t l2 = -1;
-                        int32_t l3 = -1;
-                        if (count != SIZE_MAX)
-                        {
-                            if (service_enabled(ptp_l2_service))
-                                l2 = 0;
-                            if (service_enabled(ptp_l3_service))
-                                l3 = 0;
-                            for (size_t i = 0; i < count; ++i)
-                            {
-                                if (s_state.follower_scratch[i].transport == 0)
-                                    ++l2;
-                                else
-                                    ++l3;
-                            }
-                        }
-                        record_history_sample(status, now, l2, l3);
-                    };
-                    const auto result = httpd_queue_work(server, collect, nullptr);
-                    if (result != ESP_OK)
-                        ESP_LOGW(tag, "WebUI history sample skipped: %s", esp_err_to_name(result));
-                    sample_at = now + 60 * second;
-                }
+                if (listeners.active() && s_state.reboot_at.load() == 0)
+                    sample_history_if_due(handled_minute);
                 external_switch.wait();
             }
         }
@@ -4296,7 +4308,7 @@ namespace webui
     }
 
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
-               size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
+               std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
                void (*format_date_time)(std::time_t, char *, size_t), uint32_t chip_revision,
                void (*controlled_restart)(const char *))
     {
@@ -4314,6 +4326,7 @@ namespace webui
         s_state.format_date_time = format_date_time;
         s_state.ready_ethernet = ready_ethernet;
         s_state.status = status;
+        s_state.utc_now = utc_now;
         s_state.followers = followers;
         s_request_mutex = xSemaphoreCreateMutexStatic(&s_request_mutex_memory);
         s_service_settled = xSemaphoreCreateBinaryStatic(&s_service_settled_memory);

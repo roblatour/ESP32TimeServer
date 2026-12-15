@@ -27,7 +27,15 @@ namespace webui_access_test
     constexpr bool STARTUP_HEALTH_TEST_ENABLED = false;
     using sa_family_t = int;
     constexpr int pdTRUE = 1, portMAX_DELAY = -1;
-    int xSemaphoreTake(int, int) { return pdTRUE; }
+    constexpr int s_request_mutex = 4;
+    bool mock_request_busy = false;
+    int xSemaphoreTake(int mutex, int ticks)
+    {
+        if (mutex != s_request_mutex)
+            return pdTRUE;
+        assert(ticks == 0);
+        return mock_request_busy ? 0 : pdTRUE;
+    }
     void xSemaphoreGive(int) {}
     bool mock_timezone_ok = true;
     int setenv(const char *name, const char *value, int) { return mock_timezone_ok ? _putenv_s(name, value) : -1; }
@@ -380,7 +388,7 @@ namespace webui_access_test
         Listeners listeners{&switch_configs, &switch_reads};
         new_session(Transport::https);
         assert(active_session());
-        assert(stop(listeners) && !listeners.history_server() && stopped_listeners == 2);
+        assert(stop(listeners) && !listeners.active() && stopped_listeners == 2);
         assert(!active_session());
         std::puts("PASS: External switch fails closed fast, needs one steady closed second, does not poll and uses session-invalidating shutdown");
     }
@@ -1566,6 +1574,66 @@ namespace webui_access_test
         std::puts("PASS: WebUI history captures satellites per sample and serializes zero and unavailable counts correctly");
     }
 
+    void test_history_minute_alignment()
+    {
+        constexpr std::time_t minute = 1800000000;
+        static std::time_t probe_utc = 0;
+        s_state.utc_now = [] { return probe_utc; };
+        s_state.followers = [](int64_t, ptp::ActiveFollower *, size_t) -> size_t { return 0; };
+        s_state.history.clear();
+        s_state.current_status = {};
+        s_state.current_status.synchronized = false;
+        std::time_t handled_minute = -1;
+        const auto tick = [&](std::time_t utc)
+        {
+            probe_utc = s_state.current_status.utc_epoch = utc;
+            sample_history_if_due(handled_minute);
+        };
+
+        tick(0);
+        tick(minute - 1);
+        assert(s_state.history.size() == 0);
+        tick(minute);
+        assert(s_state.history.size() == 1 && s_state.history.newest(0).utc_epoch == minute);
+        assert(!s_state.history.newest(0).synchronized);
+        tick(minute);
+        tick(minute + 1);
+        assert(s_state.history.size() == 1);
+
+        s_history_ntp_requests = 5;
+        mock_request_busy = true;
+        tick(minute + 60);
+        assert(s_state.history.size() == 1 && s_history_ntp_requests == 5);
+        mock_request_busy = false;
+        tick(minute + 61);
+        assert(s_state.history.size() == 2 && s_state.history.newest(0).utc_epoch == minute + 61);
+        assert(s_history_ntp_requests == 0);
+
+        mock_request_busy = true;
+        tick(minute + 120);
+        tick(minute + 121);
+        assert(s_state.history.size() == 2);
+        mock_request_busy = false;
+        tick(minute + 122);
+        assert(s_state.history.size() == 3 && s_state.history.newest(0).utc_epoch == minute + 122);
+        tick(minute + 179);
+        assert(s_state.history.size() == 3);
+        tick(minute + 180);
+        assert(s_state.history.size() == 4 && s_state.history.newest(0).utc_epoch == minute + 180);
+
+        handled_minute = -1;
+        mock_request_busy = true;
+        tick(minute + 240);
+        tick(minute + 241);
+        mock_request_busy = false;
+        tick(minute + 242);
+        assert(s_state.history.size() == 5 && s_state.history.newest(0).utc_epoch == minute + 242);
+        s_state.history.clear();
+        s_state.utc_now = nullptr;
+        s_state.followers = nullptr;
+        std::puts("PASS: WebUI history prefers UTC :00, falls back to :01, and keeps missed samples due without requiring PPS lock");
+    }
+
     void test_live_timestamps()
     {
         s_state.boot_settings.services = ntp_service;
@@ -1953,6 +2021,7 @@ int main()
     webui_access_test::test_certificate_updates();
     webui_access_test::test_certificate_expiry();
     webui_access_test::test_history_samples();
+    webui_access_test::test_history_minute_alignment();
     webui_access_test::test_live_timestamps();
     webui_access_test::test_ntp_request_rows();
     webui_access_test::test_external_switch();
