@@ -3239,6 +3239,24 @@ namespace webui
             return httpd_resp_sendstr_chunk(request, nullptr);
         }
 
+        esp_err_t home_response(httpd_req_t *request)
+        {
+            if (!s_state.record.settings.dark)
+                return httpd_resp_sendstr(request, webui_html);
+
+            constexpr char html_tag_start[] = "<html ";
+            const char *html_tag = std::strstr(webui_html, html_tag_start);
+            if (html_tag == nullptr)
+                return httpd_resp_sendstr(request, webui_html);
+
+            const char *attributes = html_tag + sizeof(html_tag_start) - 1;
+            if (httpd_resp_send_chunk(request, webui_html, attributes - webui_html) != ESP_OK ||
+                httpd_resp_sendstr_chunk(request, "data-theme=\"dark\" ") != ESP_OK ||
+                httpd_resp_sendstr_chunk(request, attributes) != ESP_OK)
+                return ESP_FAIL;
+            return httpd_resp_sendstr_chunk(request, nullptr);
+        }
+
         esp_err_t route(httpd_req_t *request)
         {
             const Transport transport = *static_cast<const Transport *>(request->user_ctx);
@@ -3295,8 +3313,9 @@ namespace webui
                                              : js      ? "application/javascript; charset=utf-8"
                                              : favicon ? "image/svg+xml"
                                                        : "text/plain; charset=utf-8");
-                return httpd_resp_sendstr(request, home      ? webui_html
-                                                   : css     ? webui_css
+                if (home)
+                    return home_response(request);
+                return httpd_resp_sendstr(request, css       ? webui_css
                                                    : js      ? webui_js
                                                    : favicon ? webui_favicon
                                                              : webui_help);

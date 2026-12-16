@@ -20,6 +20,7 @@ function runWebUiTests() {
     ["webui_js", "app.js"], ["webui_favicon", "favicon.svg"]].map(([symbol, file]) =>
       `const char ${symbol}[] = ${JSON.stringify(fs.readFileSync(path.join(webuiDir, file), "utf8"))};`),
     'const char webui_help[] = "offline help";',
+    sourceFunction(webui, "esp_err_t home_response("),
     "esp_err_t serve_asset(httpd_req_t *request) { const auto uri = request->uri;",
     sourceSection(webui, "if (request->method == HTTP_GET && (std::strcmp(uri", "Session *session = get_session("),
     "return ESP_FAIL; }"

@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.3
+// ESP32 Time Server v4.2.3.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -10169,10 +10169,10 @@ static void setup_ethernet()
         else
             ESP_LOGI(TAG,
                      "Waiting for Ethernet %s...",
-                     PreferIPvX == 2                ? "IPv6 address"
-                     : PreferIPvX == 1              ? (StaticIPAddress[0] != '\0' ? "static IPv4 address" : "DHCP IPv4 address")
+                     PreferIPvX == 2              ? "IPv6 address"
+                     : PreferIPvX == 1            ? (StaticIPAddress[0] != '\0' ? "static IPv4 address" : "DHCP IPv4 address")
                      : StaticIPAddress[0] != '\0' ? "static IPv4 or IPv6 address"
-                                                    : "DHCP IPv4 or IPv6 address");
+                                                  : "DHCP IPv4 or IPv6 address");
     }
     const bool ptp_policy_ready = !ptpL2AuthenticationEnabled || ptp_l2_auth_initialize();
     if (!ptp_policy_ready)

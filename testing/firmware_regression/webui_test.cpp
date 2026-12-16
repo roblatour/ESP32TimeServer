@@ -1904,15 +1904,30 @@ namespace webui_asset_test
     {
         const char *uri;
         int method = HTTP_GET;
-        bool secured = false;
+        bool secured = false, complete = false;
         std::string type, response;
     };
+    struct { webui::Record record{}; } s_state;
     void secure_headers(httpd_req_t *request) { request->secured = true; }
     void httpd_resp_set_type(httpd_req_t *request, const char *type) { request->type = type; }
     esp_err_t httpd_resp_sendstr(httpd_req_t *request, const char *body)
     {
         request->response = body;
+        request->complete = true;
         return ESP_OK;
+    }
+    esp_err_t httpd_resp_send_chunk(httpd_req_t *request, const char *body, size_t length)
+    {
+        assert(!request->complete);
+        if (length == 0)
+            request->complete = true;
+        else
+            request->response.append(body, length);
+        return ESP_OK;
+    }
+    esp_err_t httpd_resp_sendstr_chunk(httpd_req_t *request, const char *body)
+    {
+        return httpd_resp_send_chunk(request, body, body == nullptr ? 0 : std::strlen(body));
     }
 #include "webui_assets_under_test.h"
 
@@ -1943,6 +1958,26 @@ namespace webui_asset_test
         httpd_req_t missing{"/missing"};
         assert(serve_asset(&missing) == ESP_FAIL);
         std::puts("PASS: WebUI serves both clock favicon URLs without a session and preserves other static assets");
+    }
+
+    void test_home_theme()
+    {
+        for (const bool dark : {false, true, true, false})
+        {
+            s_state.record.settings.dark = dark;
+            httpd_req_t request{"/"};
+            assert(serve_asset(&request) == ESP_OK);
+            assert(request.secured && request.type == "text/html; charset=utf-8" && request.complete);
+            if (dark)
+            {
+                const std::string opening = "<html data-theme=\"dark\" ";
+                const auto root = request.response.find(opening);
+                assert(root != std::string::npos);
+                request.response.replace(root, opening.size(), "<html ");
+            }
+            assert(request.response == webui_html);
+        }
+        std::puts("PASS: WebUI serves the saved light or dark theme on fresh and repeated requests without a session");
     }
 }
 
@@ -2011,6 +2046,7 @@ int main()
 {
     webui_status_test::test_status();
     webui_asset_test::test_assets();
+    webui_asset_test::test_home_theme();
     webui_access_test::test_access();
     webui_access_test::test_key_responses();
     webui_access_test::test_draft_storage();
