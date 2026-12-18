@@ -125,8 +125,9 @@ static uint64_t time_key(const mbedtls_x509_time &utc)
     return time_key(utc.year, utc.mon, utc.day, utc.hour, utc.min, utc.sec);
 }
 
-static bool valid_chain(mbedtls_x509_crt &leaf, uint64_t now)
+static bool valid_chain(mbedtls_x509_crt &leaf, uint64_t now, CertificatePeriod &period)
 {
+    period = CertificatePeriod::valid;
     if (leaf.ca_istrue ||
         mbedtls_x509_crt_check_key_usage(&leaf, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0 ||
         mbedtls_x509_crt_check_extended_key_usage(&leaf, MBEDTLS_OID_SERVER_AUTH,
@@ -137,9 +138,15 @@ static bool valid_chain(mbedtls_x509_crt &leaf, uint64_t now)
     for (auto *cert = &leaf; cert != nullptr; cert = cert->next)
     {
         wire_length += cert->raw.len;
-        if (++count > 3 || wire_length > 3072 ||
-            (now != 0 && (now > time_key(cert->valid_to) || now < time_key(cert->valid_from))))
+        if (++count > 3 || wire_length > 3072)
             return false;
+        if (now != 0 && period == CertificatePeriod::valid)
+        {
+            if (now < time_key(cert->valid_from))
+                period = CertificatePeriod::not_yet_valid;
+            else if (now > time_key(cert->valid_to))
+                period = CertificatePeriod::expired;
+        }
         if (auto *issuer = cert->next)
         {
             if (!issuer->ca_istrue || (cert->raw.len == issuer->raw.len &&
@@ -157,8 +164,11 @@ static bool valid_chain(mbedtls_x509_crt &leaf, uint64_t now)
 }
 
 esp_err_t inspect_identity(std::span<const uint8_t> chain, std::span<const uint8_t> private_key,
-                           std::time_t utc_epoch, CertificateInfo &info)
+                           std::time_t utc_epoch, CertificateInfo &info, CertificatePeriod *period)
 {
+    CertificatePeriod chain_period = CertificatePeriod::valid;
+    if (period != nullptr)
+        *period = chain_period;
     std::tm utc{};
     if (utc_epoch != 0 && gmtime_r(&utc_epoch, &utc) == nullptr)
         return ESP_ERR_INVALID_ARG;
@@ -185,7 +195,7 @@ esp_err_t inspect_identity(std::span<const uint8_t> chain, std::span<const uint8
         mbedtls_pk_get_key_type(&key) == PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1) &&
         mbedtls_pk_get_bitlen(&key) == 256 &&
         mbedtls_pk_check_pair(&certificate.pk, &key) == 0 &&
-        valid_chain(certificate, now) &&
+        valid_chain(certificate, now, chain_period) &&
         psa_hash_compute(PSA_ALG_SHA_256, certificate.raw.p, certificate.raw.len,
                          fingerprint, sizeof(fingerprint), &written) == PSA_SUCCESS &&
         written == sizeof(fingerprint);
@@ -211,6 +221,10 @@ esp_err_t inspect_identity(std::span<const uint8_t> chain, std::span<const uint8
     }
     mbedtls_pk_free(&key);
     mbedtls_x509_crt_free(&certificate);
-    return success ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    if (!success)
+        return ESP_ERR_INVALID_RESPONSE;
+    if (period != nullptr)
+        *period = chain_period;
+    return chain_period == CertificatePeriod::valid ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 }

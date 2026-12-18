@@ -1,13 +1,12 @@
 # Secure Web UI access setup
 
-This guide helps you open your ESP32TimeServer's WebUI securely from a
-computer on the same internal network. It includes instructions for 
-Windows 11, Linux, and macOS.
+This guide helps you open your ESP32TimeServer's WebUI securely from a computer
+on the same internal network. It includes instructions for Windows 11, Linux,
+and macOS.
 
 If you already use Caddy for HTTPS on your network, see
-[Appendix A](#appendix-a---using-caddy-as-an-alternative) 
-for a quick and easy alternative to trusting ESP32TimeServer's 
-certificate in each browser.
+[Appendix A](#appendix-a---using-caddy-as-an-alternative) for a quick and easy
+alternative to trusting ESP32TimeServer's certificate in each browser.
 
 ## Setup on Windows, Linux, or macOS:
 
@@ -286,8 +285,12 @@ certificate process.
 8. Ensure Windows trusts the issuing authority and the address you open matches
    a SAN. Uploading a certificate alone does not establish trust.
 
-The firmware validates the key/certificate pair and certificate chain. It checks
-validity dates when GNSS time is qualified.
+The firmware validates the key/certificate pair and certificate chain. Importing
+needs a valid GNSS date and time, and that GNSS date and time must fall within
+the validity period (from and to dates) of every certificate in the chain. The
+browser's computer clock is never used. Otherwise the WebUI shows a message
+explaining why, which you dismiss with **OK**, and the certificate is not
+imported.
 
 **There is no built-in ACME enrollment or automatic renewal**; plan to renew and
 upload before expiry. Protect any unencrypted private-key file and remove
@@ -319,10 +322,11 @@ To renew the built-in certificate:
 
 1. Wait until the device is Open for Business. A new certificate needs GNSS
    time; before then, the command refuses and changes nothing.
-2. On the physical serial console, enter `webui self-signed-certificate-reset`. The device
-   creates a new certificate and private key, saves them, and selects them in
-   place of the old built-in certificate or any uploaded one. The WebUI listener
-   restarts and signs out current sessions; the time server does not reboot.
+2. On the physical serial console, enter `webui self-signed-certificate-reset`.
+   The device creates a new certificate and private key, saves them, and selects
+   them in place of the old built-in certificate or any uploaded one. The WebUI
+   listener restarts and signs out current sessions; the time server does not
+   reboot.
 3. The serial console prints the new SHA-256 fingerprint and the date the new
    certificate is valid until.
 4. Repeat the export, fingerprint check and trust steps for your platform with
@@ -336,9 +340,12 @@ that meets the requirements described in
 
 While the device's self-signed certificate is in use, you can create its
 replacement from the WebUI instead of the serial console. The new certificate
-follows the same rules as `webui self-signed-certificate-reset`: it is created from GNSS
-time, is valid from 24 hours before it was created, and lasts 824 days from that
-start.
+follows the same rules as `webui self-signed-certificate-reset`: it is created
+from GNSS time (never from the browser's computer clock), is valid from 24 hours
+before it was created, and lasts 824 days from that start. If the device does
+not yet have a valid GNSS date and time, the WebUI shows a message saying the
+certificate cannot be reset until one is established; select **OK** to dismiss
+it. The certificate is not changed.
 
 1. Wait until the device is Open for Business, then sign in over HTTPS.
 2. Open **02 Settings > 08 WebUI > Web UI Security Manage HTTPS Certificate**.
@@ -361,7 +368,8 @@ start.
 HTTP is enabled so that the WebUI stays reachable while browsers do not yet
 trust the new certificate. Once HTTPS works again, turn **Web UI HTTP Enabled**
 off and select **Apply all proposals and restart**. If login is off and HTTP is
-disabled, the reset is refused; use `webui self-signed-certificate-reset` instead.
+disabled, the reset is refused; use `webui self-signed-certificate-reset`
+instead.
 
 ## Troubleshooting and recovery
 
@@ -388,12 +396,10 @@ disabled, the reset is refused; use `webui self-signed-certificate-reset` instea
 - **Access stopped after firmware settings changed:** reconnect using the new
   IP/name if changed; otherwise use physical serial recovery below.
 
-
 ## Additional information about WebUI Commands
 
-Please **Appendix 1: Serial console WebUI commands** for additional 
-information related to `webui` commands.
-
+Please **Appendix 1: Serial console WebUI commands** for additional information
+related to `webui` commands.
 
 ## Linux direct HTTPS access
 
@@ -485,12 +491,10 @@ certificate identity matches the serial-console value. If the browser still
 warns, check its certificate-store integration and restart it; do not bypass a
 remaining warning when signing in.
 
-
 ## Additional information about WebUI Commands
 
-Please **Appendix 1: Serial console WebUI commands** for additional 
-information related to `webui` commands.
-
+Please **Appendix 1: Serial console WebUI commands** for additional information
+related to `webui` commands.
 
 ## macOS direct HTTPS access
 
@@ -562,12 +566,10 @@ use the WebUI. If a certificate warning remains, do not enter your password;
 check the exact SAN, the certificate trust settings and the browser's
 trust-store behavior first.
 
-
 ## Additional information about WebUI Commands
 
-Please **Appendix 1: Serial console WebUI commands** for additional 
-information related to `webui` commands.
-
+Please **Appendix 1: Serial console WebUI commands** for additional information
+related to `webui` commands.
 
 ### Changing WebUI access settings
 
@@ -581,8 +583,8 @@ serial console.
 Turning login off preserves the administrator password, including across
 restarts. Turning it back on restores sign-in with that same password. Keep
 HTTPS enabled to continue managing sensitive settings from the browser. HTTP
-sends passwords and configuration in clear text, and login bypass lets anyone
-on the network use ordinary controls; use either only on a trusted, isolated
+sends passwords and configuration in clear text, and login bypass lets anyone on
+the network use ordinary controls; use either only on a trusted, isolated
 network.
 
 All supported settings not marked **Firmware rebuild required** remain editable
@@ -591,9 +593,8 @@ and hardware requirements still apply; external-switch mode requires the switch
 to be on. Login-policy changes, symmetric keys, MQTT/OTE credentials,
 certificates, broker destinations and restoring defaults require HTTPS. Serial
 authorization codes are accepted only over HTTPS, expire after 60 seconds and
-are single-use.
-If you disable HTTPS, use the physical console to recover secure access before
-making sensitive changes.
+are single-use. If you disable HTTPS, use the physical console to recover secure
+access before making sensitive changes.
 
 ### Appendix 1: Serial console WebUI commands
 
@@ -623,9 +624,10 @@ Commands that need this confirmation:
   bypass and restarts.
 - `webui http-bypass`: enables the WebUI and unencrypted HTTP, turns login off
   and restarts. Use this only on an isolated, trusted network; anyone who can
-  reach the device can then use ordinary controls. This is a recovery alternative
-  to changing the same settings in the HTTPS WebUI with administrator
-  authorization. Undo it in the HTTPS WebUI or with `webui access-defaults`.
+  reach the device can then use ordinary controls. This is a recovery
+  alternative to changing the same settings in the HTTPS WebUI with
+  administrator authorization. Undo it in the HTTPS WebUI or with
+  `webui access-defaults`.
 - `webui factory-reset`: erases everything the WebUI has stored and restarts, so
   the device starts as if this firmware had never run before. Every WebUI
   setting returns to its firmware (compiled) default, including network, access,
@@ -633,24 +635,25 @@ Commands that need this confirmation:
   password returns to `esp32timeserver` and must be changed at the next sign-in.
   Uploaded certificates and the built-in self-signed certificate are erased; a
   new self-signed certificate is created from GNSS time when the device is next
-  Open for Business, as `webui self-signed-certificate-reset` would. Unapplied WebUI
-  proposals are discarded. Verify and trust the new certificate before signing
-  in again. GNSS state, timing calibration and restart history are not WebUI
-  settings and are kept.
+  Open for Business, as `webui self-signed-certificate-reset` would. Unapplied
+  WebUI proposals are discarded. Verify and trust the new certificate before
+  signing in again. GNSS state, timing calibration and restart history are not
+  WebUI settings and are kept.
 
 Commands that act immediately:
 
 - `webui enable`: re-enables a disabled WebUI (or one waiting for its external
   switch), leaving its other access settings unchanged, then restarts. If those
   settings cannot be used, nothing changes; use `webui access-defaults` instead.
-- `webui self-signed-certificate-reset`: creates a new self-signed HTTPS certificate from
-  GNSS time and selects it in place of the old built-in certificate or an
-  uploaded one. It works only while the device is Open for Business. The WebUI
-  listener restarts and signs out current sessions; the time server does not
-  reboot. Verify and trust the new certificate before signing in again. See
+- `webui self-signed-certificate-reset`: creates a new self-signed HTTPS
+  certificate from GNSS time and selects it in place of the old built-in
+  certificate or an uploaded one. It works only while the device is Open for
+  Business. The WebUI listener restarts and signs out current sessions; the time
+  server does not reboot. Verify and trust the new certificate before signing in
+  again. See
   [Renewing the built-in certificate](#renewing-the-built-in-certificate). While
-  you can still sign in, **Self-signed certificate reset** in the WebUI is
-  an alternative; see
+  you can still sign in, **Self-signed certificate reset** in the WebUI is an
+  alternative; see
   [Alternative: reset the certificate from the WebUI](#alternative-reset-the-certificate-from-the-webui).
 - `webui authorize`: available only while login is off. Prints a single-use
   authorization code, valid for 60 seconds. Enter it in the WebUI, over HTTPS,
@@ -672,12 +675,12 @@ For general WebUI behavior, see the existing [offline help](WebUI.md).
 ## Appendix A - using Caddy as an alternative
 
 This example adds LAN-only access at `https://esp32timeserver.example.com/` to
-an existing Caddy setup.  It assumes Caddy is already working along side 
-Unbound or a similar DNS resolver, Cloudflare already hosts the public
-DNS zone, Caddy can already obtain certificates using Cloudflare's DNS-01
-challenge, and LAN clients already use Unbound or an equivalent local resolver.
-Replace `example.com` with a domain you control. The examples use `192.168.1.1`
-for Caddy on OPNsense and `192.168.1.50` for the ESP32TimeServer.
+an existing Caddy setup. It assumes Caddy is already working along side Unbound
+or a similar DNS resolver, Cloudflare already hosts the public DNS zone, Caddy
+can already obtain certificates using Cloudflare's DNS-01 challenge, and LAN
+clients already use Unbound or an equivalent local resolver. Replace
+`example.com` with a domain you control. The examples use `192.168.1.1` for
+Caddy on OPNsense and `192.168.1.50` for the ESP32TimeServer.
 
 Caddy presents its publicly trusted certificate to the browser and opens a
 separate HTTPS connection to the ESP32TimeServer. Keep WebUI HTTPS and login

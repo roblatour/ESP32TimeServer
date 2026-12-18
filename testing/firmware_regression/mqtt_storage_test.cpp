@@ -291,7 +291,6 @@ static constexpr RGB_LED_Colour LED_normal = RGB_LED_Colour::green, LED_warning 
                                 LED_critical = RGB_LED_Colour::red, LED_alert = RGB_LED_Colour::orange,
                                 LED_sync = RGB_LED_Colour::white, LED_button_push = RGB_LED_Colour::pink,
                                 LED_startup = RGB_LED_Colour::blue;
-static constexpr char lcdTopLineTitle[] = "ESP32 Time Server";
 static int64_t now_us = 0;
 static int64_t esp_timer_get_time() { return now_us; }
 static unsigned s_ws2812_brightness = 255;
@@ -351,7 +350,7 @@ static void check_status()
     {
         s_mqtt_queue_fallback_status.store(code);
         assert(get_required_top_line_message() == code);
-        assert(lcd_top_line(code) == (code == 16 ? "ESP32 Time Server[Q]" : "ESP32 Time Server[q]"));
+        assert(std::strcmp(lcd_alert_indicator(code), code == 16 ? "[Q]" : "[q]") == 0);
         now_us = 0;
         update_RGB_LED();
         assert(rgb_red == 0 && rgb_green == 128 && rgb_blue == 128);

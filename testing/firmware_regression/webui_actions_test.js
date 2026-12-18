@@ -575,6 +575,49 @@ function testCertificateExpiryWarning() {
 testCertificateExpiryWarning();
 console.log("PASS: WebUI certificate expiry pop-up is a single OK-only message with expiry time and renewal hint");
 
+async function testCertificateNeedsGnssTime() {
+  const prompts = [];
+  const requests = [];
+  const statuses = [];
+  const element = { files: [{ size: 10 }], reset() { } };
+  const ui = vm.createContext({
+    $: () => element, Blob: class { constructor(parts) { this.parts = parts; } },
+    settingsBusy: false, settingsReady: true, authBusy: false, view: "console", authGeneration: 1,
+    location: { protocol: "https:" }, capabilities: () => ({ certificate: true }),
+    snapshot: { revision: "fixture", certificate: { mode: "Self-signed" } },
+    confirmAction: async (...args) => { prompts.push(args); return args[2] ? { password: "proof" } : null; },
+    setStatus: (...args) => statuses.push(args), updateActions() { }, loadSettings: async () => true,
+    clearSession() { }, request: async (...args) => { requests.push(args); throw ui.failure; }
+  });
+  vm.runInContext(section("function normalize(value)", "function make("), ui);
+  vm.runInContext(section("async function updateCertificate(", "$(\"certificate-form\").addEventListener"), ui);
+  ui.lastLive = { gnssInitiallySynchronized: false };
+  await vm.runInContext('updateCertificate("reset")', ui);
+  assert.deepEqual(prompts, [["Self-signed certificate not reset",
+    "The self-signed certificate cannot be reset until a valid GNSS date and time have been established.", false, false, "", true]],
+    "Reset without GNSS time is refused with an OK-only pop-up before asking for a password");
+  ui.snapshot.certificate.mode = "Uploaded";
+  await vm.runInContext('updateCertificate("upload")', ui);
+  assert.deepEqual(prompts[1], ["HTTPS certificate not imported",
+    "The HTTPS certificate cannot be imported until a valid GNSS date and time have been established.", false, false, "", true]);
+  assert.equal(requests.length, 0, "Nothing is sent to the device without GNSS time");
+
+  // The device remains authoritative: its GNSS-time rejections are also shown as an OK-only pop-up.
+  ui.lastLive = { gnssInitiallySynchronized: true };
+  ui.failure = Object.assign(new Error("Certificate not imported: outside its validity period."), { statusCode: 400, gnssTime: true });
+  prompts.length = 0;
+  await vm.runInContext('updateCertificate("upload")', ui);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(prompts[1], ["HTTPS certificate not imported", "Certificate not imported: outside its validity period.",
+    false, false, "", true]);
+  assert.deepEqual(statuses.at(-1), ["certificate-status", "Certificate not imported: outside its validity period.", "error"]);
+  ui.failure.gnssTime = false;
+  prompts.length = 0;
+  await vm.runInContext('updateCertificate("upload")', ui);
+  assert.equal(prompts.length, 1, "Other certificate errors stay inline");
+  console.log("PASS: WebUI certificate reset and import need device GNSS time and report GNSS-time refusals in OK-only pop-ups");
+}
+
 function testDraftPersistence() {
   const ring = { id: "ntp_symmetric_keys", type: "keyring", storedIds: ["7"] };
   const fields = [
@@ -1251,20 +1294,31 @@ function testHistory() {
     scalar: (value) => value ?? "Unavailable",
     renderTable: (node, title, headers, rows) => { rendered = { headers, rows }; },
     data: {
-      satellites: 99, history: [
+      showDateBeforeTime: true, satellites: 99, history: [
         { dateTime: "sample one", satellites: 7, synchronized: true, ntpRequests: 20, ptpL2Followers: 2, ptpL3Followers: 3 },
         { dateTime: "sample two", satellites: 0, synchronized: false, ntpRequests: 0 },
         { dateTime: "sample three" }
       ]
     }
   });
-  vm.runInContext(section('  $("history").hidden = !Array.isArray(data.history);', '\n}\n\nfunction pollingAllowed('), ui);
+  const renderHistory = () =>
+    vm.runInContext(section('  $("history").hidden = !Array.isArray(data.history);', '\n}\n\nfunction pollingAllowed('), ui);
+  renderHistory();
   assert.deepEqual(Array.from(rendered.headers), ["Date and time", "GNSS satellites", "Synchronized",
     "NTP requests", "PTP L2 followers", "PTP L3 UDP Multicast followers"]);
   assert.deepEqual(Array.from(rendered.rows[0]), ["sample one", 7, "Synchronized", 20, 2, 3]);
   assert.deepEqual(Array.from(rendered.rows[1]), ["sample two", 0, "Not synchronized", 0, "Unavailable", "Unavailable"]);
   assert.equal(rendered.rows[2][1], "Unavailable", "Never replace an unavailable historical count with the current count");
-  console.log("PASS: Recent history renders captured satellites and requested column order");
+  ui.data.showDateBeforeTime = false;
+  ui.data.history = [
+    { ...ui.data.history[0], dateTime: "11:59:53 PM -0500 2026-12-17" },
+    { synchronized: false }
+  ];
+  renderHistory();
+  assert.equal(rendered.headers[0], "Time and date");
+  assert.deepEqual(Array.from(rendered.rows[0]), ["11:59:53 PM -0500 2026-12-17", 7, "Synchronized", 20, 2, 3]);
+  assert.equal(rendered.rows[1][0], "Unavailable");
+  console.log("PASS: Recent history renders the live date/time order, captured satellite counts and unavailable data");
 }
 
 function testPtpFollowerAddresses() {
@@ -1309,7 +1363,8 @@ function testPtpFollowerAddresses() {
 
 function testDeviceTime() {
   const clock = { textContent: "", dataset: {} };
-  const ui = vm.createContext({ $: () => clock });
+  const heading = { textContent: "" };
+  const ui = vm.createContext({ $: (id) => ({ "date-time": clock, "clock-title-text": heading })[id] });
   vm.runInContext(section("function renderDeviceTime(data)", "function renderLive(data)"), ui);
   const check = (data, state, text = "2026-12-12 12:34:56") => {
     ui.renderDeviceTime(data);
@@ -1319,6 +1374,10 @@ function testDeviceTime() {
   const base = {
     dateTime: "2026-12-12 12:34:56", gnssInitiallySynchronized: true, ppsInitiallyDisciplined: true
   };
+  check({ ...base, showDateBeforeTime: false, dateTime: "12:34:56 2026-12-12" }, "locked", "12:34:56 2026-12-12");
+  assert.equal(heading.textContent, "Device time and date");
+  check({ ...base, showDateBeforeTime: true }, "locked");
+  assert.equal(heading.textContent, "Device date and time");
   check({ ...base, gnssInitiallySynchronized: false }, "free-run", "Date and time not yet synchronized");
   check({ ...base, ppsInitiallyDisciplined: false, ntpEnabled: true, ntpState: "Free-run / withdrawn" }, "disciplining");
   for (const ntpState of ["Locked", "Holdover", "Free-run / withdrawn"]) {
@@ -1363,6 +1422,8 @@ function testInventoryOrder() {
   }
   assert.deepEqual([...positions.get("settingsRevision")], ["Hardware/Firmware"]);
   assert.ok(inventory.indexOf('CompiledField{"firmwareVersion"') < inventory.indexOf('CompiledField{"settingsRevision"'));
+  assert.match(inventory, /WEBUI_SLOT\("lcdCentreDisplay"\),\s*WEBUI_TEXT\(lcdTopLineTitle, "LCD Top Line Title"\),\s*WEBUI_SLOT\("lcdShowDateBeforeTime"\)/,
+    "LCD settings show centering, title, then date order");
   assert.doesNotMatch(source, /firstFields|placeAfter/, "Entry order comes only from inventory.h");
   console.log("PASS: WebUI inventory.h places every settings row in its own section");
 }
@@ -1371,7 +1432,8 @@ testInventoryOrder();
 testPtpFollowerAddresses();
 testDeviceTime();
 
-Promise.all([testAccessModeProposal(), testTakeover(), testSessionAndRestart(), testNtpKeys(), testHistory()]).catch((error) => {
+Promise.all([testAccessModeProposal(), testTakeover(), testSessionAndRestart(), testNtpKeys(), testHistory(),
+  testCertificateNeedsGnssTime()]).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

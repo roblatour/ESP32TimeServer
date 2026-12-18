@@ -248,18 +248,20 @@ namespace webui
                     WEBUI_NUMBER(EthernetRGMIIRX3GPIO, "RGMII RX3", "GPIO"))
 #endif
 
-        WEBUI_GROUP("Local Time Display",
-                    CompiledField{"timeZoneSpec", "Local Time Display POSIX Time Zone", group, "text", 0, timeZoneSpec, nullptr,
-                                  "POSIX TZ string, including seasonal transition rules where needed.", "Used by the LCD and Live Action clock format."},
-                    WEBUI_SLOT("display24HourFormat"),
-                    WEBUI_SLOT("displayHoursWithPaddedZero"),
-                    WEBUI_SLOT("displayTimeZone"))
+        WEBUI_GROUP("Local Time Zone",
+                    CompiledField{"timeZoneSpec", "Local Time Zone POSIX Time Zone", group, "text", 0, timeZoneSpec, nullptr,
+                                  "POSIX TZ string, including seasonal transition rules where needed.", "Used by the LCD and Live Action clock format."})
 
         WEBUI_GROUP("LCD/LED/Button/TF Card Reader",
                     WEBUI_FEATURE("LIQUID_CRYSTAL_DISPLAY_ENABLED", lcdEnabled, "LCD Enabled", "Requires an attached LCD; its GPIOs must not conflict with other enabled hardware."),
+                    WEBUI_SLOT("lcdCentreDisplay"),
                     WEBUI_TEXT(lcdTopLineTitle, "LCD Top Line Title"),
-                    WEBUI_BOUND(lcdColumns, "LCD Columns", "columns", "Must match the attached display and its driver's supported geometry.", "Requires LCD support; paired with LCD Rows.", "Sets LCD buffer dimensions."),
+                    WEBUI_SLOT("lcdShowDateBeforeTime"),
+                    WEBUI_SLOT("display24HourFormat"),
+                    WEBUI_SLOT("displayHoursWithPaddedZero"),
+                    WEBUI_SLOT("displayTimeZone"),
                     WEBUI_BOUND(lcdRows, "LCD Rows", "rows", "Must match the attached display and its driver's supported geometry.", "Requires LCD support; paired with LCD Columns.", "Sets LCD buffer dimensions."),
+                    WEBUI_BOUND(lcdColumns, "LCD Columns", "columns", "Must match the attached display and its driver's supported geometry.", "Requires LCD support; paired with LCD Rows.", "Sets LCD buffer dimensions."),
                     WEBUI_BOUND(lcdI2CAddressPrimary, "LCD Primary LCD I2C Address", nullptr, "7-bit address supported by the attached display.", "Requires LCD support.", "Fixed by the selected display wiring."),
                     WEBUI_BOUND(lcdI2CAddressSecondary, "LCD Secondary LCD I2C Address", nullptr, "7-bit address supported by the attached display.", "Requires LCD support; probed after the primary address.", "Fixed by the selected display wiring."),
                     WEBUI_NUMBER(LCDI2CSDAPin, "LCD I2C SDA GPIO", "GPIO"),

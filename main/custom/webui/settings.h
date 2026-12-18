@@ -33,6 +33,8 @@ namespace webui
         uint8_t display_24_hour = 0;
         uint8_t display_padded_hour = 0;
         uint8_t display_time_zone = 0;
+        uint8_t lcd_centre_display = 0;
+        uint8_t lcd_show_date_before_time = 1;
         uint8_t http_enabled = 0;
         uint8_t https_enabled = 1;
         uint8_t login_required = 1;
@@ -226,6 +228,8 @@ namespace webui
         history_count = 14,
         reference_numbers = 15,
         // ID 16 is the time zone; 32-34 are services, IP mode and features.
+        lcd_centre_display = 17,
+        lcd_show_date_before_time = 18,
         rgb_led_module = 35,
         ntp_authentication_enabled = 36,
         ntp_authentication_required = 37,
@@ -236,7 +240,7 @@ namespace webui
         Field::display_24_hour, Field::display_padded_hour, Field::display_time_zone, Field::http_enabled,
         Field::https_enabled, Field::login_required, Field::http_bypass_confirmed, Field::automatic_timeout_minutes,
         Field::history_count, Field::reference_numbers, Field::rgb_led_module, Field::ntp_authentication_enabled,
-        Field::ntp_authentication_required};
+        Field::ntp_authentication_required, Field::lcd_centre_display, Field::lcd_show_date_before_time};
 
     inline constexpr uint8_t max_history_count = 60;
 
@@ -301,6 +305,8 @@ namespace webui
         case Field::display_24_hour:
         case Field::display_padded_hour:
         case Field::display_time_zone:
+        case Field::lcd_centre_display:
+        case Field::lcd_show_date_before_time:
         case Field::http_enabled:
         case Field::https_enabled:
         case Field::login_required:
@@ -313,6 +319,10 @@ namespace webui
                 settings.display_padded_hour = static_cast<uint8_t>(value);
             else if (field == Field::display_time_zone)
                 settings.display_time_zone = static_cast<uint8_t>(value);
+            else if (field == Field::lcd_centre_display)
+                settings.lcd_centre_display = static_cast<uint8_t>(value);
+            else if (field == Field::lcd_show_date_before_time)
+                settings.lcd_show_date_before_time = static_cast<uint8_t>(value);
             else if (field == Field::http_enabled)
                 settings.http_enabled = static_cast<uint8_t>(value);
             else if (field == Field::https_enabled)
@@ -446,6 +456,8 @@ namespace webui
         case Field::display_24_hour: return settings.display_24_hour;
         case Field::display_padded_hour: return settings.display_padded_hour;
         case Field::display_time_zone: return settings.display_time_zone;
+        case Field::lcd_centre_display: return settings.lcd_centre_display;
+        case Field::lcd_show_date_before_time: return settings.lcd_show_date_before_time;
         case Field::http_enabled: return settings.http_enabled;
         case Field::https_enabled: return settings.https_enabled;
         case Field::login_required: return settings.login_required;
@@ -620,9 +632,10 @@ namespace webui
         return true;
     }
 
-    inline bool optional_legacy_timing_id(uint8_t id)
+    inline bool optional_legacy_field_id(uint8_t id)
     {
-        return id >= 107 && id <= 109;
+        return (id >= 107 && id <= 109) || id == static_cast<uint8_t>(Field::lcd_centre_display) ||
+               id == static_cast<uint8_t>(Field::lcd_show_date_before_time);
     }
 
     inline DecodeResult decode(const uint8_t *data, size_t size, const Settings &defaults, Record &record)
@@ -657,7 +670,7 @@ namespace webui
             offset += length;
         }
         for (const auto id : stored_field_ids)
-            if (!seen[id] && !optional_legacy_timing_id(id))
+            if (!seen[id] && !optional_legacy_field_id(id))
                 return DecodeResult::corrupt;
         const auto &settings = candidate.settings;
         if ((settings.ntp_authentication_required && !settings.ntp_authentication_enabled) ||

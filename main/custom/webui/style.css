@@ -111,7 +111,7 @@ input[type="checkbox"]:checked::before { background: var(--inverse); transform: 
   color: var(--accent);
   font: 650 .73rem/1.4 var(--mono);
   letter-spacing: .12em;
-  text-transform: uppercase;
+  text-transform: none;
 }
 .shell { width: min(100% - 2.5rem, 74rem); margin-inline: auto; }
 .skip { position: absolute; z-index: 1; inset: .5rem auto auto .5rem; padding: .5rem; background: var(--paper); }
@@ -366,6 +366,7 @@ input[type="checkbox"]:checked::before { background: var(--inverse); transform: 
 .clock[data-time-state="disciplining"] { color: #e6c200; }
 .clock[data-time-state="holdover"] { color: #ed8500; }
 .clock[data-time-state="free-run"] { color: #d22; }
+.clock[data-time-unsynchronized="true"] { font-size: clamp(.75rem, 2.5vw, 1.75rem); }
 .clock-details, .service dl { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; }
 .clock-details { border-top: 1px solid var(--line); padding-top: .7rem; }
 .clock-details dd, .service dd { overflow-wrap: anywhere; }

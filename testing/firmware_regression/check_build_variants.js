@@ -98,6 +98,7 @@ const variants = [
     }
   },
   { name: "default", flags: {} },
+  { name: "lcd-20x2", flags: { lcdEnabled: true, lcdRows: 2, lcdCentreDisplay: true, lcdShowDateBeforeTime: false, uptimeRestartButtonEnabled: true }, webui: !!webuiEntry },
   { name: "mqtt-no-tf", flags: { mqttEnabled: true, mqttUseTFCard: false } },
   { name: "ptp-legacy-selection", flags: { ptpL2MasterSelectionEnabled: false } },
   {

@@ -101,19 +101,11 @@ inline const TimingSettings &effective_timing() { return stub_timing; }
 inline bool collecting_status() { return stub_collecting; }
 inline void enable_entropy() {}
 inline bool load_boot_settings(bool) { return stub_boot_ready; }
-inline void log_startup_notices() {}
-struct CertificateNotice
-{
-    bool applicable = false;
-    bool self_signed = true;
-    std::time_t expiry_epoch = 0;
-};
-inline CertificateNotice certificate_notice() { return {}; }
-inline void open_for_business() {}
+inline void notify_startup_complete() {}
 inline void (*stub_ote_service_callback)() = nullptr;
 inline void set_ote_service_callback(void (*callback)()) { stub_ote_service_callback = callback; }
 inline void start(bool, int, esp_netif_obj *(*)(), Status (*)(), std::time_t (*)(),
-                  size_t (*)(int64_t, ptp::ActiveFollower *, size_t), void (*)(std::time_t, char *, size_t), uint32_t,
+                  size_t (*)(int64_t, ptp::ActiveFollower *, size_t), void (*)(std::time_t, char *, size_t, bool), uint32_t,
                   void (*)(const char *))
 {
     ++stub_starts;

@@ -48,6 +48,7 @@ namespace webui
         bool synchronized = false;
         bool gnss_initially_synchronized = false;
         bool pps_initially_disciplined = false;
+        bool show_date_before_time = true;
         std::time_t utc_epoch = 0;
         int32_t satellites = -1;
         int32_t ntp_rate = -1;
@@ -84,26 +85,12 @@ namespace webui
     void enable_entropy();
     bool load_boot_settings(bool nvs_ready);
     bool external_switch_requested();
-    // Logs the default-password notice regardless of debugEnabled.
-    void log_startup_notices();
-    struct CertificateNotice
-    {
-        // False when the WebUI or its HTTPS listener is disabled; no certificate notice applies.
-        bool applicable = false;
-        bool self_signed = true;
-        // 0 when the selected certificate is unavailable.
-        std::time_t expiry_epoch = 0;
-    };
-    // Describes the selected HTTPS certificate so the caller can report its expiry.
-    CertificateNotice certificate_notice();
-    // Opens WebUI access once GNSS time and PPS discipline are established, first creating a pending
-    // self-signed certificate from that time. Waits briefly for the WebUI task to finish doing so.
-    void open_for_business();
-    // format_date_time renders a UTC time exactly as the LCD shows it (display format and time zone).
+    void notify_startup_complete();
+    // format_date_time uses the LCD's local time format and time zone; its last argument selects date first.
     // external_switch_gpio is a conflict-free switch pin or -1; it is only monitored in switch mode.
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
                std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
-               void (*format_date_time)(std::time_t, char *, size_t), uint32_t chip_revision,
+               void (*format_date_time)(std::time_t, char *, size_t, bool), uint32_t chip_revision,
                void (*controlled_restart)(const char *));
     void note_ntp_rate(uint32_t rate);
     void finish_ntp_sample_second();

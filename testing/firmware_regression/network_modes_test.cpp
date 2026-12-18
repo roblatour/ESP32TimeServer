@@ -10,6 +10,7 @@
 #define MQTT_ENABLED 0
 static constexpr int PreferIPvX = TEST_NETWORK_MODE;
 static constexpr int lcdColumns = TEST_LCD_COLUMNS;
+static constexpr int lcdRows = 4;
 static constexpr size_t IP_ADDRESS_TEXT_SIZE = 46;
 using EventBits_t = uint32_t;
 static constexpr EventBits_t ETH_CONNECTED_BIT = 1, ETH_GOT_IP_BIT = 2, ETH_GOT_ROUTABLE_IP6_BIT = 8;

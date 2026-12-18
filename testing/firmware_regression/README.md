@@ -79,6 +79,8 @@ the restart button) are runtime variables in the same fixture, with the firmware
 header defaults. A test selects one with the former macro name, either as a `/D`
 option or as a `#define` in the test source; `run.js` forwards such a `#define`
 to the compiler so the fixture sees it.
+The MQTT report tests extract the client and RAM queue limits from the settings
+template and use the shared fixture for runtime flags such as `mqttUseTFCard`.
 
 The GNSS tests drive the production UART and native UBX parser with synthetic
 timing/configuration frames, reject oversized identity-version numbers, and

@@ -113,7 +113,7 @@ static bool L2_ONLY = true, IPV4_ENABLED = false, IPV6_ENABLED = false;
 static webui::TimingSettings s_webui_timing;
 static void apply_webui_time_service_settings() { s_events.emplace_back("webui-settings"); }
 static void apply_webui_feature_settings() { s_events.emplace_back("webui-features"); }
-static void webui_format_date_time(std::time_t, char *output, size_t size) { std::snprintf(output, size, "%s", ""); }
+static void webui_format_date_time(std::time_t, char *output, size_t size, bool) { std::snprintf(output, size, "%s", ""); }
 static esp_netif_obj *webui_ready_ethernet() { return nullptr; }
 static webui::Status webui_status() { return {}; }
 static std::time_t utc_now() { return 0; }

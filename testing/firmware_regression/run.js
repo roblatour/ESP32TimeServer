@@ -12,7 +12,10 @@ fs.mkdirSync(out, { recursive: true });
 
 function runWebUiTests() {
   run(process.execPath, [path.join(__dirname, "webui_actions_test.js")]);
-  write("webui_status_under_test.h", fn("static webui::Status webui_status()"));
+  write("webui_status_under_test.h", [
+    fn("static void webui_format_date_time("),
+    fn("static webui::Status webui_status()"),
+  ].join("\n"));
   const webuiDir = path.join(root, "main", "custom", "webui");
   const webui = fs.readFileSync(path.join(webuiDir, "webui.cpp"), "utf8").replace(/\r\n/g, "\n");
   write("webui_assets_under_test.h", [
@@ -40,10 +43,11 @@ function runWebUiTests() {
     "Transport replaced_transport = Transport::https; unsigned failed_logins = 0; int64_t next_login = 0;",
     "int64_t authorize_until = 0; char authorize_code[25]{};",
     "Record record{}; Settings defaults{}, boot_settings{}; const char *revision = \"fixture-revision\"; int external_switch_gpio = -1;",
-    "Identity identity{}; UploadedIdentity uploaded{};",
+    "Identity identity{}; UploadedIdentity uploaded{}; bool identity_pending = false, certificate_ready = false;",
+    "std::atomic<bool> storage_fault{false}; esp_netif_t *(*ready_ethernet)() = nullptr;",
     "webui::Status current_status{}; webui::Status status() { return current_status; }",
     "std::time_t (*utc_now)() = nullptr;",
-    "void (*format_date_time)(std::time_t, char *, size_t) = nullptr;",
+    "void (*format_date_time)(std::time_t, char *, size_t, bool) = nullptr;",
     "size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t) = nullptr;",
     "std::array<ptp::ActiveFollower, 1> follower_scratch{};",
     "Recent<HistorySample, max_history_count> history;",
@@ -71,8 +75,13 @@ function runWebUiTests() {
     "  Credential candidate; make_credential(password, false, candidate);",
     "  return candidate.hash == s_state.record.credential.hash;",
     "}",
-    "esp_err_t inspect_identity(std::span<const uint8_t>, std::span<const uint8_t>, int64_t, CertificateInfo &) {",
-    "  return identity_valid ? ESP_OK : ESP_ERR_INVALID_SIZE;",
+    "static CertificatePeriod identity_period = CertificatePeriod::valid;",
+    "esp_err_t inspect_identity(std::span<const uint8_t>, std::span<const uint8_t>, int64_t, CertificateInfo &info, CertificatePeriod *period = nullptr) {",
+    "  if (!identity_valid) return ESP_ERR_INVALID_SIZE;",
+    "  if (period != nullptr) *period = identity_period;",
+    "  if (identity_period == CertificatePeriod::valid) return ESP_OK;",
+    "  std::snprintf(info.valid_from, sizeof(info.valid_from), \"2027-01-01 UTC\");",
+    "  std::snprintf(info.valid_until, sizeof(info.valid_until), \"2028-01-01 UTC\"); return ESP_ERR_INVALID_STATE;",
     "}",
     "esp_err_t write_blob(const char *slot, const void *value, size_t size) {",
     "  assert(size == sizeof(staged_identity));",
@@ -99,7 +108,7 @@ function runWebUiTests() {
     sourceSection(webui, "const char *key_problem(", "template <size_t N>"),
     sourceFunction(webui, "void invalidate_sessions("),
     sourceSection(webui, "struct Listeners\n", "void serial_command("),
-    sourceSection(webui, "class ExternalSwitch\n", "void supervise("),
+    sourceSection(webui, "class ExternalSwitch\n", "esp_netif_t *wanted_webui_ethernet("),
     ...["const char *cookie_name(", "bool read_cookie_token(", "bool session_expired(", "Session *get_session(",
       "Session &new_session(", "void set_session_cookie(",
       "esp_err_t session_response(", "esp_err_t logout(", "Session *active_session(", "bool handoff_target(",
@@ -113,7 +122,7 @@ function runWebUiTests() {
     sourceFunction(webui, "bool authorize_sensitive("),
     sourceFunction(webui, "esp_err_t change_password("),
     sourceSection(webui, "struct CertificateBody\n", "bool check_password_with_throttle("),
-    "std::atomic<bool> s_open_for_business{true};",
+    "std::atomic<bool> s_startup_complete{true};",
     "static bool save_identity_ok = true; static unsigned identity_saves = 0;",
     "bool save_builtin_identity(Identity &fresh) {",
     "  if (!save_identity_ok || s_state.status().utc_epoch == 0) return false;",
@@ -132,6 +141,9 @@ function runWebUiTests() {
     "using webui::Status;",
     "std::atomic<uint32_t> s_history_ntp_requests{0};",
     sourceSection(webui, "struct RequestLock\n", "std::atomic<bool> s_collect_rate"),
+    "bool load_certificate() { return identity_valid; }",
+    sourceFunction(webui, "bool create_builtin_identity("),
+    sourceFunction(webui, "esp_netif_t *wanted_webui_ethernet("),
     sourceFunction(webui, "void record_history_sample("),
     sourceFunction(webui, "bool history_sample_due("),
     sourceFunction(webui, "void sample_history_if_due("),
@@ -146,6 +158,8 @@ function runWebUiTests() {
     "std::array<char, 18> s_lcd_title{}; constexpr char lcdTopLineTitle[] = \"ESP32 Time Server\";",
     sourceFunction(webui, "bool apply_live_display("),
     sourceFunction(webui, "void copy_lcd_title("),
+    sourceFunction(webui, "bool effective_lcd_centre_display("),
+    sourceFunction(webui, "bool effective_show_date_before_time("),
     sourceFunction(webui, "bool local_time("),
     sourceFunction(webui, "DisplayFormat effective_display_format("),
     sourceFunction(webui, "void apply_live_mqtt("),
@@ -501,9 +515,7 @@ write("mqtt_storage_status_under_test.h", [
   fn("static int get_required_top_line_message()"),
   fn("static void control_RGB_LED(RGB_LED_Colour Colour, bool enabled)\n{"),
   fn("static void update_RGB_LED()"),
-  "static std::string lcd_top_line(int required_top_line_message, const char *lcd_title = lcdTopLineTitle)\n{\n" +
-  section("                char top_line_message[21];", "                display_line(0, top_line_message);") +
-  "return top_line_message;\n}\n",
+  fn("static const char *lcd_alert_indicator("),
 ].join("\n"));
 write("emac_config_under_test.h", section(
   "    eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();",
@@ -511,13 +523,19 @@ write("emac_config_under_test.h", section(
 write("s31_lcd_under_test.h", [
   fn("static esp_err_t lcd_try_device_address("),
   fn("static esp_err_t setup_lcd()"),
-  fn("static void display_line(uint8_t row, const char *text)"),
+  fn("static void write_lcd_line("),
+  fn("static void display_lcd_text("),
+  fn("static void display_line("),
+  fn("static size_t lcd_ipv6_split("),
+  fn("static const char *lcd_alert_indicator("),
+  section("enum class lcd_button_page_t", "static void update_LED_LCD_Button_task("),
 ].join("\n"));
 write("network_modes_under_test.h", [
   fn("static esp_err_t read_active_ethernet_mac(uint8_t mac[6])\n{"),
   fn("static void format_mac_address(const uint8_t mac[6], char *text, size_t text_size)\n{"),
   section("static_assert(PreferIPvX", "static char s_ip_address"),
   section("static bool L2_ONLY", "static void update_selected_ip_address_locked()"),
+  fn("static size_t lcd_ipv6_split("),
   fn("static void display_selected_ip_address("),
   fn("void perform_health_check()"),
 ].join("\n"));
@@ -530,15 +548,17 @@ const mqttFunction = section("using mqtt_follower_snapshot_t", "static bool mqtt
 write("mqtt_report_limits_under_test.h", "#define MQTT_USE_TF_CARD 1\n" + section("// The report buffer is sized from the client limits",
   "static constexpr size_t MQTT_NTP_EVENT_QUEUE_DEPTH"));
 {
-  const start = settingsTemplate.indexOf("static constexpr size_t MQTT_NTP_CLIENT_REPORT_LIMIT");
-  const last = settingsTemplate.indexOf("static constexpr size_t MQTT_RAM_QUEUE_BYTES");
-  if (start < 0 || last < start) throw new Error("MQTT report limit settings not found");
+  const reportLimits = ["MQTT_NTP_CLIENT_REPORT_LIMIT", "MQTT_PTP_CLIENT_REPORT_LIMIT", "MQTT_RAM_QUEUE_BYTES"];
   write("mqtt_report_settings_under_test.h", [
     `#define PTP_L2_FOLLOWER_CAPACITY ${mqttL2FollowerCapacity}`,
     `#define PTP_L3_UDP_FOLLOWER_CAPACITY ${mqttL3FollowerCapacity}`,
     '#include "runtime_settings_fixture.h"',
     `static constexpr int PreferIPvX = ${mqttPreferIPvX};`,
-    settingsTemplate.slice(start, settingsTemplate.indexOf("\n", last) + 1),
+    ...reportLimits.map(name => {
+      const declaration = settingsTemplate.match(new RegExp(`^static constexpr size_t ${name} = [^;\\n]+;`, "m"));
+      if (!declaration) throw new Error(`${name} not found in the settings template`);
+      return declaration[0];
+    }),
   ].join("\n"));
 }
 const mqttNames = new Set(mqttFunction.match(/\bs_\w+/g));
@@ -724,7 +744,7 @@ function runBoardTests() {
       run(path.join(out, `${name}.exe`), []);
     }
   }
-  for (const [columns, rows] of [[20, 4], [10, 2]]) {
+  for (const [columns, rows] of [[20, 4], [20, 2], [10, 2]]) {
     const name = `s31-lcd-${columns}x${rows}`;
     run("cl.exe", ["/nologo", "/EHsc", "/W4", "/WX", "/wd4127", "/std:c++17",
       `/DLCD_TEST_COLUMNS=${columns}`, `/DLCD_TEST_ROWS=${rows}`, `/I${out}`,

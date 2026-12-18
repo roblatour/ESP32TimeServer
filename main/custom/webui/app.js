@@ -21,8 +21,8 @@ const holdoverFields = new Set(["ntpHoldoverDurationUs", "ptpL2HoldoverDurationU
 const steppedHoldoverFields = new Set(["ntpHoldoverDurationUs", "ptpL2HoldoverDurationUs"]);
 let keyReveal;
 const groupOrder = [
-  "NTP", "PTP L2", "PTP L3 UDP Multicast", "GNSS/PPS",
-  "Network/Ethernet", "Web User Interface", "Local Time Display", "LCD/LED/Button/TF Card Reader",
+  "NTP", "PTP L2", "PTP L3 UDP Multicast", "GNSS/PPS", "Local Time Zone",
+  "Network/Ethernet", "Web User Interface",  "LCD/LED/Button/TF Card Reader",
   "MQTT", "OTE Updates", "Development", "Hardware/Firmware"
 ].map(normalize);
 const expandedGroups = new Set();
@@ -139,10 +139,11 @@ function setStatus(id, text, tone) {
 }
 
 class ApiError extends Error {
-  constructor(message, statusCode = 0, replaced = false) {
+  constructor(message, statusCode = 0, replaced = false, gnssTime = false) {
     super(message);
     this.statusCode = statusCode;
     this.replaced = replaced;
+    this.gnssTime = gnssTime;
   }
 }
 
@@ -166,7 +167,7 @@ async function request(path, { data, csrf = session?.csrf, controller = new Abor
     const body = await response.json().catch(() => undefined);
     if (!response.ok) {
       const message = typeof body?.error === "string" && body.error ? body.error : `Request failed (${response.status}).`;
-      throw new ApiError(message, response.status, body?.replaced === true);
+      throw new ApiError(message, response.status, body?.replaced === true, body?.gnssTime === true);
     }
     if (controller.signal.aborted) throw new ApiError("The device did not respond in time.");
     return body;
@@ -2228,6 +2229,15 @@ async function updateCertificate(action) {
   }
   const generation = authGeneration;
   const revision = snapshot.revision;
+  // Certificates are created and checked only against the device's GNSS date and time, never the browser's clock.
+  const gnssTitle = upload ? "HTTPS certificate not imported" : "Self-signed certificate not reset";
+  if (action !== "revert" && lastLive && lastLive.gnssInitiallySynchronized !== true) {
+    await confirmAction(gnssTitle, upload ?
+      "The HTTPS certificate cannot be imported until a valid GNSS date and time have been established." :
+      "The self-signed certificate cannot be reset until a valid GNSS date and time have been established.",
+      false, false, "", true);
+    return;
+  }
   const confirmed = await confirmAction(...certificatePrompts[action], true);
   if (!confirmed || generation !== authGeneration || settingsBusy || !settingsReady || snapshot?.revision !== revision) return;
   if (/[\u0000-\u001f\u007f]/.test(confirmed.password)) {
@@ -2260,6 +2270,7 @@ async function updateCertificate(action) {
     if (generation === authGeneration) {
       const uncertainty = error.statusCode ? "" : " The outcome is unknown. Verify the certificate before retrying.";
       setStatus("certificate-status", error.message + uncertainty, "error");
+      if (error.gnssTime) void confirmAction(gnssTitle, error.message, false, false, "", true);
     }
   } finally {
     if (generation === authGeneration) {
@@ -2453,7 +2464,9 @@ function markLiveFreshness(current) {
 
 function renderDeviceTime(data) {
   const clock = $("date-time");
+  $("clock-title-text").textContent = data.showDateBeforeTime === false ? "Device time and date" : "Device date and time";
   clock.textContent = data.gnssInitiallySynchronized ? data.dateTime : "Date and time not yet synchronized";
+  clock.dataset.timeUnsynchronized = String(!data.gnssInitiallySynchronized);
   let state = "locked";
   if (!data.gnssInitiallySynchronized) state = "free-run";
   else if (!data.ppsInitiallyDisciplined) state = "disciplining";
@@ -2519,7 +2532,7 @@ function renderLive(data) {
   if (!$("history").hidden) {
     const history = data.history.slice(0, historyLimit).filter((entry) => entry && typeof entry === "object");
     renderTable($("history-data"), "Recent history",
-      ["Date and time", "GNSS satellites", "Synchronized", "NTP requests",
+      [data.showDateBeforeTime === false ? "Time and date" : "Date and time", "GNSS satellites", "Synchronized", "NTP requests",
         "PTP L2 followers", "PTP L3 UDP Multicast followers"],
       history.map((entry) => [scalar(entry.dateTime), scalar(entry.satellites),
       typeof entry.synchronized === "boolean" ? (entry.synchronized ? "Synchronized" : "Not synchronized") : unavailable,

@@ -69,10 +69,19 @@ inline std::time_t certificate_epoch(int year, int month, int day, int hours, in
     return static_cast<std::time_t>(days * 86400 + hours * 3600 + minutes * 60 + seconds);
 }
 
+enum class CertificatePeriod : uint8_t
+{
+    valid,
+    not_yet_valid,
+    expired
+};
+
 // utc_epoch must be qualified GNSS time; the certificate's validity is derived from it.
 esp_err_t generate_identity(Identity &identity, const char *hostname, std::time_t utc_epoch);
+// A nonzero utc_epoch must be qualified GNSS time. An otherwise valid identity whose chain is outside
+// its validity period at that time returns ESP_ERR_INVALID_STATE, with info and period filled in.
 esp_err_t inspect_identity(std::span<const uint8_t> chain, std::span<const uint8_t> key,
-                           std::time_t utc_epoch, CertificateInfo &info);
+                           std::time_t utc_epoch, CertificateInfo &info, CertificatePeriod *period = nullptr);
 uint64_t certificate_time_key(const std::tm &utc);
 void encode_hex(const uint8_t *input, size_t length, char *output);
 }

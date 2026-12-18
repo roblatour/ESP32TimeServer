@@ -162,11 +162,15 @@ namespace webui
              &Settings::history_count, 1, max_history_count, "entries"},
             {"WebUILiveActionNTPCount", "Web UI Live Action NTP Request Count", "Web User Interface", Field::ntp_count,
              &Settings::ntp_count, 1, 50, "requests"},
-            {"display24HourFormat", "Local Time Display 24-Hour Format", "Local Time Display", Field::display_24_hour,
+            {"lcdCentreDisplay", "LCD Centre Display", "LCD/LED/Button/TF Card Reader", Field::lcd_centre_display,
+             &Settings::lcd_centre_display, 0, 1, nullptr},
+            {"lcdShowDateBeforeTime", "LCD Show Date Before Time", "LCD/LED/Button/TF Card Reader", Field::lcd_show_date_before_time,
+             &Settings::lcd_show_date_before_time, 0, 1, nullptr},
+            {"display24HourFormat", "LCD Show Time In 24-Hour Format", "LCD/LED/Button/TF Card Reader", Field::display_24_hour,
              &Settings::display_24_hour, 0, 1, nullptr},
-            {"displayHoursWithPaddedZero", "Local Time Display Pad Hours With Zero", "Local Time Display", Field::display_padded_hour,
+            {"displayHoursWithPaddedZero", "LCD Pad Hours With Zero", "LCD/LED/Button/TF Card Reader", Field::display_padded_hour,
              &Settings::display_padded_hour, 0, 1, nullptr},
-            {"displayTimeZone", "Local Time Display Show Time Zone", "Local Time Display", Field::display_time_zone,
+            {"displayTimeZone", "LCD Show Time Zone", "LCD/LED/Button/TF Card Reader", Field::display_time_zone,
              &Settings::display_time_zone, 0, 1, nullptr},
             {"httpEnabled", "Web UI HTTP Enabled", "Web User Interface", Field::http_enabled,
              &Settings::http_enabled, 0, 1, nullptr, true},
@@ -204,12 +208,11 @@ namespace webui
             Settings boot_settings{};
             bool fresh = false;
             bool migration_pending = false;
-            void (*format_date_time)(std::time_t, char *, size_t) = nullptr;
+            void (*format_date_time)(std::time_t, char *, size_t, bool) = nullptr;
             Identity identity{};
             UploadedIdentity uploaded{};
             CertificateInfo certificate{};
             bool certificate_ready = false;
-            // No built-in identity is stored yet; it is created from GNSS time at Open for Business.
             bool identity_pending = false;
             // Only one browser may be signed in at a time.
             Session sessions[1]{};
@@ -255,11 +258,7 @@ namespace webui
         State s_state;
         StaticSemaphore_t s_request_mutex_memory;
         SemaphoreHandle_t s_request_mutex = nullptr;
-        // Listeners stay closed until the device is Open for Business (GNSS fix and PPS discipline).
-        std::atomic<bool> s_open_for_business{false};
-        std::atomic<bool> s_supervising{false};
-        StaticSemaphore_t s_service_settled_memory;
-        SemaphoreHandle_t s_service_settled = nullptr;
+        std::atomic<bool> s_startup_complete{false};
         bool external_switch_on();
 
         struct RequestLock
@@ -393,12 +392,15 @@ namespace webui
                 return false;
             }
             s_display_format.store((next.display_24_hour ? 1 : 0) | (next.display_padded_hour ? 2 : 0) |
-                                       (next.display_time_zone ? 4 : 0),
+                                       (next.display_time_zone ? 4 : 0) | (next.lcd_centre_display ? 8 : 0) |
+                                       (next.lcd_show_date_before_time ? 0 : 16),
                                    std::memory_order_release);
             s_state.boot_settings.time_zone = next.time_zone;
             s_state.boot_settings.display_24_hour = next.display_24_hour;
             s_state.boot_settings.display_padded_hour = next.display_padded_hour;
             s_state.boot_settings.display_time_zone = next.display_time_zone;
+            s_state.boot_settings.lcd_centre_display = next.lcd_centre_display;
+            s_state.boot_settings.lcd_show_date_before_time = next.lcd_show_date_before_time;
             return true;
         }
 
@@ -510,6 +512,8 @@ namespace webui
             result.display_24_hour = display24HourFormat;
             result.display_padded_hour = displayHoursWithPaddedZero;
             result.display_time_zone = displayTimeZone;
+            result.lcd_centre_display = lcdCentreDisplay;
+            result.lcd_show_date_before_time = lcdShowDateBeforeTime;
             const bool zone_valid = assign_time_zone(result, timeZoneSpec);
             result.timing = firmware_time_defaults.timing;
             result.timing.allow_gnss_fallback = allowFallbackProcessing;
@@ -1109,8 +1113,7 @@ namespace webui
             if (identity_result == ESP_ERR_NVS_NOT_FOUND)
             {
                 s_state.identity_pending = true;
-                std::printf("\nWebUI self-signed HTTPS certificate will be created when the device is Open for Business "
-                            "(GNSS fix and PPS discipline).\n");
+                std::printf("\nWebUI self-signed HTTPS certificate will be created when Ethernet is ready and GNSS time is available.\n");
             }
             if (identity_result == ESP_OK ||
                 (identity_result == ESP_ERR_NVS_NOT_FOUND && s_state.record.settings.certificate_slot != 0))
@@ -1118,8 +1121,9 @@ namespace webui
             else if (identity_result != ESP_ERR_NVS_NOT_FOUND)
                 mbedtls_platform_zeroize(&s_state.identity, sizeof(s_state.identity));
             std::printf("WebUI serial commands: webui recover, webui network-defaults, webui access-defaults, webui self-signed-certificate-reset, webui http-bypass, webui enable, webui authorize, webui factory-reset\n");
-            if (s_state.boot_settings.enabled != webui_disabled)
-                std::printf("WebUI access opens when the device is Open for Business (GNSS fix and PPS discipline).\n");
+            if (s_state.boot_settings.enabled != webui_disabled && s_state.boot_settings.login_required &&
+                s_state.record.credential.bootstrap != 0)
+                ESP_LOGW(tag, "WebUI password is the default '%s'; change it at first sign-in.", default_password);
             random_hex(s_state.revision);
             return true;
         }
@@ -1153,6 +1157,15 @@ namespace webui
         {
             char body[224];
             std::snprintf(body, sizeof(body), "{\"error\":\"%s\"}", message);
+            httpd_resp_set_status(request, code);
+            return json_response(request, body);
+        }
+
+        // Marks an error the WebUI reports in a dialog because it depends on the device's GNSS date and time.
+        esp_err_t gnss_time_error(httpd_req_t *request, const char *code, const char *message)
+        {
+            char body[320];
+            std::snprintf(body, sizeof(body), "{\"error\":\"%s\",\"gnssTime\":true}", message);
             httpd_resp_set_status(request, code);
             return json_response(request, body);
         }
@@ -1703,9 +1716,12 @@ namespace webui
         {
             if (s_state.record.settings.certificate_slot != 0)
                 return error(request, "409 Conflict", "Reset applies only while the device self-signed certificate is in use.");
-            if (!s_open_for_business.load(std::memory_order_acquire) || s_state.status().utc_epoch == 0)
+            if (s_state.status().utc_epoch == 0)
+                return gnss_time_error(request, "503 Service Unavailable",
+                                       "The self-signed certificate cannot be reset until a valid GNSS date and time have been established.");
+            if (!s_startup_complete.load(std::memory_order_acquire))
                 return error(request, "503 Service Unavailable",
-                             "A new self-signed certificate needs GNSS time. Wait until the device is Open for Business and synchronized, then try again.");
+                             "A new self-signed certificate needs the WebUI to finish starting. Wait until the device is Open for Business, then try again.");
             Record candidate = s_state.record;
             candidate.settings.http_enabled = 1;
             if (const char *problem = access_problem(candidate); problem != nullptr)
@@ -1776,6 +1792,10 @@ namespace webui
             Record candidate = s_state.record;
             if (!input.revert)
             {
+                const std::time_t now = s_state.status().utc_epoch;
+                if (now == 0)
+                    return gnss_time_error(request, "503 Service Unavailable",
+                                           "The HTTPS certificate cannot be imported until a valid GNSS date and time have been established.");
                 struct ClearIdentity
                 {
                     void operator()(UploadedIdentity *value) const
@@ -1790,7 +1810,23 @@ namespace webui
                 std::memcpy(upload->certificate, input.chain.data(), input.chain.size());
                 std::memcpy(upload->private_key, input.key.data(), input.key.size());
                 CertificateInfo info;
-                if (inspect_identity(upload->certificate, upload->private_key, s_state.status().utc_epoch, info) != ESP_OK)
+                CertificatePeriod period = CertificatePeriod::valid;
+                const esp_err_t inspected = inspect_identity(upload->certificate, upload->private_key, now, info, &period);
+                if (inspected == ESP_ERR_INVALID_STATE && period != CertificatePeriod::valid)
+                {
+                    std::tm utc{};
+                    char gnss[80] = "unknown";
+                    if (gmtime_r(&now, &utc) != nullptr)
+                        std::snprintf(gnss, sizeof(gnss), "%04d-%02d-%02d %02d:%02d UTC", (utc.tm_year + 1900) % 10000,
+                                      utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min);
+                    char message[256];
+                    std::snprintf(message, sizeof(message),
+                                  "Certificate not imported: the current GNSS date and time (%s) is %s its validity period (%s to %s).",
+                                  gnss, period == CertificatePeriod::not_yet_valid ? "before" : "after",
+                                  info.valid_from, info.valid_until);
+                    return gnss_time_error(request, "400 Bad Request", message);
+                }
+                if (inspected != ESP_OK)
                     return error(request, "400 Bad Request", "Certificate or private key is invalid, unsupported, or outside its validity period.");
                 if (s_state.record.settings.certificate_slot != 0 &&
                     std::memcmp(upload.get(), &s_state.uploaded, sizeof(*upload)) == 0)
@@ -2009,7 +2045,7 @@ namespace webui
                               (expiry == CertificateExpiry::warning || expiry == CertificateExpiry::urgent);
             char expires_at[48]{};
             if (s_state.certificate_ready && s_state.certificate.expiry_epoch > 0 && s_state.format_date_time != nullptr)
-                s_state.format_date_time(s_state.certificate.expiry_epoch, expires_at, sizeof(expires_at));
+                s_state.format_date_time(s_state.certificate.expiry_epoch, expires_at, sizeof(expires_at), true);
             header.append(",\"expiresAt\":");
             header.string(expires_at);
             header.append(",\"expired\":%s,\"expiryWarning\":%s},\"fields\":[", expired ? "true" : "false",
@@ -2309,6 +2345,8 @@ namespace webui
             row.string(text.read(running.device).data());
             if (text.value == mqtt_broker_field.value)
                 row.append(",\"requiresAuthorization\":true,\"description\":\"DNS name, IPv4 address, or bracketed IPv6 address. Leave blank to stop connecting.\"");
+            else if (text.value == lcd_title_field.value)
+                field_text(row, "description", "Displayed when LCD Rows = 4.");
             row.append("}");
             return row.send(request) == ESP_OK;
         }
@@ -3118,6 +3156,7 @@ namespace webui
                         static_cast<long long>(now), status.synchronized ? "true" : "false",
                         static_cast<long>(status.satellites));
             json.string(status.date_time);
+            json.append(",\"showDateBeforeTime\":%s", status.show_date_before_time ? "true" : "false");
             json.append(",\"gnssInitiallySynchronized\":%s,\"ppsInitiallyDisciplined\":%s",
                         status.gnss_initially_synchronized ? "true" : "false",
                         status.pps_initially_disciplined ? "true" : "false");
@@ -3196,7 +3235,7 @@ namespace webui
                     if (recent[i].utc_epoch != 0 && s_state.format_date_time != nullptr)
                     {
                         char local[48];
-                        s_state.format_date_time(recent[i].utc_epoch, local, sizeof(local));
+                        s_state.format_date_time(recent[i].utc_epoch, local, sizeof(local), true);
                         entry.append(",\"dateTime\":");
                         entry.string(local);
                     }
@@ -3225,7 +3264,7 @@ namespace webui
                 if (sample_epoch != 0 && s_state.format_date_time != nullptr)
                 {
                     char local[48];
-                    s_state.format_date_time(sample_epoch, local, sizeof(local));
+                    s_state.format_date_time(sample_epoch, local, sizeof(local), status.show_date_before_time);
                     entry.append(",\"dateTime\":");
                     entry.string(local);
                 }
@@ -3678,7 +3717,7 @@ namespace webui
             }
             else if (std::strcmp(line, "webui self-signed-certificate-reset") == 0)
             {
-                if (!s_open_for_business.load(std::memory_order_acquire) || s_state.status().utc_epoch == 0)
+                if (!s_startup_complete.load(std::memory_order_acquire) || s_state.status().utc_epoch == 0)
                 {
                     std::printf("\nA new self-signed certificate needs GNSS time. Wait until the device is Open for Business "
                                 "and synchronized, then try again.\n");
@@ -3881,6 +3920,79 @@ namespace webui
             return true;
         }
 
+        esp_netif_t *wanted_webui_ethernet(bool switch_closed, int64_t now, int64_t &identity_retry_at)
+        {
+            if (s_state.reboot_at.load() != 0 || s_state.storage_fault.load())
+                return nullptr;
+            esp_netif_t *const ethernet = s_state.ready_ethernet();
+            if (ethernet == nullptr)
+                return nullptr;
+
+            if (s_state.identity_pending && now >= identity_retry_at && s_state.status().utc_epoch != 0)
+            {
+                const RequestLock lock;
+                if (lock.acquired && !s_state.reload_certificate.load())
+                {
+                    if (create_builtin_identity())
+                    {
+                        if (s_state.record.settings.certificate_slot == 0)
+                            s_state.certificate_ready = load_certificate();
+                    }
+                    else
+                        identity_retry_at = now + 30 * second;
+                }
+            }
+
+            const auto mode = s_state.boot_settings.enabled;
+            const bool allow_access = mode == webui_enabled || (mode == webui_external_switch && switch_closed);
+            return allow_access && (!s_state.boot_settings.https_enabled || s_state.certificate_ready) ? ethernet : nullptr;
+        }
+
+        bool log_certificate_expiry()
+        {
+            if (s_state.boot_settings.enabled == webui_disabled || !s_state.boot_settings.https_enabled)
+                return true;
+            const RequestLock lock;
+            if (!lock.acquired || s_state.reload_certificate.load())
+                return false;
+            const bool self_signed = s_state.record.settings.certificate_slot == 0;
+            const char *const kind = self_signed ? "self-signed" : "uploaded";
+            const char *const renew = self_signed
+                                          ? "run 'webui self-signed-certificate-reset' on the serial console, then trust the new certificate"
+                                          : "upload a replacement certificate";
+            const std::time_t expiry = s_state.certificate_ready ? s_state.certificate.expiry_epoch : 0;
+            if (expiry <= 0)
+            {
+                ESP_LOGE(tag, "WebUI %s HTTPS certificate is not available; its expiry is unknown", kind);
+                return true;
+            }
+            std::tm utc{};
+            char expires[32] = "unknown";
+            if (gmtime_r(&expiry, &utc) != nullptr)
+                std::strftime(expires, sizeof(expires), "%Y-%m-%d %H:%M:%S UTC", &utc);
+            const std::time_t now = s_state.utc_now();
+            const long long days = (static_cast<long long>(expiry) - now) / (24 * 60 * 60);
+            switch (certificate_expiry(now, expiry))
+            {
+            case CertificateExpiry::normal:
+                ESP_LOGI(tag, "WebUI %s HTTPS certificate expires %s (in %lld days)", kind, expires, days);
+                break;
+            case CertificateExpiry::warning:
+                ESP_LOGW(tag, "WebUI %s HTTPS certificate expires %s (in %lld days); to renew it, %s", kind, expires, days, renew);
+                break;
+            case CertificateExpiry::urgent:
+                if (expiry <= now)
+                    ESP_LOGE(tag, "WebUI %s HTTPS certificate expired %s; to renew it, %s", kind, expires, renew);
+                else
+                    ESP_LOGE(tag, "WebUI %s HTTPS certificate expires %s (in %lld days); to renew it, %s", kind, expires, days, renew);
+                break;
+            case CertificateExpiry::unknown:
+                ESP_LOGW(tag, "WebUI %s HTTPS certificate expires %s; the current time is unavailable", kind, expires);
+                break;
+            }
+            return true;
+        }
+
         void supervise(void *)
         {
             if (!initialize())
@@ -3889,8 +4001,7 @@ namespace webui
                 vTaskDelete(nullptr);
                 return;
             }
-            s_supervising.store(true, std::memory_order_release);
-            bool service_settled = false;
+            bool expiry_logged = false;
             int64_t identity_retry_at = 0;
             Listeners listeners;
             ExternalSwitch external_switch(s_state.boot_settings.enabled == webui_external_switch ? s_state.external_switch_gpio : -1);
@@ -4005,29 +4116,9 @@ namespace webui
                     if (echoed)
                         std::fflush(stdout);
                 }
-                const bool open_for_business = s_open_for_business.load(std::memory_order_acquire);
-                if (open_for_business && s_state.identity_pending && now >= identity_retry_at && s_state.reboot_at.load() == 0)
-                {
-                    if (create_builtin_identity())
-                    {
-                        if (s_state.record.settings.certificate_slot == 0)
-                            s_state.certificate_ready = load_certificate();
-                    }
-                    else
-                        identity_retry_at = now + 30 * second;
-                }
-                if (open_for_business && !service_settled)
-                {
-                    service_settled = true;
-                    xSemaphoreGive(s_service_settled);
-                }
-                const auto mode = s_state.boot_settings.enabled;
-                const bool allow_access = mode == webui_enabled || (mode == webui_external_switch && external_switch.closed());
-                esp_netif_t *const wanted = allow_access && open_for_business && s_state.reboot_at.load() == 0 &&
-                                                    (!s_state.boot_settings.https_enabled || s_state.certificate_ready) &&
-                                                    !s_state.storage_fault.load()
-                                                ? s_state.ready_ethernet()
-                                                : nullptr;
+                esp_netif_t *const wanted = wanted_webui_ethernet(external_switch.closed(), now, identity_retry_at);
+                if (!expiry_logged && s_startup_complete.load(std::memory_order_acquire))
+                    expiry_logged = log_certificate_expiry();
                 if ((!wanted || s_state.stopping.load()) && listeners.active())
                 {
                     if (!stop(listeners))
@@ -4191,6 +4282,16 @@ namespace webui
             std::snprintf(out.data(), out.size(), "%s", lcdTopLineTitle);
     }
 
+    bool effective_lcd_centre_display()
+    {
+        return (s_display_format.load(std::memory_order_acquire) & 8) != 0;
+    }
+
+    bool effective_show_date_before_time()
+    {
+        return (s_display_format.load(std::memory_order_acquire) & 16) == 0;
+    }
+
     bool service_enabled(Service service)
     {
         switch (service)
@@ -4292,35 +4393,9 @@ namespace webui
         return read_boot_settings(defaults);
     }
 
-    void open_for_business()
+    void notify_startup_complete()
     {
-        if (s_open_for_business.exchange(true, std::memory_order_acq_rel))
-            return;
-        // Let the supervisor create a pending certificate so the expiry notice that follows can report it.
-        if (s_supervising.load(std::memory_order_acquire) && s_service_settled != nullptr &&
-            xSemaphoreTake(s_service_settled, pdMS_TO_TICKS(30000)) != pdTRUE)
-            ESP_LOGW(tag, "WebUI is still preparing its HTTPS certificate");
-    }
-
-    void log_startup_notices()
-    {
-        if (s_state.ready_ethernet == nullptr || s_state.boot_settings.enabled == webui_disabled)
-            return;
-        if (s_state.boot_settings.login_required && s_state.record.credential.bootstrap != 0)
-            ESP_LOGW(tag, "WebUI password is the default '%s'; change it at first sign-in.", default_password);
-    }
-
-    CertificateNotice certificate_notice()
-    {
-        CertificateNotice notice;
-        if (s_state.ready_ethernet == nullptr || s_state.boot_settings.enabled == webui_disabled ||
-            !s_state.boot_settings.https_enabled)
-            return notice;
-        notice.applicable = true;
-        notice.self_signed = s_state.record.settings.certificate_slot == 0;
-        if (s_state.certificate_ready && s_state.certificate.expiry_epoch > 0)
-            notice.expiry_epoch = s_state.certificate.expiry_epoch;
-        return notice;
+        s_startup_complete.store(true, std::memory_order_release);
     }
 
     bool external_switch_requested()
@@ -4330,7 +4405,7 @@ namespace webui
 
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
                std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
-               void (*format_date_time)(std::time_t, char *, size_t), uint32_t chip_revision,
+               void (*format_date_time)(std::time_t, char *, size_t, bool), uint32_t chip_revision,
                void (*controlled_restart)(const char *))
     {
         if (!configuration_ready)
@@ -4357,7 +4432,6 @@ namespace webui
         s_state.utc_now = utc_now;
         s_state.followers = followers;
         s_request_mutex = xSemaphoreCreateMutexStatic(&s_request_mutex_memory);
-        s_service_settled = xSemaphoreCreateBinaryStatic(&s_service_settled_memory);
         if (xTaskCreate(supervise, "webui_control", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS)
             ESP_LOGE(tag, "WebUI disabled: could not allocate control task");
     }

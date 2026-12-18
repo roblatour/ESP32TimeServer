@@ -204,12 +204,28 @@ namespace webui_access_test
     }
 
     std::string last_error;
+    bool last_gnss_time_error = false;
     esp_err_t error(httpd_req_t *request, const char *status, const char *message)
     {
         request->status = status;
         last_error = message;
+        last_gnss_time_error = false;
         return ESP_OK;
     }
+
+    esp_err_t gnss_time_error(httpd_req_t *request, const char *status, const char *message)
+    {
+        error(request, status, message);
+        last_gnss_time_error = true;
+        return ESP_OK;
+    }
+
+#ifdef _MSC_VER
+    std::tm *gmtime_r(const std::time_t *time, std::tm *utc)
+    {
+        return gmtime_s(utc, time) == 0 ? utc : nullptr;
+    }
+#endif
 
     esp_err_t reject_without_draining(httpd_req_t *request, const char *status, const char *message)
     {
@@ -1342,6 +1358,22 @@ namespace webui_access_test
         apply(Transport::https, live_form("&lcdTopLineTitle=" + encoded_title));
         webui_access_test::copy_lcd_title(title);
         assert(request.response == "{\"saved\":true}" && title.data() == title_before && s_mqtt_settings.generation == mqtt_generation);
+        apply(Transport::https, live_form("&lcdCentreDisplay=2"));
+        assert(request.status == "400 Bad Request" && !webui_access_test::effective_lcd_centre_display());
+        apply(Transport::https, live_form("&lcdCentreDisplay=1"));
+        assert(request.response == "{\"saved\":true}" && webui_access_test::effective_lcd_centre_display() &&
+               s_state.record.settings.lcd_centre_display == 1 && s_state.boot_settings.lcd_centre_display == 1 &&
+               !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
+        apply(Transport::https, live_form("&lcdCentreDisplay=0"));
+        assert(request.response == "{\"saved\":true}" && !webui_access_test::effective_lcd_centre_display());
+        apply(Transport::https, live_form("&lcdShowDateBeforeTime=2"));
+        assert(request.status == "400 Bad Request" && webui_access_test::effective_show_date_before_time());
+        apply(Transport::https, live_form("&lcdShowDateBeforeTime=0"));
+        assert(request.response == "{\"saved\":true}" && !webui_access_test::effective_show_date_before_time() &&
+               !s_state.record.settings.lcd_show_date_before_time && !s_state.boot_settings.lcd_show_date_before_time &&
+               !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
+        apply(Transport::https, live_form("&lcdShowDateBeforeTime=1"));
+        assert(request.response == "{\"saved\":true}" && webui_access_test::effective_show_date_before_time());
         for (const auto &field : timing_fields)
         {
             if (!load_shedding_field(field))
@@ -1644,9 +1676,9 @@ namespace webui_access_test
         status.utc_epoch = 10000;
         status.synchronized = true;
         std::snprintf(status.date_time, sizeof(status.date_time), "UTC 10000");
-        s_state.format_date_time = [](std::time_t utc, char *out, size_t size)
+        s_state.format_date_time = [](std::time_t utc, char *out, size_t size, bool date_first)
         {
-            std::snprintf(out, size, "UTC %lld", static_cast<long long>(utc));
+            std::snprintf(out, size, date_first ? "UTC %lld" : "%lld UTC", static_cast<long long>(utc));
         };
         mock_now = 100 * second;
         s_recent_requests.clear();
@@ -1675,7 +1707,7 @@ namespace webui_access_test
         };
         httpd_req_t request;
         assert(live_response(&request) == ESP_OK);
-        assert(request.response.find("\"dateTime\":\"UTC 10000\"") != std::string::npos);
+        assert(request.response.find("\"dateTime\":\"UTC 10000\",\"showDateBeforeTime\":true") != std::string::npos);
         assert(request.response.find("\"gnssInitiallySynchronized\":false,\"ppsInitiallyDisciplined\":false") != std::string::npos);
         status.gnss_initially_synchronized = true;
         status.pps_initially_disciplined = true;
@@ -1688,9 +1720,14 @@ namespace webui_access_test
         // A different polling phase used to move the same event back by one second.
         mock_now += second / 2;
         status.utc_epoch = 10002;
+        status.show_date_before_time = false;
+        std::snprintf(status.date_time, sizeof(status.date_time), "12:34:56 2026-12-17");
         request = {};
         assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"dateTime\":\"12:34:56 2026-12-17\",\"showDateBeforeTime\":false") != std::string::npos);
         assert(request.response.find("\"sampleUs\":100000000,\"stratum\":1,\"dateTime\":\"UTC 10000\"") != std::string::npos);
+        assert(request.response.find("\"sampleUs\":93000000,\"synchronized\":true,\"dateTime\":\"9993 UTC\"") != std::string::npos);
+        assert(request.response.find("\"sampleUs\":99500000,\"synchronized\":false,\"dateTime\":\"9999 UTC\"") != std::string::npos);
         assert(request.response.find("\"gnssInitiallySynchronized\":true,\"ppsInitiallyDisciplined\":true") != std::string::npos);
         assert(s_recent_requests.newest(1).utc_epoch == 10000);
         status.utc_epoch = 0;
@@ -1698,8 +1735,8 @@ namespace webui_access_test
         status.synchronized = false;
         request = {};
         assert(live_response(&request) == ESP_OK);
-        assert(request.response.find("\"dateTime\":\"UTC 9999\"") == std::string::npos);
-        assert(request.response.find("\"dateTime\":\"UTC 9993\"") != std::string::npos);
+        assert(request.response.find("\"sampleUs\":99500000,\"synchronized\":false,\"dateTime\":") == std::string::npos);
+        assert(request.response.find("\"sampleUs\":93000000,\"synchronized\":true,\"dateTime\":\"9993 UTC\"") != std::string::npos);
         s_state.format_date_time = nullptr;
         s_recent_requests.clear();
         s_state.history.clear();
@@ -1712,8 +1749,9 @@ namespace webui_access_test
         s_state.record.settings.ntp_count = 3;
         s_state.current_status = {};
         s_state.current_status.utc_epoch = 20000;
-        s_state.format_date_time = [](std::time_t utc, char *out, size_t size)
+        s_state.format_date_time = [](std::time_t utc, char *out, size_t size, bool date_first)
         {
+            assert(date_first);
             std::snprintf(out, size, "UTC %lld", static_cast<long long>(utc));
         };
         s_collect_rate = true;
@@ -1790,10 +1828,26 @@ namespace webui_access_test
             assert(change_certificate(&request, Transport::https) == ESP_OK);
         };
         const std::string upload = "upload\nmock-authorization\n5\nchainmock-private-key";
+        const auto initial_status = s_state.current_status;
+        s_state.current_status.utc_epoch = 0;
+        submit(upload);
+        assert(request.status == "503 Service Unavailable" && last_gnss_time_error && staged_slot.empty() && commits == baseline);
+        s_state.current_status.utc_epoch = 1'800'000'000;
         identity_valid = false;
         submit(upload);
-        assert(request.status == "400 Bad Request" && staged_slot.empty());
+        assert(request.status == "400 Bad Request" && !last_gnss_time_error && staged_slot.empty());
         identity_valid = true;
+        // GNSS time outside the chain's validity period rejects the import with a dialog-reported reason.
+        identity_period = CertificatePeriod::not_yet_valid;
+        submit(upload);
+        assert(request.status == "400 Bad Request" && last_gnss_time_error && staged_slot.empty() && commits == baseline);
+        assert(last_error == "Certificate not imported: the current GNSS date and time (2027-01-15 08:00 UTC) is before its "
+                             "validity period (2027-01-01 UTC to 2028-01-01 UTC).");
+        identity_period = CertificatePeriod::expired;
+        submit(upload);
+        assert(request.status == "400 Bad Request" && last_gnss_time_error && staged_slot.empty());
+        assert(last_error.find(") is after its validity period") != std::string::npos);
+        identity_period = CertificatePeriod::valid;
         stage_ok = false;
         submit(upload);
         assert(request.status == "500 Internal Server Error" && staged_slot.empty());
@@ -1823,7 +1877,6 @@ namespace webui_access_test
         const auto reset_baseline = commits;
         const Record saved_record = s_state.record;
         const Settings saved_boot = s_state.boot_settings;
-        const auto saved_status = s_state.current_status;
         s_state.reload_certificate.store(false);
         s_state.record.settings.http_enabled = s_state.boot_settings.http_enabled = 0;
         s_state.record.settings.https_enabled = s_state.boot_settings.https_enabled = 1;
@@ -1839,10 +1892,12 @@ namespace webui_access_test
         };
         s_state.current_status.utc_epoch = 0;
         reset_rejected("503 Service Unavailable");
+        assert(last_gnss_time_error);
         s_state.current_status.utc_epoch = 1'800'000'000;
-        s_open_for_business.store(false);
+        s_startup_complete.store(false);
         reset_rejected("503 Service Unavailable");
-        s_open_for_business.store(true);
+        assert(!last_gnss_time_error);
+        s_startup_complete.store(true);
         save_identity_ok = false;
         reset_rejected("500 Internal Server Error");
         save_identity_ok = true;
@@ -1874,14 +1929,76 @@ namespace webui_access_test
         s_state.reload_certificate.store(false);
         s_state.record = saved_record;
         s_state.boot_settings = saved_boot;
-        s_state.current_status = saved_status;
+        s_state.current_status = initial_status;
         std::puts("PASS: WebUI self-signed reset needs GNSS time and the self-signed identity, stages a new identity, enables HTTP and signs out");
+    }
+
+    void test_startup_access()
+    {
+        static esp_netif_t ethernet{};
+        static bool network_ready = false;
+        s_state.ready_ethernet = [] { return network_ready ? &ethernet : nullptr; };
+        const auto boot = s_state.boot_settings;
+        const auto status = s_state.current_status;
+        const auto identity = s_state.identity;
+        const unsigned baseline_saves = identity_saves;
+        s_startup_complete.store(false);
+        s_state.boot_settings.enabled = webui_enabled;
+        s_state.boot_settings.https_enabled = 1;
+        s_state.boot_settings.http_enabled = 1;
+        s_state.current_status = {};
+        s_state.identity_pending = true;
+        s_state.certificate_ready = false;
+        int64_t retry_at = 0;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr);
+        s_state.current_status.utc_epoch = 1'800'000'000;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && identity_saves == baseline_saves);
+        s_state.current_status.utc_epoch = 0;
+        network_ready = true;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && retry_at == 0);
+        s_state.current_status.utc_epoch = 1'800'000'000;
+        save_identity_ok = false;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && retry_at == 31 * second);
+        save_identity_ok = true;
+        assert(wanted_webui_ethernet(false, retry_at - 1, retry_at) == nullptr && identity_saves == baseline_saves);
+        assert(wanted_webui_ethernet(false, retry_at, retry_at) == &ethernet && identity_saves == baseline_saves + 1);
+        assert(s_state.certificate_ready && !s_state.identity_pending);
+
+        s_state.current_status.utc_epoch = 0;
+        assert(wanted_webui_ethernet(false, second, retry_at) == &ethernet);
+        s_state.identity_pending = true;
+        s_state.record.settings.certificate_slot = 1;
+        assert(wanted_webui_ethernet(false, second, retry_at) == &ethernet && identity_saves == baseline_saves + 1);
+        network_ready = false;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr);
+        network_ready = true;
+        s_state.boot_settings.enabled = webui_external_switch;
+        assert(wanted_webui_ethernet(false, second, retry_at) == nullptr);
+        assert(wanted_webui_ethernet(true, second, retry_at) == &ethernet);
+        s_state.storage_fault.store(true);
+        assert(wanted_webui_ethernet(true, second, retry_at) == nullptr);
+        s_state.storage_fault.store(false);
+        s_state.certificate_ready = false;
+        assert(wanted_webui_ethernet(true, second, retry_at) == nullptr);
+        s_state.boot_settings.https_enabled = 0;
+        assert(wanted_webui_ethernet(true, second, retry_at) == &ethernet);
+
+        s_state.boot_settings = boot;
+        s_state.current_status = status;
+        s_state.identity = identity;
+        s_state.identity_pending = false;
+        s_state.record.settings.certificate_slot = 0;
+        s_state.ready_ethernet = nullptr;
+        s_startup_complete.store(true);
+        std::puts("PASS: WebUI startup waits for Ethernet and, only when needed, GNSS time to provision HTTPS, not for PPS discipline");
     }
 }
 
 namespace webui
 {
     int32_t last_ntp_rate() { return -1; }
+    bool show_date_before_time = true;
+    bool effective_show_date_before_time() { return show_date_before_time; }
     bool service_enabled(Service service)
     {
         return (webui_access_test::s_state.boot_settings.services & service) != 0;
@@ -2026,6 +2143,17 @@ namespace webui_status_test
         status = webui_status();
         assert(status.gnss_initially_synchronized && !status.pps_initially_disciplined);
         assert(!status.synchronized && status.utc_epoch == mock_utc && status.date_time[0] != '\0');
+        assert(status.show_date_before_time && std::string(status.date_time) == "1800000000 12:34:56");
+        webui::show_date_before_time = false;
+        const bool previous_lcd_enabled = lcdEnabled;
+        for (const bool enabled : {false, true})
+        {
+            lcdEnabled = enabled;
+            status = webui_status();
+            assert(!status.show_date_before_time && std::string(status.date_time) == "12:34:56 1800000000");
+        }
+        lcdEnabled = previous_lcd_enabled;
+        webui::show_date_before_time = true;
         s_time_has_been_set = true;
         s_open_for_business_message_written = true;
         for (const auto timing : {ntp_reply_status_t{1, false}, ntp_reply_status_t{16, true},
@@ -2055,6 +2183,7 @@ int main()
     webui_access_test::test_settings_updates();
     webui_access_test::test_assigned_addresses();
     webui_access_test::test_certificate_updates();
+    webui_access_test::test_startup_access();
     webui_access_test::test_certificate_expiry();
     webui_access_test::test_history_samples();
     webui_access_test::test_history_minute_alignment();
@@ -2113,7 +2242,7 @@ int main()
     assert(loaded.settings == stored.settings && loaded.credential.hash == stored.credential.hash);
     // The published schema 1 layout: these IDs are on-flash values and must never be renumbered.
     std::vector<uint8_t> layout;
-    constexpr std::pair<int, int> blocks[] = {{1, 16}, {32, 37}, {48, 54}, {64, 66}, {72, 109}, {136, 138}, {160, 164}};
+    constexpr std::pair<int, int> blocks[] = {{1, 18}, {32, 37}, {48, 54}, {64, 66}, {72, 109}, {136, 138}, {160, 164}};
     for (const auto [first, last] : blocks)
         for (int id = first; id <= last; ++id)
             layout.push_back(static_cast<uint8_t>(id));
@@ -2126,7 +2255,7 @@ int main()
     for (const auto id : stored_field_ids)
     {
         const auto missing = without_tlv(encoded, id);
-        if (optional_legacy_timing_id(id))
+        if (optional_legacy_field_id(id))
             assert(decode(missing.data(), missing.size(), defaults, loaded) == DecodeResult::ok);
         else
             assert(decode(missing.data(), missing.size(), defaults, loaded) == DecodeResult::corrupt);
@@ -2138,6 +2267,19 @@ int main()
            loaded.settings.timing.rgb_led_brightness_percent == defaults.timing.rgb_led_brightness_percent &&
            loaded.settings.timing.button_restart_hold_seconds == defaults.timing.button_restart_hold_seconds &&
            loaded.settings.timing.button_uptime_display_seconds == defaults.timing.button_uptime_display_seconds);
+    auto centred_defaults = defaults;
+    centred_defaults.lcd_centre_display = 1;
+    const auto legacy_lcd = without_tlv(encoded, 17);
+    assert(decode(legacy_lcd.data(), legacy_lcd.size(), centred_defaults, loaded) == DecodeResult::ok &&
+           loaded.settings.lcd_centre_display == 1);
+    assert(decode(encoded.data(), encoded.size(), centred_defaults, loaded) == DecodeResult::ok &&
+           loaded.settings.lcd_centre_display == stored.settings.lcd_centre_display);
+    const auto legacy_order = without_tlv(encoded, 18);
+    assert(decode(legacy_order.data(), legacy_order.size(), defaults, loaded) == DecodeResult::ok &&
+           loaded.settings.lcd_show_date_before_time);
+    const auto time_first = append_tlv(legacy_order, 18, 0);
+    assert(decode(time_first.data(), time_first.size(), defaults, loaded) == DecodeResult::ok &&
+           !loaded.settings.lcd_show_date_before_time);
     // Build-only timing values are never stored.
     for (const auto &field : timing_fields)
         assert((field.tlv == 0) == (field.value == &TimingSettings::ntp_dispersion_ppm ||

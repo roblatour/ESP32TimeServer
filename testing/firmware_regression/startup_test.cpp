@@ -113,8 +113,6 @@ static bool wait_for_pps_capture_event(PpsCaptureEvent *event, uint32_t)
     return true;
 }
 
-static void log_webui_certificate_expiry() {}
-
 #include "startup_under_test.h"
 
 int main()

@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.3.1
+// ESP32 Time Server v4.2.4
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -49,7 +49,6 @@
 #endif
 #include "custom/native_ote.h"
 #include "custom/webui/webui.h"
-#include "custom/webui/identity.h"
 #include "custom/webui/timing_settings.h"
 #include "custom/webui/network_settings.h"
 #include "custom/webui/secret_settings.h"
@@ -1577,10 +1576,15 @@ static void init_lcd_descriptor()
 }
 #endif
 
-static void display_line(uint8_t row, const char *text)
+static void write_lcd_line(uint8_t row, const char *text)
 {
     if (!lcdEnabled)
         return;
+    if (row >= lcdRows)
+    {
+        ESP_LOGE(TAG, "Invalid LCD row %u for %d rows", row, lcdRows);
+        return;
+    }
 
     // LCD rows once displayed are cached and only updated when changed
 
@@ -1610,7 +1614,7 @@ static void display_line(uint8_t row, const char *text)
     if (s_lcd_mutex != nullptr)
         xSemaphoreTake(s_lcd_mutex, portMAX_DELAY);
 
-    if (row < lcdRows && s_lcd_line_cached[row] && strcmp(s_lcd_last_lines[row], padded) == 0)
+    if (s_lcd_line_cached[row] && strcmp(s_lcd_last_lines[row], padded) == 0)
     {
         if (s_lcd_mutex != nullptr)
             xSemaphoreGive(s_lcd_mutex);
@@ -1645,7 +1649,7 @@ static void display_line(uint8_t row, const char *text)
             ESP_LOGE(TAG, "hd44780_puts failed: %s", esp_err_to_name(err));
         }
     }
-    else if (row < lcdRows)
+    else
     {
         memcpy(s_lcd_last_lines[row], padded, sizeof(s_lcd_last_lines[row]));
         s_lcd_line_cached[row] = true;
@@ -1653,6 +1657,51 @@ static void display_line(uint8_t row, const char *text)
 
     if (s_lcd_mutex != nullptr)
         xSemaphoreGive(s_lcd_mutex);
+}
+
+static void display_lcd_text(uint8_t row, const char *text, bool centre, const char *indicator = nullptr)
+{
+    char line[lcdColumns + 1];
+    memset(line, ' ', lcdColumns);
+    line[lcdColumns] = '\0';
+    constexpr size_t indicator_column = lcdRows == 2 ? lcdColumns - 3 : 17;
+    const size_t text_limit = indicator == nullptr ? lcdColumns : std::min<size_t>(lcdColumns, indicator_column);
+    if (text != nullptr)
+    {
+        if (centre)
+            while (*text == ' ')
+                ++text;
+        size_t length = strlen(text);
+        if (centre)
+            while (length > 0 && text[length - 1] == ' ')
+                --length;
+        if (length > text_limit)
+            length = text_limit;
+        const size_t left = centre ? std::min((lcdColumns - length) / 2, text_limit - length) : 0;
+        memcpy(line + left, text, length);
+    }
+    if constexpr (indicator_column < lcdColumns)
+        if (indicator != nullptr)
+            memcpy(line + indicator_column, indicator, std::min<size_t>(3, lcdColumns - indicator_column));
+    write_lcd_line(row, line);
+}
+
+static void display_line(uint8_t row, const char *text, bool ote = false)
+{
+    const bool running = s_open_for_business_message_written.load(std::memory_order_acquire);
+    if constexpr (lcdRows == 2)
+    {
+        // Startup and OTE use the same logical status rows as the four-row display.
+        if ((!running || ote) && (row == 1 || row == 2))
+            display_lcd_text(static_cast<uint8_t>(row - 1), text, false, row == 1 ? "   " : nullptr);
+    }
+    else
+    {
+        if (row != 0 && running && webui::effective_lcd_centre_display())
+            display_lcd_text(row, text, true);
+        else
+            write_lcd_line(row, text);
+    }
 }
 
 static esp_err_t lcd_try_device_address(uint8_t address)
@@ -1763,8 +1812,19 @@ static esp_err_t setup_lcd()
     return ESP_OK;
 }
 
+static size_t lcd_ipv6_split(const char *address, size_t length)
+{
+    size_t split = length / 2;
+    while (split > 0 && address[split] != ':')
+        --split;
+    return split;
+}
+
 static void display_selected_ip_address(int seconds)
 {
+    if constexpr (lcdRows == 2)
+        return;
+
     const auto PreferIPvX = webui::effective_ip_mode();
     if (PreferIPvX == 9)
     {
@@ -1845,9 +1905,7 @@ static void display_selected_ip_address(int seconds)
             }
             else
             {
-                size_t half_len = total_len / 2;
-                while (half_len > 0 && addresses.ipv6[half_len] != ':')
-                    half_len--;
+                const size_t half_len = lcd_ipv6_split(addresses.ipv6, total_len);
 
                 size_t remainder_len = total_len - half_len;
                 strncpy(ipv6_part1, addresses.ipv6, half_len);
@@ -10785,9 +10843,9 @@ static bool render_ote_display()
     {
         char progress_line[lcdColumns + 1];
         snprintf(progress_line, sizeof(progress_line), "%d%% complete", OTE_progress_percent < 0 ? 0 : OTE_progress_percent);
-        display_line(1, "OTE update started");
-        display_line(2, progress_line);
-        display_line(3, "Uploading firmware");
+        display_line(1, "OTE update started", true);
+        display_line(2, progress_line, true);
+        display_line(3, "Uploading firmware", true);
         return true;
     }
 
@@ -10799,9 +10857,9 @@ static bool render_ote_display()
         char time_remaining[21];
         snprintf(time_remaining, sizeof(time_remaining), "Restarting in %d secs", display_seconds_remaining);
 
-        display_line(1, "OTE successful");
-        display_line(2, "100% complete");
-        display_line(3, time_remaining);
+        display_line(1, "OTE successful", true);
+        display_line(2, "100% complete", true);
+        display_line(3, time_remaining, true);
 
         return true;
     }
@@ -10810,9 +10868,9 @@ static bool render_ote_display()
     char time_remaining[21];
     snprintf(time_remaining, sizeof(time_remaining), "Resuming in %d secs", display_seconds_remaining);
 
-    display_line(1, "OTE failed");
-    display_line(2, ote_error_reason[0] == '\0' ? "Unknown reason" : ote_error_reason);
-    display_line(3, time_remaining);
+    display_line(1, "OTE failed", true);
+    display_line(2, ote_error_reason[0] == '\0' ? "Unknown reason" : ote_error_reason, true);
+    display_line(3, time_remaining, true);
 
     return true;
 }
@@ -12104,17 +12162,136 @@ static void update_RGB_LED()
     control_RGB_LED(Colour, enabled);
 }
 
+static const char *lcd_alert_indicator(int status)
+{
+    static constexpr const char *alerts[] = {
+        nullptr, "[1]", "[2]", "[3]", "[4]", "[5]", "[6]", "[7]", "[8]", "[9]",
+        nullptr, "[M]", "[+]", "[I]", "[T]", "[H]", "[Q]", "[q]"};
+    if (status == 98)
+        return " * ";
+    return status >= 0 && status < static_cast<int>(std::size(alerts)) ? alerts[status] : nullptr;
+}
+
+enum class lcd_button_page_t
+{
+    clock,
+    uptime,
+    ipv4,
+    ipv6
+};
+
+struct lcd_button_display_t
+{
+    lcd_button_page_t page = lcd_button_page_t::clock;
+    int64_t deadline_us = 0;
+    int64_t duration_us = 0;
+
+    void start(int64_t now_us, uint32_t seconds)
+    {
+        duration_us = seconds * 1000000LL;
+        page = seconds == 0 ? lcd_button_page_t::clock : lcd_button_page_t::uptime;
+        deadline_us = now_us + duration_us;
+    }
+
+    bool expired(int64_t now_us) const
+    {
+        return page != lcd_button_page_t::clock && now_us >= deadline_us;
+    }
+
+    void advance(int64_t now_us, bool has_ipv4, bool has_ipv6)
+    {
+        if (!expired(now_us))
+            return;
+        if (page == lcd_button_page_t::uptime && has_ipv4)
+            page = lcd_button_page_t::ipv4;
+        else if (page != lcd_button_page_t::ipv6 && has_ipv6)
+            page = lcd_button_page_t::ipv6;
+        else
+            page = lcd_button_page_t::clock;
+        deadline_us = now_us + duration_us;
+    }
+};
+
+static void display_lcd_uptime(bool centre)
+{
+    char uptime[lcdColumns + 1];
+    get_uptime(uptime, sizeof(uptime));
+    if constexpr (lcdRows == 2)
+    {
+        display_lcd_text(0, uptime, true);
+        write_lcd_line(1, " days hrs:mins:secs");
+    }
+    else
+    {
+        display_lcd_text(1, "uptime is", centre);
+        display_lcd_text(2, uptime, true);
+        display_lcd_text(3, " days hrs:mins:secs", centre);
+    }
+}
+
+static bool display_lcd_button_page(lcd_button_display_t &display, int64_t now_us)
+{
+    if (display.page == lcd_button_page_t::clock)
+        return false;
+    if (display.page == lcd_button_page_t::uptime && !display.expired(now_us))
+    {
+        display_lcd_uptime(false);
+        return true;
+    }
+
+    const auto mode = webui::effective_ip_mode();
+    const auto addresses = mode == 8 || mode == 9 ? network_address_snapshot_t{} : get_network_address_snapshot();
+    display.advance(now_us, addresses.ipv4[0] != '\0', addresses.ipv6[0] != '\0');
+    switch (display.page)
+    {
+    case lcd_button_page_t::ipv4:
+        write_lcd_line(0, addresses.ipv4);
+        write_lcd_line(1, "");
+        return true;
+    case lcd_button_page_t::ipv6:
+    {
+        const size_t length = strlen(addresses.ipv6);
+        size_t split = lcd_ipv6_split(addresses.ipv6, length);
+        if (length - split > lcdColumns)
+            split = lcdColumns;
+        char first[lcdColumns + 1]{};
+        memcpy(first, addresses.ipv6, split);
+        write_lcd_line(0, first);
+        write_lcd_line(1, addresses.ipv6 + split);
+        return true;
+    }
+    case lcd_button_page_t::clock:
+    case lcd_button_page_t::uptime:
+        return false;
+    }
+    return false;
+}
+
+static void display_lcd_clock(const char *date, const char *time, bool centre, const char *indicator, bool date_first)
+{
+    const char *first = date_first ? date : time;
+    const char *second = date_first ? time : date;
+    if constexpr (lcdRows == 2)
+    {
+        display_lcd_text(0, first, centre, indicator == nullptr && date_first ? "   " : indicator);
+        display_lcd_text(1, second, centre);
+    }
+    else
+    {
+        display_lcd_text(1, first, centre);
+        display_lcd_text(2, second, centre);
+    }
+}
+
 static void update_LED_LCD_Button_task(void *parameter)
 
 {
     if (lcdEnabled)
     {
-        std::array<char, 18> lcd_title_buffer{};
-        webui::copy_lcd_title(lcd_title_buffer);
-        const char *const lcd_title = lcd_title_buffer.data();
-        int previous_top_line_message = -1;
         int previous_second = -1;
         int display_uptime_seconds_counter = 0;
+        lcd_button_display_t button_display;
+        bool button_was_down = false;
 
         for (;;)
         {
@@ -12132,146 +12309,61 @@ static void update_LED_LCD_Button_task(void *parameter)
             struct tm utc_tm{};
             gmtime_r(&now_utc, &utc_tm);
 
-            if (utc_tm.tm_sec != previous_second)
+            const bool new_second = utc_tm.tm_sec != previous_second;
+            bool button_pressed = false;
+            if constexpr (lcdRows == 2)
+            {
+                const bool button_down = check_uptime_request();
+                button_pressed = button_down && !button_was_down;
+                button_was_down = button_down;
+            }
+            const int64_t now_us = lcdRows == 2 ? esp_timer_get_time() : 0;
+            if (new_second || button_pressed || button_display.expired(now_us))
             {
                 previous_second = utc_tm.tm_sec;
+                const bool running = s_open_for_business_message_written.load(std::memory_order_acquire);
+                const bool centre = running && webui::effective_lcd_centre_display();
 
-                if (uptimeRestartButtonEnabled)
+                if constexpr (lcdRows == 2)
                 {
-                    if (check_uptime_request())
-                        display_uptime_seconds_counter = static_cast<int>(webuiButtonUptimeDisplaySeconds.load(std::memory_order_acquire));
+                    if (button_pressed && running)
+                        button_display.start(now_us, webuiButtonUptimeDisplaySeconds.load(std::memory_order_acquire));
                 }
+                else if (uptimeRestartButtonEnabled && check_uptime_request())
+                    display_uptime_seconds_counter = static_cast<int>(webuiButtonUptimeDisplaySeconds.load(std::memory_order_acquire));
 
-                int required_top_line_message;
-
-                if (s_open_for_business_message_written.load(std::memory_order_acquire))
-                    required_top_line_message = get_required_top_line_message();
-                else
-                    required_top_line_message = 0;
-
-                /*
-
-                |  Code   | Top Line             | RGB LED         | Meaning                                                            |
-                |-------- | -------------------- | --------------- | ------------------------------------------------------------------ |
-                |   n/a   | ESP32 Time Server    | Blue            | The server is in startup mode                                      |
-                |   n/a   | ESP32 Time Server    | Blue flashing   | The server is almost ready, but needs to complete PPS disciplining |
-                |   n/a   | ESP32 Time Server    | Cyan flashing   | The server is almost ready, but needs a network connection         |
-                |         |                      |                 |                                                                    |
-                |    0    | ESP32 Time Server    | Green           | The server is operating normally                                   |
-                |    3    | ESP32 Time Server[3] | Green flashing  | There are queued MQTT items                                        |
-                |    5    | ESP32 Time Server[5] | Yellow          | PPS missing                                                        |
-                |    6    | ESP32 Time Server[6] | Yellow          | GNSS missing or invalid                                            |
-                |    7    | ESP32 Time Server[7] | Yellow          | GNSS sync stale                                                    |
-                |    8    | ESP32 Time Server[8] | Yellow          | GNSS has lost its satellite lock                                   |
-                |   11    | ESP32 Time Server[M] | Red flashing    | Not connected to the MQTT broker                                   |
-                |    9    | ESP32 Time Server[9] | Red             | Communication failure with the GNSS receiver                       |
-                |    1    | ESP32 Time Server[1] | Red             | Ethernet not connected                                             |
-                |    2    | ESP32 Time Server[2] | Red             | MQTT setup failed                                                  |
-                |   14    | ESP32 Time Server[T] | Red             | Transport layer stalled                                            |
-                |    4    | ESP32 Time Server[4] | Red             | Sanity check mismatch                                              |
-                |         |                      |                 |                                                                    |
-                |   13    | ESP32 Time Server[I] | Orange          | No usable IP address                                               |
-                |   12    | ESP32 Time Server[+] | Orange flashing | Load shedding active                                               |
-                |   16    | ESP32 Time Server[Q] | Teal            | TF queue failed; RAM fallback active                               |
-                |   17    | ESP32 Time Server[q] | Teal flashing   | TF queue failed; RAM fallback allocation failed                    |
-                |   98    | ESP32 Time Server[*] | White           | The server is setting its time                                     |
-                |   99    | ESP32 Time Server's  | Pink            | The button is being pressed                                        |
-
-
-                During NTP or PTP PPS holdover (see the holdover durations in ESP32TimeServerSettings.h), code 15 displays ESP32 Time Server[H] and flashes yellow.
-
-                The above chart can be found in the folder: misc/status_indicators.md
-
-                */
-
-                if (display_uptime_seconds_counter > 0)
-                    required_top_line_message = 99;
-
-                // The title is live: redraw the top line when the WebUI changes it
-                std::array<char, 18> latest_title{};
-                webui::copy_lcd_title(latest_title);
-                if (latest_title != lcd_title_buffer)
+                const char *indicator = lcd_alert_indicator(running ? get_required_top_line_message() : 0);
+                bool button_page;
+                if constexpr (lcdRows == 2)
                 {
-                    lcd_title_buffer = latest_title;
-                    previous_top_line_message = -1;
-                }
-
-                // Update top line only if it has changed
-                if (required_top_line_message != previous_top_line_message)
-                {
-                    char top_line_message[21]; // 20 chars + null
-                    snprintf(top_line_message, sizeof(top_line_message), "%-20s", lcd_title);
-
-                    if (required_top_line_message == 16 || required_top_line_message == 17)
-                    {
-                        memcpy(top_line_message + 17, required_top_line_message == 16 ? "[Q]" : "[q]", 3);
-                    }
-                    else if (required_top_line_message == 15)
-                    {
-                        memcpy(top_line_message + 17, "[H]", 3);
-                    }
-                    else if (required_top_line_message == 98)
-                    {
-                        top_line_message[18] = '*';
-                    }
-                    else if (required_top_line_message > 0 && required_top_line_message < 10)
-                    {
-                        top_line_message[17] = '[';
-                        top_line_message[18] = '0' + required_top_line_message;
-                        top_line_message[19] = ']';
-                    }
-                    else if (required_top_line_message == 99)
-                    {
-                        // when button pushed: "ESP32 Time Server's"
-                        memcpy(top_line_message + strlen(lcd_title), "'s", 2);
-                    }
-                    else if (required_top_line_message >= 11 && required_top_line_message <= 14)
-                    {
-                        top_line_message[17] = '[';
-                        top_line_message[18] = required_top_line_message == 11   ? 'M'
-                                               : required_top_line_message == 12 ? '+'
-                                               : required_top_line_message == 13 ? 'I'
-                                                                                 : 'T';
-                        top_line_message[19] = ']';
-                    }
-
-                    top_line_message[20] = '\0';
-
-                    display_line(0, top_line_message);
-                    previous_top_line_message = required_top_line_message;
-                }
-
-                if (display_uptime_seconds_counter > 0)
-                {
-                    char uptime_buffer[lcdColumns + 1];
-                    char centered[lcdColumns + 1];
-                    memset(centered, ' ', lcdColumns);
-                    centered[lcdColumns] = '\0';
-
-                    get_uptime(uptime_buffer, sizeof(uptime_buffer));
-                    size_t uptime_len = strlen(uptime_buffer);
-                    int left_pad = static_cast<int>((lcdColumns - uptime_len) / 2);
-                    if (left_pad < 0)
-                        left_pad = 0;
-                    if (uptime_len > lcdColumns)
-                        uptime_len = lcdColumns;
-
-                    memcpy(centered + left_pad, uptime_buffer, uptime_len);
-
-                    display_line(1, "uptime is");
-                    display_line(2, centered);
-                    display_line(3, " days hrs:mins:secs");
-                    display_uptime_seconds_counter--;
+                    button_page = display_lcd_button_page(button_display, now_us);
                 }
                 else
+                {
+                    std::array<char, 18> title{};
+                    webui::copy_lcd_title(title);
+                    button_page = display_uptime_seconds_counter > 0;
+                    if (button_page)
+                    {
+                        char uptime_title[20];
+                        snprintf(uptime_title, sizeof(uptime_title), "%s's", title.data());
+                        display_lcd_text(0, uptime_title, centre);
+                        display_lcd_uptime(centre);
+                        --display_uptime_seconds_counter;
+                    }
+                    else
+                        display_lcd_text(0, title.data(), centre, indicator);
+                }
+
+                if (!button_page)
                 {
                     if (s_time_has_been_set.load(std::memory_order_acquire))
                     {
                         char date_line[16];
                         char time_line[24];
                         format_local_date_time(now_utc, date_line, sizeof(date_line), time_line, sizeof(time_line));
-                        display_line(1, date_line);
-                        display_line(2, time_line);
+                        display_lcd_clock(date_line, time_line, centre, indicator,
+                                          !running || webui::effective_show_date_before_time());
                     }
                     display_selected_ip_address(utc_tm.tm_sec);
                 }
@@ -12418,47 +12510,6 @@ void perform_health_check()
 #endif
 }
 
-// Always written, regardless of debugEnabled, so an approaching expiry is not missed.
-static void log_webui_certificate_expiry()
-{
-    const webui::CertificateNotice notice = webui::certificate_notice();
-    if (!notice.applicable)
-        return;
-    const char *const kind = notice.self_signed ? "self-signed" : "uploaded";
-    const char *const renew = notice.self_signed
-                                  ? "run 'webui self-signed-certificate-reset' on the serial console, then trust the new certificate"
-                                  : "upload a replacement certificate";
-    if (notice.expiry_epoch <= 0)
-    {
-        ESP_LOGE(TAG, "WebUI %s HTTPS certificate is not available; its expiry is unknown", kind);
-        return;
-    }
-    std::tm utc{};
-    char expires[32] = "unknown";
-    if (gmtime_r(&notice.expiry_epoch, &utc) != nullptr)
-        std::strftime(expires, sizeof(expires), "%Y-%m-%d %H:%M:%S UTC", &utc);
-    const std::time_t now = utc_now();
-    const long long days = (static_cast<long long>(notice.expiry_epoch) - now) / (24 * 60 * 60);
-    switch (webui::certificate_expiry(now, notice.expiry_epoch))
-    {
-    case webui::CertificateExpiry::normal:
-        ESP_LOGI(TAG, "WebUI %s HTTPS certificate expires %s (in %lld days)", kind, expires, days);
-        break;
-    case webui::CertificateExpiry::warning:
-        ESP_LOGW(TAG, "WebUI %s HTTPS certificate expires %s (in %lld days); to renew it, %s", kind, expires, days, renew);
-        break;
-    case webui::CertificateExpiry::urgent:
-        if (notice.expiry_epoch <= now)
-            ESP_LOGE(TAG, "WebUI %s HTTPS certificate expired %s; to renew it, %s", kind, expires, renew);
-        else
-            ESP_LOGE(TAG, "WebUI %s HTTPS certificate expires %s (in %lld days); to renew it, %s", kind, expires, days, renew);
-        break;
-    case webui::CertificateExpiry::unknown:
-        ESP_LOGW(TAG, "WebUI %s HTTPS certificate expires %s; the current time is unavailable", kind, expires);
-        break;
-    }
-}
-
 void write_open_for_business_messages_to_the_console()
 {
 
@@ -12531,10 +12582,6 @@ void write_open_for_business_messages_to_the_console()
     }
 
     // Note: 'Open for business' message is purposefully not guarded by a DEBUG_ENABLE check - it should always be written to the console.
-    webui::open_for_business(); // opens WebUI access and creates a pending self-signed certificate from GNSS time
-    webui::log_startup_notices();
-    log_webui_certificate_expiry();
-
     char s_open_for_business_date_and_time[25] = "";
     format_time_to_ISO8601(utc_now(), s_open_for_business_date_and_time, sizeof(s_open_for_business_date_and_time));
     ESP_LOGI(TAG, " ");
@@ -12544,6 +12591,7 @@ void write_open_for_business_messages_to_the_console()
     ESP_LOGI(TAG, " ");
 
     s_open_for_business_message_written.store(true, std::memory_order_release);
+    webui::notify_startup_complete();
 
     if constexpr (!debugEnabled)
     {
@@ -13021,17 +13069,18 @@ static esp_netif_t *webui_ready_ethernet()
     return (ready & ETH_CONNECTED_BIT) != 0 && has_usable_network_address(ready) ? s_eth_netif : nullptr;
 }
 
-static void webui_format_date_time(std::time_t utc_time, char *output, size_t size)
+static void webui_format_date_time(std::time_t utc_time, char *output, size_t size, bool date_first)
 {
     char date[16];
     char clock[24];
     format_local_date_time(utc_time, date, sizeof(date), clock, sizeof(clock));
-    snprintf(output, size, "%s %s", date, clock);
+    snprintf(output, size, "%s %s", date_first ? date : clock, date_first ? clock : date);
 }
 
 static webui::Status webui_status()
 {
     webui::Status result;
+    result.show_date_before_time = webui::effective_show_date_before_time();
     const std::time_t initial_gnss_utc = s_webui_initial_gnss_utc_epoch.load(std::memory_order_acquire);
     result.gnss_initially_synchronized = initial_gnss_utc != 0;
     result.pps_initially_disciplined = s_open_for_business_message_written.load(std::memory_order_acquire);
@@ -13045,13 +13094,8 @@ static webui::Status webui_status()
         result.utc_epoch = s_time_has_been_set.load(std::memory_order_acquire) ? utc_now()
                                                                                : initial_gnss_utc + static_cast<std::time_t>(
                                                                                                         (esp_timer_get_time() - s_webui_initial_gnss_sample_us.load(std::memory_order_relaxed)) / 1000000);
-        char date[16];
-        char clock[24];
         if (result.utc_epoch != 0)
-        {
-            format_local_date_time(result.utc_epoch, date, sizeof(date), clock, sizeof(clock));
-            snprintf(result.date_time, sizeof(result.date_time), "%s %s", date, clock);
-        }
+            webui_format_date_time(result.utc_epoch, result.date_time, sizeof(result.date_time), result.show_date_before_time);
     }
     const auto service_timing = [](const ntp_reply_status_t &status, int64_t duration)
     {

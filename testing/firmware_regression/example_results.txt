@@ -1,5 +1,5 @@
 Firmware regression results
-Started: 2026-12-13T18:58:08.175Z
+Started: 2026-12-18T18:18:40.137Z
 Repository: E:\Documents\ESPIDF_Projects\ESP32TimeServer
 Node: v24.22.3
 SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF build).
@@ -8,7 +8,7 @@ SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF bui
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host"]
 ..................................
 ----------------------------------------------------------------------
-Ran 34 tests in 1.137s
+Ran 34 tests in 1.114s
 
 OK
 PASS: isolated build profile helper
@@ -114,29 +114,43 @@ PASS: TF transport, QoS gating, FAT32/probe checks, cleanup, RAM fallback and ba
 tf_card_test.cpp
 PASS: TF transport, QoS gating, FAT32/probe checks, cleanup, RAM fallback and backlog restoration
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: live QoS 0/1/2 queue allocation, paused backlog and reuse
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; dynamic RAM queue, safe heap thresholds, TF write/read/scan failures, bounded FIFO eviction and one-shot fallback
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; dynamic RAM queue, safe heap thresholds, TF write/read/scan failures, bounded FIFO eviction and one-shot fallback
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; abort-on-OOM builds never risk optional queue allocation
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; abort-on-OOM builds never risk optional queue allocation
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; dynamic RAM queue, safe heap thresholds, TF write/read/scan failures, bounded FIFO eviction and one-shot fallback
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; dynamic RAM queue, safe heap thresholds, TF write/read/scan failures, bounded FIFO eviction and one-shot fallback
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; abort-on-OOM builds never risk optional queue allocation
 mqtt_storage_test.cpp
+PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network
 PASS: Q/q LCD and teal LED status; abort-on-OOM builds never risk optional queue allocation
+s31_lcd_test.cpp
+PASS: S31 LCD address fallback, cached writes, failures and cleanup
 s31_lcd_test.cpp
 PASS: S31 LCD address fallback, cached writes, failures and cleanup
 s31_lcd_test.cpp
@@ -489,7 +503,8 @@ PASS: WebUI proposals round-trip through device storage, keeping secrets HTTPS-o
 PASS: WebUI inventory.h places every settings row in its own section
 PASS: PTP L3 follower table displays captured source IPs and retains the unavailable fallback
 PASS: Device time startup text/colors, enabled-service precedence and L3-only holdover across all service combinations
-PASS: Recent history renders captured satellites and requested column order
+PASS: Recent history renders the live date/time order, captured satellite counts and unavailable data
+PASS: WebUI certificate reset and import need device GNSS time and report GNSS-time refusals in OK-only pop-ups
 PASS: WebUI takeover saves the old page's proposals and retries until the other session is signed out
 PASS: WebUI switch mode needs the switch on, requires a transport and disabling warns without changing stored values
 PASS: WebUI timeout bounds, idle logout, zero timeout, bounded activity and restart Logon screen
@@ -498,6 +513,7 @@ PASS: Live MQTT credentials and all Settings secrets toggle together, including 
 webui_test.cpp
 PASS: WebUI device time survives startup discipline, holdover and free run after initial GNSS synchronization
 PASS: WebUI serves both clock favicon URLs without a session and preserves other static assets
+PASS: WebUI serves the saved light or dark theme on fresh and repeated requests without a session
 PASS: WebUI server Origin and CSRF checks, transport cookies, logout, session expiry, and password throttling
 PASS: WebUI accepts the full atomic form and rejects duplicate or oversized input
 PASS: WebUI imports zero to four NTP keys independently of compiled empty slots
@@ -519,8 +535,10 @@ PASS: HTTPS WebUI toggles login with HTTP enabled using administrator authorizat
 PASS: WebUI assigned addresses include every LLA/ULA/GUA, omit other scopes and show unassigned
 PASS: WebUI certificate replacement and reversion select only verified, staged identities and invalidate sessions
 PASS: WebUI self-signed reset needs GNSS time and the self-signed identity, stages a new identity, enables HTTP and signs out
+PASS: WebUI startup waits for Ethernet and, only when needed, GNSS time to provision HTTPS, not for PPS discipline
 PASS: WebUI certificate expiry warnings start six weeks ahead and escalate inside two weeks or after expiry
 PASS: WebUI history captures satellites per sample and serializes zero and unavailable counts correctly
+PASS: WebUI history prefers UTC :00, falls back to :01, and keeps missed samples due without requiring PPS lock
 PASS: WebUI event timestamps share the displayed UTC snapshot, defer newer requests and retain sample-time history
 PASS: Every NTP request creates a newest-first IP/time row, including repeated IPs, with oldest-row eviction and ring wrap
 PASS: External switch fails closed fast, needs one steady closed second, does not poll and uses session-invalidating shutdown
@@ -629,6 +647,7 @@ network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
 PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or IPv6 link-local
+PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L2-only needs the link
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 test.cpp
@@ -660,10 +679,11 @@ network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
 PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or IPv6 link-local
+PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L2-only needs the link
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 
-SUITE COMPLETED: Full host regression (198.6 seconds)
+SUITE COMPLETED: Full host regression (196.5 seconds)
 
 === Network regression in both debug modes ===
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host","--network-only"]
@@ -671,6 +691,7 @@ network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
 PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or IPv6 link-local
+PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L2-only needs the link
 network_modes_test.cpp
 PASS: network mode 0, LCD width 20, health checks 1 (NTP=1, PTP=1)
 network_modes_test.cpp
@@ -697,6 +718,7 @@ network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
 PASS: L2 attaches only raw Ethernet input; no IP stack, DHCP, static IP, DNS or IPv6 link-local
+PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L2-only needs the link
 network_modes_test.cpp
 PASS: network mode 0, LCD width 20, health checks 1 (NTP=1, PTP=1)
 network_modes_test.cpp
@@ -722,7 +744,7 @@ PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 
 SUITE COMPLETED: Network regression in both debug modes (14.4 seconds)
 
-Total passes: 366
+Total passes: 387
 Total fails: 0
 Suites completed successfully: 2/2
-Finished: 2026-12-13T19:01:41.266Z
+Finished: 2026-12-18T18:22:11.006Z

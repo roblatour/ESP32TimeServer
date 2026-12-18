@@ -105,4 +105,6 @@ struct MqttSettings
 bool mqtt_settings_snapshot(MqttSettings &out);
 // Copies the running LCD top-line title (live; at most 17 characters) into out.
 void copy_lcd_title(std::array<char, 18> &out);
+bool effective_lcd_centre_display();
+bool effective_show_date_before_time();
 }
