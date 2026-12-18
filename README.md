@@ -308,7 +308,13 @@ support, time zone, etc. — are centralized in:
 main/ESP32TimeServerSettings.h
 ```
 
-Edit this file to match your desired hardware setup before building. The ESP-IDF
+Secret info — The OTE update passored, MQTT user id and password, and
+symetric keys are centralized in:
+
+```plaintext
+main/ESP32TimeServerSettingsSecrets.h
+```
+Edit these files to match your desired hardware setup before building. The ESP-IDF
 target selected by the build profile (more on this below) chooses the GPIO pins
 to be used by the ESP32 automatically.
 
