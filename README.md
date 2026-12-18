@@ -301,14 +301,14 @@ cd ESP32TimeServer
 
 ### Setup Step 2 - Configuration
 
-All user-configurable settings — GPIO pins, GNSS options, LCD options, button
+All user-configurable settings - GPIO pins, GNSS options, LCD options, button
 support, time zone, etc. are centralized in:
 
 ```plaintext
 main/ESP32TimeServerSettings.h
 ```
 
-Secret info — The OTE update passored, MQTT user id and password, and
+Secret info - The OTE update password, MQTT user id and password, and
 symetric keys are centralized in:
 
 ```plaintext
