@@ -313,17 +313,6 @@ target selected by the build profile (more on this below) chooses the GPIO pins
 to be used by the ESP32 automatically.
 
 
-> **Note:** The settings file sets the default state of optional features: the
-> Uptime/Restart Button (`uptimeRestartButtonEnabled`), the Liquid Crystal
-> Display (`lcdEnabled`), MQTT reporting (`mqttEnabled` and its `mqtt*Reporting`
-> options), Over the Ethernet Updates (`oteUpdatesEnabled`) and the RGB LED
-> modules (`rgbLedKy016ModuleEnabled`, `rgbLedWs2812ModuleEnabled`). Every
-> feature is compiled into the firmware; these are runtime variables, and values
-> saved in the WebUI override them at the next restart. If a Liquid Crystal
-> Display is **not** connected, set `lcdEnabled` to `false` (or turn it off in
-> the WebUI) or a critical runtime error will occur. Only one RGB LED module can
-> be active; if both are enabled the WS2812 module is used. A peripheral whose
-> pins conflict with other hardware is disabled with a warning at startup.
 
 ### Setup Step 3 - Build
 
@@ -460,10 +449,12 @@ file for details.
 
 ---
 
-## Supporting This Project
+## Like This Project?
 
-To help support this project, or to just say thanks, you're welcome to 'buy me a
-coffee'.
+• Give it a Star (in the top-right corner) to help boost visibility and show
+your support.
+
+• Buy Me a Coffee, every bit means a lot - thank you!
 
 [<img alt="buy me a coffee" width="200px" src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" />](https://www.buymeacoffee.com/roblatour)
 
