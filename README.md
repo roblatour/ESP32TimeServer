@@ -302,7 +302,7 @@ cd ESP32TimeServer
 ### Setup Step 2 - Configuration
 
 All user-configurable settings — GPIO pins, GNSS options, LCD options, button
-support, time zone, etc. — are centralized in:
+support, time zone, etc. are centralized in:
 
 ```plaintext
 main/ESP32TimeServerSettings.h
