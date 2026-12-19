@@ -457,10 +457,14 @@ file for details.
 
 ## Like This Project?
 
-Why not give it a Star (in the top-right corner) to help boost visibility 
-and show your support!
+Why not give it a Star (in the top-right corner of this webpage) to help boost
+visibility and show your support!
+
+Here's another way too ...
 
 [<img alt="buy me a coffee" width="200px" src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" />](https://www.buymeacoffee.com/roblatour)
+
+Thanks!
 
 ---
 
