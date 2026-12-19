@@ -457,10 +457,8 @@ file for details.
 
 ## Like This Project?
 
-• Why not give it a Star (in the top-right corner) to help boost visibility 
-and show your support.
-
-• or use the Buy Me a Coffee button below, every bit means a lot - thank you!
+Why not give it a Star (in the top-right corner) to help boost visibility 
+and show your support!
 
 [<img alt="buy me a coffee" width="200px" src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" />](https://www.buymeacoffee.com/roblatour)
 
