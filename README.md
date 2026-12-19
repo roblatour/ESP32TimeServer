@@ -457,8 +457,8 @@ file for details.
 
 ## Like This Project?
 
-Why not give it a Star (in the top-right corner of this webpage) to help boost
-visibility and show your support!
+Why not give it a Star to help boost visibility and show your support!  You can 
+do so near the very top of this webpage on the right hand side.
 
 Here's another way too ...
 
