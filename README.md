@@ -461,7 +461,7 @@ To help boost its visibility and show your support, why not give it a star?
 
 (top of this webpage on the right hand side)
 
-Here's another way too ...
+Here's another way as well ...
 
 [<img alt="buy me a coffee" width="200px" src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" />](https://www.buymeacoffee.com/roblatour)
 
