@@ -96,9 +96,8 @@ and the PTP transport stops sending Sync, Announce and Delay_Resp. When its
 limit expires, a PTP transport likewise withdraws service. PTP Announce quality
 remains unknown (class 248, accuracy `0xFE`, variance `0xFFFF`) during holdover.
 These durations are firmware defaults; the WebUI can change all three live,
-without a restart.
-Linux can retain NTP as a fallback; the Windows native PTP configuration below
-does not automatically fall back to NTP.
+without a restart. Linux can retain NTP as a fallback; the Windows native PTP
+configuration below does not automatically fall back to NTP.
 
 Both PTP services use **domain 0**, two-step Sync/Follow_Up, and end-to-end
 (E2E) delay measurement by default. Domain, transport, delay mechanism, and
@@ -201,6 +200,7 @@ configuring clients to require signed packets.
 
 Settings may also be viewed and overidden via the program's Web User interface.
 For more information please see:
+
 - [Secured WebUI access setup](secured_WebUI_access_setup.md)
 - [Web UI offline help](WebUI.md)
 
@@ -517,9 +517,8 @@ The repository's [`configTimeSettings.ps1`](../tools/configTimeSettings.ps1) can
 configure W32Time NTP from **Windows PowerShell as Administrator**, using
 literal IPv4 or IPv6 addresses:
 
-Appendix 1 - Installing and using the Meinberg NTP service for Windows
-
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\configTimeSettings.ps1 -set NTP 192.168.7.24 2001:db8::24
 w32tm /query /peers
 w32tm /query /status /verbose
@@ -572,6 +571,7 @@ the helper with your ESP32 IPv4 address. Readiness and inventory do not need
 Administrator privileges; `-set` and `-restore` do:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\configTimeSettings.ps1 -readiness 192.168.1.24
 .\configTimeSettings.ps1 -inventory 192.168.1.24
 .\configTimeSettings.ps1 -set PTP 192.168.1.24
@@ -618,12 +618,13 @@ announcements rather than adding a fixed offset.
 To return to your prior configuration, run as Administrator:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\configTimeSettings.ps1 -restore "<path printed by -set PTP>"
 ```
 
 Alternatively use `-set NTP 192.168.1.24` as above. A manual return is necessary
-after PTP loss, including when the PTP L3 UDP Multicast holdover limit expires. The
-script's restore does not undo third-party firewall changes.
+after PTP loss, including when the PTP L3 UDP Multicast holdover limit expires.
+The script's restore does not undo third-party firewall changes.
 
 ## macOS: NTP and PTP limitations
 
