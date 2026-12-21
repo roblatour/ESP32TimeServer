@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "satellite_snapshot.h"
+
 namespace gnss
 {
     enum class Status
@@ -79,13 +81,17 @@ namespace gnss
     class Receiver
     {
     public:
+        static constexpr size_t NAV_SAT_HEADER_SIZE = 8;
+        static constexpr size_t NAV_SAT_RECORD_SIZE = 12;
+        static constexpr size_t MAX_NAV_SAT_FRAME_SIZE = NAV_SAT_HEADER_SIZE + UINT8_MAX * NAV_SAT_RECORD_SIZE + 8;
         void reset();
         Status probe(uint32_t timeout_ms);
         Status set_uart1_baud(uint32_t baud, uint32_t timeout_ms);
         Status configure_output(OutputPort port, bool ubx, bool nmea,
                                 Status *rtcm_status, uint32_t timeout_ms);
-        Status configure_legacy_nmea(uint32_t timeout_ms);
+        Status configure_legacy_nmea(bool preserve_gsv, uint32_t timeout_ms);
         Status enable_automatic_pvt(uint32_t timeout_ms);
+        Status enable_automatic_satellite_reports(uint32_t timeout_ms);
         Status set_stationary_model(uint32_t timeout_ms);
         Status read_dynamic_model(uint8_t &model, uint32_t timeout_ms);
         Status unique_id(char (&id)[13], uint32_t timeout_ms);
@@ -93,9 +99,11 @@ namespace gnss
         Status leap_information(LeapInformation &info, uint32_t timeout_ms);
         Status discard_pending_pvt();
         Status next_pvt(TimeSolution &solution, uint32_t timeout_ms);
+        bool satellite_snapshot(SatelliteSnapshot &snapshot) const;
 
     private:
-        static constexpr size_t MAX_PAYLOAD = 512;
+        static constexpr size_t MAX_PAYLOAD = ubx_max_payload_size;
+        static constexpr size_t MAX_NAV_SAT_RECORDS = satellite_snapshot_capacity;
         static constexpr size_t MAX_CONFIG_ENTRIES = 4;
         static constexpr size_t MAX_REQUEST_PAYLOAD = 4 + MAX_CONFIG_ENTRIES * 8;
         enum class ParseState : uint8_t
@@ -122,6 +130,7 @@ namespace gnss
         bool parse_byte(uint8_t byte);
         void reset_parser();
         void accept_pvt();
+        void accept_satellites();
         Status drain(int64_t deadline_us);
         Status receive_frame(int64_t deadline_us);
         Status transact(uint8_t message_class, uint8_t message_id,
@@ -141,8 +150,11 @@ namespace gnss
         uint8_t checksum_b_ = 0;
         uint8_t received_checksum_a_ = 0;
         TimeSolution pending_pvt_{};
+        SatelliteSnapshotPublisher satellite_snapshot_publisher_{};
         uint64_t generation_ = 0;
+        uint32_t satellite_generation_ = 0;
         bool pvt_pending_ = false;
         bool automatic_pvt_ = false;
+        bool skip_satellite_frame_ = false;
     };
 }

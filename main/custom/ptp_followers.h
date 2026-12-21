@@ -41,8 +41,9 @@ namespace ptp
         uint8_t identity[10];
         uint8_t source_ip[16]{};
         uint8_t source_ip_length = 0;
-        int64_t last_seen_us;
         uint8_t transport;
+        int64_t last_seen_us;
+        uint64_t timeout_us;
     };
 
     template <size_t ClientLimit = DEFAULT_CLIENT_REPORT_LIMIT>
@@ -246,8 +247,9 @@ namespace ptp
                 std::memcpy(copy.identity, entry.identity, sizeof(copy.identity));
                 std::memcpy(copy.source_ip, entry.source_ip, sizeof(copy.source_ip));
                 copy.source_ip_length = entry.source_ip_length;
-                copy.last_seen_us = entry.last_seen_us;
                 copy.transport = entry.transport;
+                copy.last_seen_us = entry.last_seen_us;
+                copy.timeout_us = entry.timeout_us;
             }
             return count;
         }

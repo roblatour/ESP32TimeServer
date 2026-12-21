@@ -312,7 +312,12 @@ int main()
     assert(s_filter_adds == 2 && memcmp(s_added_filter, ptp_l3_udp::IPV6_ALL_NODES_MAC, 6) == 0);
     for (unsigned family = 0; family < 2; ++family)
     {
-        const auto event = request(family, s_now_us);
+        auto event = request(family, s_now_us);
+        const uint8_t correction[2][8] = {
+            {0, 0, 0, 0, 0, 1, 0x80, 0},
+            {0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x80, 0},
+        };
+        memcpy(event.received.message + 8, correction[family], sizeof(correction[family]));
         uint8_t frame[ptp_l3_udp::MAX_FRAME_SIZE]{};
         const size_t length = ptp_l3_udp::encapsulate(frame, sizeof(frame), LOCAL_MAC,
             event.received.source_ip, family != 0, event.received.message, 44);
@@ -331,6 +336,7 @@ int main()
         ptp::ParsedMessage parsed{};
         assert(ptp_l3_udp::decode(frame, length, domain_under_test, s_ptp_identity, datagram, parsed) == ptp::MessageKind::DelayRequest);
         assert(datagram.port == 319 && datagram.ipv6 == (family != 0) && parsed.sequence_id == 55);
+        assert(memcmp(parsed.correction_field, correction[family], sizeof(correction[family])) == 0);
         assert(memcmp(datagram.source_ip, event.received.source_ip, family == 0 ? 4 : 16) == 0);
         assert(ptp_l3_udp::decode(frame, length, domain_under_test + 1, s_ptp_identity, datagram, parsed) == ptp::MessageKind::Ignored);
         webui::stub_ptp_policy_updates[2] = true;
@@ -360,6 +366,10 @@ int main()
                                       event.received.message, 44) == 0);
     }
     auto v4 = request(0, 5100000), v6 = request(1, 5200000);
+    const uint8_t positive_correction[8] = {0, 0, 0, 0, 0, 1, 0x80, 0};
+    const uint8_t negative_correction[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x80, 0};
+    memcpy(v4.received.message + 8, positive_correction, sizeof(positive_correction));
+    memcpy(v6.received.message + 8, negative_correction, sizeof(negative_correction));
     Event holdover{5300000}; holdover.holdover = true;
     Event step{6000000}; step.step = true;
     auto stale = v4; stale.now = 6100000;
@@ -397,6 +407,7 @@ int main()
         {
             assert(frame[offset + 43] == static_cast<uint8_t>(1234));
             assert(frame[offset + 33] == 0);
+            assert(memcmp(frame.data() + offset + 8, ipv6 ? negative_correction : positive_correction, 8) == 0);
             assert(frame[offset + 44] == 3 && ptp::detail::read_u16(frame.data() + offset + 52) == (ipv6 ? 3 : 2));
             ++responses;
         }

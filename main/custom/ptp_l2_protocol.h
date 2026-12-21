@@ -27,6 +27,7 @@ struct ParsedMessage
     uint8_t domain;
     uint8_t source_port_identity[10];
     uint16_t sequence_id;
+    uint8_t correction_field[8];
     MasterDataset announce_dataset;
     uint16_t steps_removed;
     int8_t log_announce_interval;
@@ -94,9 +95,9 @@ inline MessageKind parse_message(const uint8_t *message, size_t length, uint8_t 
 
     if (type == 1)
     {
-        if (message[6] != 0 || message[7] != 0 ||
-            !detail::all_bytes_equal(message + 8, 8, 0))
+        if (message[6] != 0 || message[7] != 0)
             return MessageKind::Invalid;
+        std::memcpy(parsed.correction_field, message + 8, sizeof(parsed.correction_field));
     }
     else
     {

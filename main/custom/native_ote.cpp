@@ -32,6 +32,9 @@ namespace
         sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
     static constexpr size_t BUFFER_SIZE = 1024;
     static_assert(IMAGE_PREFIX_SIZE <= BUFFER_SIZE, "OTA prefix must fit the receive buffer");
+    // Existing sdkconfig files keep their old value; see sdkconfig.defaults for the socket budget.
+    static_assert(CONFIG_LWIP_MAX_SOCKETS >= 24,
+                  "Set CONFIG_LWIP_MAX_SOCKETS=32 in this build's sdkconfig; fewer sockets let open WebUI sessions block OTE");
 
     static httpd_handle_t s_server = nullptr;
     static native_ote_callbacks_t s_callbacks{};

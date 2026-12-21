@@ -13,6 +13,11 @@ static std::atomic<int64_t> s_last_load_shedding_us{0}, s_last_ntp_input_us{0}, 
 static std::atomic<uint64_t> s_ntp_admission_deadline{0};
 static std::atomic<uint32_t> s_ntp_input_count{0};
 static std::atomic<bool> s_ntp_shed_during_period{false};
+static bool s_live_action_active = false;
+namespace webui
+{
+static bool live_action_active(int64_t) { return s_live_action_active; }
+}
 #include "load_under_test.h"
 
 static void test_rate(uint32_t threshold, uint32_t offered, uint32_t expected)
@@ -63,6 +68,30 @@ static void test_burst_limit()
     assert(!admit_ntp_request());
 }
 
+static void test_live_action_reduction()
+{
+    NTP_Requests_Per_Second_Load_Shedding_Threshold = 10000;
+    s_ntp_admission_deadline = 0;
+    s_live_action_active = true;
+    uint32_t admitted = 0;
+    for (uint32_t i = 0; i < 50000; ++i)
+    {
+        s_now_us = 1000000 + static_cast<int64_t>(i) * 1000000 / 50000;
+        admitted += admit_ntp_request() ? 1 : 0;
+    }
+    assert(admitted >= 8999 && admitted <= 9000 + NTP_ADMISSION_BURST_REQUESTS - 1);
+
+    // Leaving Live Action restores the full rate immediately without a stall.
+    s_live_action_active = false;
+    admitted = 0;
+    for (uint32_t i = 0; i < 50000; ++i)
+    {
+        s_now_us = 2000000 + static_cast<int64_t>(i) * 1000000 / 50000;
+        admitted += admit_ntp_request() ? 1 : 0;
+    }
+    assert(admitted >= 9999 && admitted <= 10000 + NTP_ADMISSION_BURST_REQUESTS);
+}
+
 int main()
 {
     for (uint32_t threshold : {8500U, 10000U})
@@ -73,6 +102,7 @@ int main()
         test_rate(threshold, 50000, threshold);
     }
     test_burst_limit();
+    test_live_action_reduction();
     s_now_us = 3000000;
     s_last_load_shedding_us = 0;
     assert(!ntp_load_shedding_active());
@@ -82,5 +112,5 @@ int main()
     assert(ntp_load_shedding_active());
     ++s_now_us;
     assert(!ntp_load_shedding_active());
-    std::puts("PASS: sustained 8,500/10,000 rates at 11k/13k/50k offered load, bounded bursts, no window refill and indication expiry");
+    std::puts("PASS: sustained 8,500/10,000 rates at 11k/13k/50k offered load, bounded bursts, 10% Live Action reduction, no window refill and indication expiry");
 }

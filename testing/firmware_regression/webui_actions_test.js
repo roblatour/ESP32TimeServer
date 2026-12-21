@@ -1304,11 +1304,11 @@ function testHistory() {
   const renderHistory = () =>
     vm.runInContext(section('  $("history").hidden = !Array.isArray(data.history);', '\n}\n\nfunction pollingAllowed('), ui);
   renderHistory();
-  assert.deepEqual(Array.from(rendered.headers), ["Date and time", "GNSS satellites", "Synchronized",
-    "NTP requests", "PTP L2 followers", "PTP L3 UDP Multicast followers"]);
-  assert.deepEqual(Array.from(rendered.rows[0]), ["sample one", 7, "Synchronized", 20, 2, 3]);
-  assert.deepEqual(Array.from(rendered.rows[1]), ["sample two", 0, "Not synchronized", 0, "Unavailable", "Unavailable"]);
-  assert.equal(rendered.rows[2][1], "Unavailable", "Never replace an unavailable historical count with the current count");
+  assert.deepEqual(Array.from(rendered.headers), ["Date and time", "Synchronized", "NTP requests",
+    "PTP L2 followers", "PTP L3 UDP Multicast followers", "GNSS satellites"]);
+  assert.deepEqual(Array.from(rendered.rows[0]), ["sample one", "Synchronized", 20, 2, 3, 7]);
+  assert.deepEqual(Array.from(rendered.rows[1]), ["sample two", "Not synchronized", 0, "Unavailable", "Unavailable", 0]);
+  assert.equal(rendered.rows[2][5], "Unavailable", "Never replace an unavailable historical count with the current count");
   ui.data.showDateBeforeTime = false;
   ui.data.history = [
     { ...ui.data.history[0], dateTime: "11:59:53 PM -0500 2026-12-17" },
@@ -1316,7 +1316,7 @@ function testHistory() {
   ];
   renderHistory();
   assert.equal(rendered.headers[0], "Time and date");
-  assert.deepEqual(Array.from(rendered.rows[0]), ["11:59:53 PM -0500 2026-12-17", 7, "Synchronized", 20, 2, 3]);
+  assert.deepEqual(Array.from(rendered.rows[0]), ["11:59:53 PM -0500 2026-12-17", "Synchronized", 20, 2, 3, 7]);
   assert.equal(rendered.rows[1][0], "Unavailable");
   console.log("PASS: Recent history renders the live date/time order, captured satellite counts and unavailable data");
 }
@@ -1329,36 +1329,73 @@ function testPtpFollowerAddresses() {
       if (!nodes.has(id)) nodes.set(id, { hidden: false, textContent: "", querySelectorAll: () => [] });
       return nodes.get(id);
     },
-    make: () => ({ append() { } }),
+    make: (tag, text, className) => ({
+      tag, text, className, dataset: {}, children: [], append(child) { this.children.push(child); }
+    }),
     addReading() { },
     serviceTiming() { },
     renderService() { },
-    renderTable: (node, title, headers, rows) => tables.push({ title, headers, rows }),
+    renderTable: (node, title, headers, rows) => {
+      node.firstElementChild ??= { textContent: title };
+      tables.push({ title, headers, rows });
+    },
     scalar: (value) => value ?? "Unavailable",
-    seconds: (value) => Number.isFinite(value) ? `${value}s` : "Unavailable",
+    seconds: (value) => Number.isFinite(value) ? `${value} s` : "Unavailable",
     uptime: () => "",
     historyLimit: 10,
     unavailable: "Unavailable",
     renderDeviceTime() { },
+    renderSatelliteDetails() { },
     data: {
       dateTime: "sample", ppsState: "locked", satellites: 0, sampleUs: 0,
       ntpEnabled: false, ntpRequests: [], ntpRate: 0,
-      ptpL2Enabled: false,
+      ptpL2Enabled: true,
+      ptpL2Followers: [[0, 0], [14, 49], [15, 50], [23, 79], [24, 80], [29, 99], [2], [0]].map(([ageSeconds, agePercentOfTimeout]) =>
+        ({ ageSeconds, agePercentOfTimeout })),
       ptpL3Enabled: true,
       ptpL3Followers: [
-        { family: "IPv4", address: "192.0.2.17", mac: "00:01:02:03:04:05", portIdentity: "0102030405060708090a", ageSeconds: 1 },
-        { family: "IPv6", mac: "00:01:02:03:04:06", portIdentity: "0102030405060708090b", ageSeconds: 2 }
+        { family: "IPv4", address: "192.0.2.17", ageSeconds: 1, agePercentOfTimeout: 10 },
+        { family: "IPv6", ageSeconds: 5, agePercentOfTimeout: 50 },
+        { family: "IPv6", address: "2001:db8::17", ageSeconds: 8, agePercentOfTimeout: 80 }
       ],
       mqttEnabled: false, mqttState: "", history: []
     }
   });
   vm.runInContext(section("function renderLive(data)", "function pollingAllowed()"), ui);
   ui.renderLive(ui.data);
-  const table = tables.find((entry) => entry.title === "Current PTP L3 UDP Multicast followers");
-  assert.ok(table);
-  assert.equal(table.rows[0][1], "192.0.2.17");
-  assert.equal(table.rows[1][1], "IP unavailable");
-  console.log("PASS: PTP L3 follower table displays captured source IPs and retains the unavailable fallback");
+  const l2 = tables.find((entry) => entry.title === "Current PTP L2 followers");
+  assert.ok(l2);
+  const age = (cell) => {
+    assert.equal(cell.tag, "span");
+    assert.equal(cell.children.length, 0, "Only the elapsed time should appear in the cell");
+    return [cell.text, cell.dataset.followerAge];
+  };
+  assert.deepEqual(Array.from(l2.rows.slice(0, 6), (row) => age(row[2])), [
+    ["<=1 s", "recent"], ["14 s", "recent"],
+    ["15 s", "warn"], ["23 s", "warn"],
+    ["24 s", "error"], ["29 s", "error"]
+  ]);
+  assert.equal(l2.rows[6][2], "2 s", "Keep the age when timeout progress is unavailable");
+  assert.equal(l2.rows[7][2], "<=1 s");
+  const l3 = tables.find((entry) => entry.title === "Current PTP L3 UDP Multicast followers");
+  assert.ok(l3);
+  assert.deepEqual(Array.from(l3.rows, (row) => [row[0], row[1], ...age(row[4])]), [
+    ["IPv4", "192.0.2.17", "<=1 s", "recent"],
+    ["IPv6", "IP unavailable", "5 s", "warn"],
+    ["IPv6", "2001:db8::17", "8 s", "error"]
+  ]);
+  const activity = nodes.get("ptpL3-activity");
+  tables.length = 0;
+  ui.renderLive({ ...ui.data, ptpL3Followers: undefined });
+  assert.equal(activity.hidden, false);
+  assert.equal(activity.firstElementChild.textContent, "PTP L3 UDP Multicast followers (last known)");
+  assert.ok(tables.every((table) => table.title !== l3.title), "An unavailable snapshot must not replace the rows");
+  ui.renderLive({ ...ui.data, ptpL3Followers: [] });
+  assert.equal(activity.firstElementChild.textContent, l3.title);
+  assert.equal(tables.find((table) => table.title === l3.title).rows.length, 0);
+  ui.renderLive({ ...ui.data, ptpL3Enabled: false, ptpL3Followers: undefined });
+  assert.equal(activity.hidden, true);
+  console.log("PASS: PTP follower age colors, IPv4 and IPv6 addresses, and last-known fallback during a missed snapshot");
 }
 
 function testDeviceTime() {

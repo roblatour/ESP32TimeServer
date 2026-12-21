@@ -306,6 +306,7 @@ static void ptp_l3_udp_service_task(void *)
                         {
                             uint8_t message[64]{};
                             ptp_l3_udp_build_message(message, 9, parsed.sequence_id, 54, family);
+                            memcpy(message + 8, parsed.correction_field, sizeof(parsed.correction_field));
                             memcpy(message + 44, parsed.source_port_identity, 10);
                             if (ptp_write_timestamp(message + 34, received.timestamp))
                             {

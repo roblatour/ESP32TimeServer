@@ -170,10 +170,14 @@ static void test_emac_configuration()
 static void test_chip_pins_and_timebase()
 {
     uint32_t threshold = 0;
-    assert(ntp_threshold_for_chip({CHIP_ESP32P4, 103}, threshold) && threshold == 7000);
-    assert(ntp_threshold_for_chip({CHIP_ESP32P4, 104}, threshold) && threshold == 10000);
-    assert(ntp_threshold_for_chip({CHIP_ESP32S31, 0}, threshold) && threshold == 8500);
-    assert(ntp_threshold_for_chip({CHIP_ESP32S31, 300}, threshold) && threshold == 8500);
+    assert(ntp_threshold_for_chip({CHIP_ESP32P4, 103}, threshold) &&
+           threshold == NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion1_3);
+    assert(ntp_threshold_for_chip({CHIP_ESP32P4, 104}, threshold) &&
+           threshold == NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion_above_1_3);
+    assert(ntp_threshold_for_chip({CHIP_ESP32S31, 0}, threshold) &&
+           threshold == NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32S31);
+    assert(ntp_threshold_for_chip({CHIP_ESP32S31, 300}, threshold) &&
+           threshold == NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32S31);
     assert(!ntp_threshold_for_chip({999, 300}, threshold));
 
 #if CONFIG_IDF_TARGET_ESP32P4

@@ -69,6 +69,10 @@ static void controlled_restart(const char *reason)
     ++s_restart_count;
 }
 static void mqtt_note_satellite_count(uint8_t count) { s_satellite_count = count; }
+namespace webui
+{
+    static bool is_enabled() { return true; }
+}
 
 const char *esp_err_to_name(esp_err_t) { return "mock error"; }
 void fixture_gnss_log(const char *, const char *, ...) { ++s_log_count; }
@@ -129,7 +133,7 @@ esp_err_t uart_set_rx_full_threshold(uart_port_t port, int threshold)
 esp_err_t uart_driver_install(uart_port_t port, int rx_size, int tx_size,
                               int queue_size, void *queue, int flags)
 {
-    assert(port == UART_NUM_1 && rx_size == 256 && tx_size == 0);
+    assert(port == UART_NUM_1 && rx_size >= static_cast<int>(gnss::Receiver::MAX_NAV_SAT_FRAME_SIZE) && tx_size == 0);
     assert(queue_size == 0 && queue == nullptr && flags == 0 && !s_driver_installed);
     if (s_fail_install)
         return ESP_FAIL;
@@ -423,8 +427,7 @@ static void test_application_paths()
     bool complete_gsv = false;
     for (const char byte : mode_gsv)
         complete_gsv = mode_filter.consume(byte) || complete_gsv;
-    assert(complete_gsv &&
-           (mode_filter.kind == nmea_sentence_buffer_t::kind_t::gsv) == !ubloxCompliantGnssReceiverEnabled);
+    assert(complete_gsv && mode_filter.kind == nmea_sentence_buffer_t::kind_t::gsv);
     const std::string located_rmc = "$GPRMC,123456.00,A,4916.4500,N,12311.1200,W,0.06,2.1,011126,,,A*00\r\n";
     nmea_sentence_buffer_t filtered{};
     bool complete = false;
@@ -455,14 +458,18 @@ static void test_application_paths()
 
     s_now_us = (static_cast<int64_t>(UINT32_MAX) - 5000) * 1000;
     const std::string gsv = checked_sentence("GPGSV,1,1,01,01,00,000,00");
-    process_nmea_gsv_sentence(gsv.c_str());
+    queue_rx(gsv + "\r\n" + located_rmc);
+    assert(wait_for_nmea_rmc_time(&date, 200));
     const auto published = []
     {
         return std::count_if(std::begin(s_nmea_gsv_groups), std::end(s_nmea_gsv_groups),
                              [](const nmea_gsv_group_t &group)
                              { return group.published; });
     };
-    assert(s_satellite_count == 1 && published() == 1);
+    assert(s_satellite_count == (ubloxCompliantGnssReceiverEnabled ? 0U : 1U) && published() == 1);
+    gnss::SatelliteSnapshot snapshot{};
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation != 0 && snapshot.count == 1);
+    assert(snapshot.satellites[0].satellite_id == 1 && snapshot.satellites[0].cno_dbhz == 0);
     const uint32_t received_ms = uptime_ms();
     expire_nmea_gsv_groups(received_ms + 10000U);
     assert(published() == 1);
@@ -482,6 +489,49 @@ static void test_application_paths()
     s_now_us = (static_cast<int64_t>(UINT32_MAX) + 1) * 1000 + 123456;
     assert(uptime_ms() == 123);
     std::puts("PASS: native application probe, NMEA fallback, transport errors and wraparound deadlines");
+}
+
+static void test_nmea_satellite_details()
+{
+    s_now_us += 11'000'000;
+    const auto ingest = [](const char *payload, bool collect = true)
+    {
+        process_nmea_gsv_sentence(checked_sentence(payload).c_str(), collect);
+    };
+    gnss::SatelliteSnapshot snapshot{};
+    assert(s_nmea_satellite_snapshots.read(snapshot));
+    const uint32_t previous = snapshot.generation;
+
+    ingest("GAGSV,2,1,05,301,60,040,36,302,40,050,30,303,00,000,,304,20,310,25,1");
+    ingest("GAGSV,2,2,05,305,91,100,20,1");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation == previous);
+    ingest("GAGSV,2,2,05,305,45,100,20,1"); // A repeated final sentence cannot repair a sequence.
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation == previous);
+
+    ingest("GAGSV,2,1,05,301,60,040,36,302,40,050,30,303,,,,304,20,310,25,1");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation == previous);
+    ingest("GAGSV,2,2,05,305,45,100,20,1");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation == previous + 1 && snapshot.count == 5);
+    assert(snapshot.satellites[0].constellation == 2 && snapshot.satellites[0].satellite_id == 301);
+    assert(snapshot.satellites[0].elevation_deg == 60 && snapshot.satellites[0].azimuth_deg == 40);
+    assert(snapshot.satellites[2].cno_dbhz == 0 && snapshot.satellites[2].elevation_deg == INT8_MAX);
+    ingest("GAGSV,1,1,01,301,60,040,47,5");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.count == 5);
+    assert(snapshot.satellites[0].satellite_id == 301 && snapshot.satellites[0].cno_dbhz == 47);
+
+    ingest("GNGSV,1,1,01,65,20,200,30", false);
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.count == 5);
+    ingest("GNGSV,1,1,02,65,20,200,30,401,50,180,35");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.count == 7);
+    assert(std::any_of(snapshot.satellites, snapshot.satellites + snapshot.count, [](const auto &record)
+                       { return record.constellation == 6 && record.satellite_id == 65; }));
+    assert(std::any_of(snapshot.satellites, snapshot.satellites + snapshot.count, [](const auto &record)
+                       { return record.constellation == 3 && record.satellite_id == 401; }));
+
+    s_now_us += 11'000'000;
+    ingest("GNGSV,1,1,00");
+    assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.count == 0 && !snapshot.truncated);
+    std::puts("PASS: complete NMEA GSV details, multi-signal merge and unavailable fields in both receiver modes");
 }
 
 static void test_baud_recovery()
@@ -529,6 +579,7 @@ int main()
     test_driver_lifecycle();
     test_transport();
     test_application_paths();
+    test_nmea_satellite_details();
     test_baud_recovery();
     assert(gnss_uart_close() == ESP_OK);
 }

@@ -83,8 +83,11 @@ The MQTT report tests extract the client and RAM queue limits from the settings
 template and use the shared fixture for runtime flags such as `mqttUseTFCard`.
 
 The GNSS tests drive the production UART and native UBX parser with synthetic
-timing/configuration frames, reject oversized identity-version numbers, and
-check that unrelated payloads and excluded PVT fields are not retained. Board
+timing/configuration frames, reject oversized identity-version numbers, validate
+bounded NAV-SAT snapshots and complete NMEA GSV sequences, and check that
+unrelated payloads and excluded PVT fields are not retained. The WebUI host
+tests also cover satellite signal ratings, row ordering, and the always-visible
+sky chart. Board
 tests cover both target pin maps, S31 PHY failure propagation, its LCD wrapper,
 and optional SPI TF pins with the other accessories enabled. TF tests extract
 the production setup function and cover P4 SDMMC and enabled/disabled S31 SPI,
@@ -156,7 +159,9 @@ and removal, readiness failures, and failed-save isolation. GNSS refresh bounds
 accept 1 and 60 minutes and reject 0 and 61. JavaScript checks retain both
 themes after sign-out and share password reveal/mask and recap behavior with
 OTE. Load-shedding proposals are tested at 99, 100, the firmware ceiling and one
-above it; they remain staged while mixed MQTT changes apply live. Schema 1
+above it; they remain staged while mixed MQTT changes apply live. Boot tests
+verify that thresholds saved above the firmware limits are lowered and persisted
+once, while in-range values are unchanged. Schema 1
 records round-trip with fixed field numbers, require every schema 1 field, skip
 unknown field numbers, reject duplicates, and retain records of any other schema
 unchanged. They also cover assigned IPv4 and all IPv6 scopes (including missing
@@ -218,16 +223,17 @@ eviction and ring wrap using the production request recorder.
 
 After all suites finish, the runner scans the saved log. Each `PASS:` line
 counts as one pass; the legacy `PTP host tests passed` line also counts as one
-pass. These are grouped results, not counts of individual C++ assertions. Each
-`FAIL:` line counts as one failure. If a suite exits nonzero, reports an error,
-or produces no pass result without already emitting a failure marker, the runner
-adds one `FAIL:` line for that unsuccessful suite. A zero exit code with failure
-markers is also treated as a failure.
+pass. These are grouped results, not counts of individual C++ assertions or
+Python tests. Each `FAIL:` line counts as one failure. If a suite exits nonzero,
+reports an error, or produces no pass result without already emitting a failure
+marker, the runner adds one `FAIL:` line for that unsuccessful suite. A zero exit
+code with failure markers is also treated as a failure.
 
 An incomplete suite stops internally, but the runner proceeds to the next suite.
-Therefore a failed run may not have executed every check. The runner exits
-nonzero if any suite fails, returns `130` on interruption during test execution,
-and returns `1` for a usage error or declined overwrite.
+A low pass count after a failure usually means later checks in the failed suite
+did not run. Look in that suite's section of `results.txt` for the first error.
+The runner exits nonzero if any suite fails, returns `130` on interruption
+during test execution, and returns `1` for a usage error or declined overwrite.
 
 ## Firmware compiler-variant checks
 

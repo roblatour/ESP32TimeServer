@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.4
+// ESP32 Time Server v4.2.5
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -37,15 +37,16 @@ inline std::atomic<bool> ntpAuthenticationRequired{false}; // false = Mixed; tru
 inline std::atomic<int64_t> ntpHoldoverDurationUs{180LL * 1000000LL}; // NTP holdover duration in microseconds (180 seconds)
 inline std::atomic<uint32_t> ntpHoldoverDispersionPpm{200};           // Conservative uncertainty growth while coasting on the learned oscillator rate.
 
-// the following is used to determine the NTP load shedding threshold by chip model and revision
-// load shedding is used to limit the number of NTP requests per second that the server will process
-// it can prevent the server from being overwhelmed by too many requests but has a limited effectiveness
-// for example if the threshold is set at 10,000 it can allow for ~10,000 to be processed and shed the rest
-// however, it cannot prevent the server from being overwhelmed if the number of requests exceeds the threshold by a
-// large margin in which case the server will stop responding and preform a controlled restart
-inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion1_3 = 7000;
-inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion_above_1_3 = 10000;
-inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32S31 = 8500;
+// The following is used to determine the NTP load shedding threshold by chip model and revision.
+// Load shedding is used to limit the number of NTP requests per second that the server will process.
+// It can help prevent the server from being overwhelmed by too many requests but has a limited effectiveness,
+// for example if the threshold is set at 9,000 it can allow for ~9,000 to be processed and shed the rest.
+// However, it cannot prevent the server from being overwhelmed if the number of requests exceeds the threshold by a
+// large margin in which case the server will stop responding and perform a controlled restart.
+// While the WebUI Live Action tab is open, the active threshold is reduced by 10% to leave headroom for the WebUI.
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion1_3 = 6440;
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32P4_ChipVersion_above_1_3 = 9200;
+inline uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold_ESP32S31 = 7800;
 
 // PTP L2 Server settings:
 inline std::atomic<bool> ptpL2ServerEnabled{false};

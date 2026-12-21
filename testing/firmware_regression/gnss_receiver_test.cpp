@@ -12,7 +12,7 @@
 #include "gnss_receiver.h"
 #include "gnss_uart.h"
 
-static_assert(sizeof(gnss::Receiver) <= 640, "GNSS parser state must remain bounded");
+static_assert(sizeof(gnss::Receiver) <= 1232, "GNSS parser state must remain bounded");
 
 namespace
 {
@@ -75,6 +75,12 @@ namespace
     {
         for (unsigned i = 0; i < 4; ++i)
             bytes[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+    }
+
+    void set_u16(Bytes &bytes, size_t offset, uint16_t value)
+    {
+        bytes[offset] = static_cast<uint8_t>(value);
+        bytes[offset + 1] = static_cast<uint8_t>(value >> 8);
     }
 
     Bytes frame(uint8_t cls, uint8_t id, const Bytes &payload)
@@ -204,6 +210,8 @@ namespace
             queue(frame(cls, id, leap_payload));
         else if (cls == 0x01 && id == 0x07)
             queue(frame(cls, id, pvt_payload()));
+        else if (cls == 0x06 && id == 0x01)
+            queue(frame(0x05, 1, {cls, id}));
         else
             assert(false);
     }
@@ -324,9 +332,14 @@ namespace
         assert(receiver.enable_automatic_pvt(100) == gnss::Status::ok);
         assert(payload_of(commands[6]) == Bytes({0, 1, 0, 0, 7, 0, 0x91, 0x20, 1}));
         assert(configuration[0x20910007] == 1);
+        assert(receiver.enable_automatic_satellite_reports(100) == gnss::Status::ok);
+        assert(payload_of(commands[8]) == Bytes({0, 1, 0, 0, 0x16, 0, 0x91, 0x20, 1}));
+        assert(payload_of(commands[9]) == Bytes({0, 0, 0, 0, 0x16, 0, 0x91, 0x20}));
+        assert(configuration[0x20910016] == 1);
         assert(receiver.set_stationary_model(100) == gnss::Status::ok);
         assert(payload_of(commands[commands.size() - 1]) ==
                Bytes({0, 1, 0, 0, 0x21, 0, 0x11, 0x20, 2}));
+
         uint8_t model = 99;
         assert(receiver.read_dynamic_model(model, 100) == gnss::Status::ok && model == 2);
         assert(payload_of(commands.back()) == Bytes({0, 0, 0, 0, 0x21, 0, 0x11, 0x20}));
@@ -436,6 +449,106 @@ namespace
         leap_payload[4] = 1;
         assert(receiver.leap_information(leap, 100) == gnss::Status::malformed);
         std::puts("PASS: native UBX framing, resynchronization, fresh PVT, signed time and leap fields");
+    }
+
+    void test_satellite_reports()
+    {
+        reset_fixture();
+        gnss::Receiver receiver;
+        assert(receiver.enable_automatic_pvt(100) == gnss::Status::ok);
+
+        Bytes satellites(8 + 2 * 12, 0);
+        satellites[4] = 1;
+        satellites[5] = 2;
+        satellites[8] = 0;
+        satellites[9] = 5;
+        satellites[10] = 41;
+        satellites[11] = 30;
+        set_u16(satellites, 12, 90);
+        satellites[20] = 6;
+        satellites[21] = 12;
+        satellites[22] = 0;
+        satellites[23] = 0x7f;
+        set_u16(satellites, 24, 0x7fff);
+        queue(frame(1, 0x35, satellites));
+        queue(frame(1, 7, pvt_payload()));
+
+        gnss::TimeSolution solution{};
+        assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+        gnss::SatelliteSnapshot snapshot{};
+        assert(receiver.satellite_snapshot(snapshot));
+        assert(snapshot.generation == 1 && snapshot.count == 2);
+        assert(snapshot.satellites[0].constellation == 0 && snapshot.satellites[0].satellite_id == 5);
+        assert(snapshot.satellites[0].cno_dbhz == 41 && snapshot.satellites[0].elevation_deg == 30);
+        assert(snapshot.satellites[0].azimuth_deg == 90);
+        assert(snapshot.satellites[1].cno_dbhz == 0 && snapshot.satellites[1].elevation_deg == INT8_MAX);
+        assert(snapshot.satellites[1].azimuth_deg == INT16_MAX);
+
+        const auto preserve_report = [&]
+        {
+            queue(frame(1, 7, pvt_payload()));
+            assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+            gnss::SatelliteSnapshot unchanged{};
+            assert(receiver.satellite_snapshot(unchanged));
+            assert(unchanged.generation == snapshot.generation && unchanged.count == snapshot.count);
+        };
+
+        Bytes bad_version = satellites;
+        bad_version[4] = 0;
+        queue(frame(1, 0x35, bad_version));
+        preserve_report();
+
+        Bytes bad_count = satellites;
+        bad_count[5] += 1;
+        queue(frame(1, 0x35, bad_count));
+        preserve_report();
+
+        Bytes oversized(gnss::Receiver::MAX_NAV_SAT_FRAME_SIZE - 7, 0);
+        queue(frame(1, 0x35, oversized));
+        preserve_report();
+
+        const Bytes interrupted = frame(1, 0x35, satellites);
+        queue(frame(1, 7, pvt_payload()));
+        queue(Bytes(interrupted.begin(), interrupted.begin() + 8));
+        uint8_t model = 0;
+        no_reply = true;
+        assert(receiver.read_dynamic_model(model, 5) == gnss::Status::timeout);
+        no_reply = false;
+        assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+        queue(Bytes(interrupted.begin() + 8, interrupted.end()));
+        preserve_report();
+
+        Bytes large(gnss::Receiver::MAX_NAV_SAT_FRAME_SIZE - 8, 0);
+        large[4] = 1;
+        large[5] = UINT8_MAX;
+        for (size_t i = 0; i < UINT8_MAX; ++i)
+            large[8 + 12 * i + 1] = static_cast<uint8_t>(i + 1);
+        queue(frame(1, 0x35, large));
+        queue(frame(1, 7, pvt_payload()));
+        assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+        gnss::SatelliteSnapshot bounded{};
+        assert(receiver.satellite_snapshot(bounded));
+        assert(bounded.generation == snapshot.generation + 1 && bounded.truncated);
+        assert(bounded.count == gnss::satellite_snapshot_capacity &&
+               bounded.satellites[bounded.count - 1].satellite_id == bounded.count);
+
+        Bytes zero_satellites = {0, 0, 0, 0, 1, 0, 0, 0};
+        queue(frame(1, 0x35, zero_satellites));
+        queue(frame(1, 7, pvt_payload()));
+        assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+        gnss::SatelliteSnapshot empty{};
+        assert(receiver.satellite_snapshot(empty));
+        assert(empty.generation == bounded.generation + 1 && empty.count == 0 && !empty.truncated);
+
+        for (const bool preserve_gsv : {false, true})
+        {
+            reset_fixture();
+            assert(receiver.configure_legacy_nmea(preserve_gsv, 100) == gnss::Status::ok);
+            assert(std::count(commands.begin(), commands.end(), frame(6, 1, {0xf0, 0x03, 0})) ==
+                   (preserve_gsv ? 0 : 1));
+            assert(std::count(commands.begin(), commands.end(), frame(6, 1, {0xf0, 0x04, 1})) == 1);
+        }
+        std::puts("PASS: bounded NAV-SAT details and legacy NMEA GSV preservation");
     }
 
     void test_identity_and_errors()
@@ -566,6 +679,7 @@ int main()
     test_stationary_application();
     test_configuration();
     test_timing_frames();
+    test_satellite_reports();
     test_identity_and_errors();
     return 0;
 }

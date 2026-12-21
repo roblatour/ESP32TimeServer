@@ -247,7 +247,8 @@ static ServiceEvent announce_event(int64_t now_us, uint16_t sequence, bool sign,
     return event;
 }
 
-static ServiceEvent delay_event(int64_t now_us, bool sign = signed_mode(), uint8_t version = 0)
+static ServiceEvent delay_event(int64_t now_us, bool sign = signed_mode(), uint8_t version = 0,
+                                const uint8_t *correction = nullptr)
 {
     ServiceEvent event{now_us};
     event.deliver = true;
@@ -259,6 +260,8 @@ static ServiceEvent delay_event(int64_t now_us, bool sign = signed_mode(), uint8
     message[20] = 0x30;
     message[1] = version == 0 ? (signed_mode() ? 0x12 : 2) : version;
     message[32] = message[1] == 2 ? 1 : 0;
+    if (correction != nullptr)
+        std::memcpy(message + 8, correction, 8);
     size_t length = PTP_L2_EVENT_SIZE;
 #if PTP_L2_AUTHENTICATION_ENABLED
     if (sign)
@@ -372,6 +375,10 @@ static void test_service_election()
 
 static void test_linuxptp_delay_exchange()
 {
+    const uint8_t corrections[][8] = {
+        {0, 0, 0, 0, 0, 1, 0x80, 0},
+        {0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x80, 0},
+    };
     for (const uint8_t version : {uint8_t{2}, uint8_t{0x12}})
     {
         for (const bool sign : {false, true})
@@ -379,7 +386,7 @@ static void test_linuxptp_delay_exchange()
             if (sign && (!signed_mode() || version == 2))
                 continue;
             const auto request = delay_event(4500000, sign, version);
-            const uint32_t old_responses = s_ptp_delay_responses.load();
+            uint32_t old_responses = s_ptp_delay_responses.load();
             run_service({{4000000}, request});
             const bool accepted = !PTP_L2_AUTHENTICATION_REQUIRED || sign;
             assert(s_ptp_service_active);
@@ -396,6 +403,19 @@ static void test_linuxptp_delay_exchange()
                 assert(ptp_l2_auth_verify(s_last_transmit + 14, s_last_transmit_length - 14) ==
                        (signed_mode() ? ptp_l2_auth_result_t::valid : ptp_l2_auth_result_t::unauthenticated));
 #endif
+                for (const auto &correction : corrections)
+                {
+                    const auto corrected_request = delay_event(4500000, sign, version, correction);
+                    run_service({{4000000}, corrected_request});
+                    assert(s_ptp_delay_responses.load() == old_responses + 2);
+                    assert(std::memcmp(s_last_transmit + 22, correction, sizeof(correction)) == 0);
+#if PTP_L2_AUTHENTICATION_ENABLED
+                    assert(ptp_l2_auth_verify(s_last_transmit + 14, s_last_transmit_length - 14) ==
+                           (signed_mode() ? ptp_l2_auth_result_t::valid : ptp_l2_auth_result_t::unauthenticated));
+#endif
+                    s_ptp_followers.snapshot_and_reset(s_now_us);
+                    ++old_responses;
+                }
             }
         }
     }

@@ -240,8 +240,37 @@
               <div id="mqtt-readings"></div>
             </section>
           </div>
+          <section class="satellite-section" id="satellite-section" aria-labelledby="satellite-title">
+            <header class="satellite-heading">
+              <h3 id="satellite-title" class="live-group-title"><span class="group-num"
+                  aria-hidden="true">06</span>Current satellites</h3>
+              <p id="satellite-summary">Satellite details unavailable on this device.</p>
+            </header>
+            <p class="satellite-state" id="satellite-state" role="status">Satellite details unavailable on this device.</p>
+            <div class="satellite-grid">
+              <div class="satellite-table-wrap">
+                <div class="table-wrap">
+                  <table id="satellite-table">
+                    <caption class="visually-hidden">Current satellites reported by the GNSS receiver</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Constellation</th>
+                        <th scope="col">Satellite ID</th>
+                        <th scope="col">Signal</th>
+                      </tr>
+                    </thead>
+                    <tbody id="satellite-rows"></tbody>
+                  </table>
+                </div>
+              </div>
+              <section class="sky-chart" aria-labelledby="satellite-chart-title">
+                <h4 id="satellite-chart-title">Sky chart</h4>
+                <div id="satellite-chart-content"></div>
+              </section>
+            </div>
+          </section>
           <section class="history" id="history" aria-labelledby="history-title" hidden>
-            <h3 id="history-title" class="live-group-title"><span class="group-num" aria-hidden="true">06</span>Recent
+            <h3 id="history-title" class="live-group-title"><span class="group-num" aria-hidden="true">07</span>Recent
               history</h3>
             <div id="history-data"></div>
           </section>

@@ -45,6 +45,7 @@ namespace webui_access_test
     constexpr esp_err_t ESP_OK = 0;
     constexpr esp_err_t ESP_ERR_INVALID_SIZE = 1;
     constexpr esp_err_t ESP_ERR_NVS_NOT_ENOUGH_SPACE = 2;
+    constexpr esp_err_t ESP_ERR_NVS_NOT_FOUND = 4;
     constexpr esp_err_t ESP_FAIL = -1;
     constexpr int64_t second = 1000000;
     int64_t mock_now = second;
@@ -295,13 +296,62 @@ namespace webui_access_test
     std::atomic<int> s_last_rate{0}, s_ntp_requests_this_second{0};
     int s_recent_requests_mux = 0;
 
+    std::vector<std::string> warnings;
+    template <typename... Args>
+    void log_warning(const char *format, Args... args)
+    {
+        char message[256];
+        std::snprintf(message, sizeof(message), format, args...);
+        warnings.emplace_back(message);
+    }
+
 #define strcasecmp _stricmp
 #define __attribute__(args)
 #define ESP_LOGE(...)
+#define ESP_LOGW(tag, ...) log_warning(__VA_ARGS__)
 #include "webui_access_under_test.h"
+#undef ESP_LOGW
 #undef ESP_LOGE
 #undef __attribute__
 #undef strcasecmp
+
+    void test_boot_load_shedding_thresholds()
+    {
+        Settings defaults;
+        assert(assign_network_value(defaults.network, static_cast<size_t>(NetworkField::host), "TimeServer", 10));
+        assert(assign_device_text(defaults.device, lcd_title_field, "Clock Fixture"));
+        defaults.ip_mode = PreferIPvX;
+        defaults.timing.ntp_load_p4_13 = 6440;
+        defaults.timing.ntp_load_p4_above_13 = 9200;
+        defaults.timing.ntp_load_s31 = 7800;
+        s_state.defaults = defaults;
+        for (const auto &field : timing_fields)
+        {
+            if (!load_shedding_field(field))
+                continue;
+            persisted_record = {};
+            persisted_record.credential.salt[0] = 1;
+            persisted_record.credential.hash[0] = 2;
+            persisted_record.credential.bootstrap = 0;
+            persisted_record.settings = defaults;
+            persisted_record.settings.timing.ntp_load_p4_13 -= 1;
+            auto expected = persisted_record.settings;
+            expected.timing.*field.value = defaults.timing.*field.value;
+            persisted_record.settings.timing.*field.value = defaults.timing.*field.value + 1;
+            warnings.clear();
+            const auto before = commits;
+            assert(read_boot_settings(defaults) && s_state.boot_settings == expected && commits == before);
+            assert(warnings.size() == 1 && warnings[0].find(field.id) != std::string::npos &&
+                   warnings[0].find("will be lowered to " + std::to_string(expected.timing.*field.value)) != std::string::npos);
+            assert(initialize() && commits == before + 1 && persisted_record.settings == expected);
+            warnings.clear();
+            assert(read_boot_settings(defaults) && initialize() && commits == before + 1 && warnings.empty());
+        }
+        ++persisted_record.settings.timing.mqtt_ntp_client_limit;
+        const auto before = commits;
+        assert(!read_boot_settings(defaults) && commits == before);
+        std::puts("PASS: WebUI lowers and persists oversized saved NTP load shedding thresholds once at boot");
+    }
 
     void test_external_switch()
     {
@@ -1611,7 +1661,11 @@ namespace webui_access_test
         constexpr std::time_t minute = 1800000000;
         static std::time_t probe_utc = 0;
         s_state.utc_now = [] { return probe_utc; };
-        s_state.followers = [](int64_t, ptp::ActiveFollower *, size_t) -> size_t { return 0; };
+        s_state.followers = [](int64_t &sample_us, ptp::ActiveFollower *, size_t) -> size_t
+        {
+            sample_us = esp_timer_get_time();
+            return 0;
+        };
         s_state.history.clear();
         s_state.current_status = {};
         s_state.current_status.synchronized = false;
@@ -1807,6 +1861,102 @@ namespace webui_access_test
         s_state.format_date_time = nullptr;
         s_recent_requests.clear();
         std::puts("PASS: Every NTP request creates a newest-first IP/time row, including repeated IPs, with oldest-row eviction and ring wrap");
+    }
+
+    void test_live_follower_snapshot()
+    {
+        const auto previous_services = s_state.boot_settings.services;
+        s_state.boot_settings.services = ptp_l2_service | ptp_l3_service;
+        s_state.current_status = {};
+        s_state.followers = webui_followers;
+        mock_now = 400 * second;
+        static const auto observe_followers = [](int64_t time_us)
+        {
+            constexpr uint8_t identity[10]{1};
+            constexpr uint8_t mac[6]{1};
+            constexpr uint8_t ipv4[4]{192, 0, 2, 17};
+            constexpr uint8_t ipv6[16]{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x17};
+            assert(s_ptp_followers.observe(0, identity, time_us, mac, 0, 5 * second));
+            assert(s_ptp_followers.observe(0, identity, time_us, mac, 1, 10 * second, 1, ipv4, sizeof(ipv4)));
+            assert(s_ptp_followers.observe(0, identity, time_us, mac, 2, 10 * second, 1, ipv6, sizeof(ipv6)));
+        };
+        observe_followers(mock_now - second);
+        mock_send_hook = []
+        {
+            mock_send_hook = nullptr;
+            mock_now += 2 * second;
+            observe_followers(mock_now);
+        };
+        httpd_req_t request;
+        assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"sampleUs\":400000000") != std::string::npos);
+        assert(request.response.find("\"ptpL2Followers\":[{") != std::string::npos);
+        assert(request.response.find("\"ageSeconds\":0,\"agePercentOfTimeout\":0}") != std::string::npos);
+        assert(request.response.find("\"ageSeconds\":0,\"agePercentOfTimeout\":0,\"family\":\"IPv4\",\"address\":\"192.0.2.17\"}") != std::string::npos);
+        assert(request.response.find("\"ageSeconds\":0,\"agePercentOfTimeout\":0,\"family\":\"IPv6\",\"address\":\"2001:db8::17\"}") != std::string::npos);
+
+        const auto body_at_age = [&](int64_t age)
+        {
+            mock_now = 402 * second + age;
+            request = {};
+            assert(live_response(&request) == ESP_OK);
+            return request.response;
+        };
+        assert(body_at_age(2500000 - 1).find("\"ageSeconds\":2,\"agePercentOfTimeout\":49") != std::string::npos);
+        assert(body_at_age(2500000).find("\"ageSeconds\":2,\"agePercentOfTimeout\":50") != std::string::npos);
+        assert(body_at_age(4 * second).find("\"ageSeconds\":4,\"agePercentOfTimeout\":80") != std::string::npos);
+        const auto l2_expired = body_at_age(5 * second);
+        assert(l2_expired.find("\"ptpL2Followers\":[]") != std::string::npos);
+        assert(l2_expired.find("\"ageSeconds\":5,\"agePercentOfTimeout\":50,\"family\":\"IPv4\"") != std::string::npos);
+        assert(l2_expired.find("\"ageSeconds\":5,\"agePercentOfTimeout\":50,\"family\":\"IPv6\"") != std::string::npos);
+        assert(body_at_age(8 * second).find("\"ageSeconds\":8,\"agePercentOfTimeout\":80,\"family\":\"IPv6\"") != std::string::npos);
+        mock_critical_busy = true;
+        assert(body_at_age(8 * second).find("\"ptpL3Followers\"") == std::string::npos);
+        mock_critical_busy = false;
+        assert(body_at_age(10 * second).find("\"ptpL3Followers\":[]") != std::string::npos);
+        s_state.boot_settings.services = previous_services;
+        s_state.followers = nullptr;
+        s_ptp_followers.clear();
+        std::puts("PASS: WebUI keeps L2, IPv4 and IPv6 followers refreshed during a poll and uses independent timeouts");
+    }
+
+    void test_satellite_live_response()
+    {
+        s_state.current_status = {};
+        mock_now = 300 * second;
+        s_state.current_status.satellite_details_enabled = true;
+        s_state.current_status.satellite_details_reported = true;
+        auto &snapshot = s_state.current_status.satellite_details;
+        snapshot.generation = 7;
+        snapshot.received_us = mock_now - 3 * second;
+        snapshot.count = 2;
+        snapshot.truncated = true;
+        snapshot.satellites[0] = {0, 5, 41, 30, 90};
+        snapshot.satellites[1] = {2, 301, 0, INT8_MAX, INT16_MAX};
+
+        httpd_req_t request;
+        assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"satelliteDetails\":{\"available\":true,\"reported\":true,\"generation\":7,\"ageUs\":3000000,\"truncated\":true,\"satellites\":[") != std::string::npos);
+        assert(request.response.find("{\"constellation\":0,\"id\":5,\"cno\":41,\"elevation\":30,\"azimuth\":90}") != std::string::npos);
+        assert(request.response.find("{\"constellation\":2,\"id\":301,\"cno\":null,\"elevation\":null,\"azimuth\":null}") != std::string::npos);
+
+        s_state.current_status.satellite_details_enabled = false;
+        request = {};
+        assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"satelliteDetails\":null") != std::string::npos);
+
+        s_state.current_status.satellite_details_enabled = true;
+        s_state.current_status.satellite_details_reported = false;
+        request = {};
+        assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"satelliteDetails\":{\"available\":true,\"reported\":false}") != std::string::npos);
+
+        s_state.current_status.satellite_details_reported = true;
+        s_state.current_status.satellite_details.count = 0;
+        request = {};
+        assert(live_response(&request) == ESP_OK);
+        assert(request.response.find("\"satellites\":[]") != std::string::npos);
+        std::puts("PASS: Live response distinguishes unavailable, waiting, zero-satellite, and populated reports");
     }
 
     void test_certificate_updates()
@@ -2187,9 +2337,12 @@ int main()
     webui_access_test::test_certificate_expiry();
     webui_access_test::test_history_samples();
     webui_access_test::test_history_minute_alignment();
+    webui_access_test::test_satellite_live_response();
+    webui_access_test::test_live_follower_snapshot();
     webui_access_test::test_live_timestamps();
     webui_access_test::test_ntp_request_rows();
     webui_access_test::test_external_switch();
+    webui_access_test::test_boot_load_shedding_thresholds();
     using namespace webui;
     Settings defaults;
     const auto set_network = [](NetworkSettings &network, NetworkField field, const char *value)

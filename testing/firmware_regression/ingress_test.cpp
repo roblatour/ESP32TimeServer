@@ -25,6 +25,10 @@ static std::atomic<int64_t> s_last_load_shedding_us{0}, s_last_ntp_input_us{0}, 
 static std::atomic<uint64_t> s_ntp_admission_deadline{0};
 static std::atomic<uint32_t> s_ntp_input_count{0}, s_ethernet_rx_frames{0}, s_ntp_requests_this_second{0};
 static std::atomic<bool> s_ntp_shed_during_period{false};
+namespace webui
+{
+static bool live_action_active(int64_t) { return false; }
+}
 static std::atomic<bool> s_ntp_external_responses_enabled{true}, s_hardware_ntp_accepting{true};
 static int64_t s_now_us = 1000000;
 static int64_t esp_timer_get_time() { return s_now_us; }

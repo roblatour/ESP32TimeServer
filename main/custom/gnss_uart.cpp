@@ -17,7 +17,8 @@
 namespace
 {
     constexpr uart_port_t GNSS_UART_PORT = UART_NUM_1;
-    constexpr int GNSS_RX_BUFFER_SIZE = 256;
+    // Hold a full satellite report alongside timing data between owner reads.
+    constexpr int GNSS_RX_BUFFER_SIZE = 4096;
     constexpr int GNSS_RX_FIFO_HIGH_BAUD = SOC_UART_FIFO_LEN > 120 ? 120 : SOC_UART_FIFO_LEN - 6;
     constexpr const char *TAG = "gnss_uart";
     static_assert(SOC_UART_FIFO_LEN > 6, "GNSS UART FIFO must hold more than six bytes");

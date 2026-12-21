@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <ctime>
 
+#include "../satellite_snapshot.h"
+
 struct sockaddr_storage;
 struct esp_netif_obj;
 namespace ptp
@@ -58,6 +60,9 @@ namespace webui
         ServiceTiming ntp;
         ServiceTiming ptp_l2;
         ServiceTiming ptp_l3;
+        bool satellite_details_enabled = false;
+        bool satellite_details_reported = false;
+        gnss::SatelliteSnapshot satellite_details{};
     };
 
     struct DisplayFormat
@@ -82,6 +87,9 @@ namespace webui
     bool feature_enabled(Feature feature);
     uint8_t effective_rgb_led_module();
     bool collecting_status();
+    // True while a signed-in browser is polling the Live Action tab.
+    bool live_action_active(int64_t now_us);
+    bool is_enabled();
     void enable_entropy();
     bool load_boot_settings(bool nvs_ready);
     bool external_switch_requested();
@@ -89,7 +97,7 @@ namespace webui
     // format_date_time uses the LCD's local time format and time zone; its last argument selects date first.
     // external_switch_gpio is a conflict-free switch pin or -1; it is only monitored in switch mode.
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
-               std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
+               std::time_t (*utc_now)(), size_t (*followers)(int64_t &, ptp::ActiveFollower *, size_t),
                void (*format_date_time)(std::time_t, char *, size_t, bool), uint32_t chip_revision,
                void (*controlled_restart)(const char *));
     void note_ntp_rate(uint32_t rate);

@@ -333,6 +333,19 @@ namespace
         CHECK(parse(frame, frame.size()) == ptp::MessageKind::DelayRequest);
         write_u32(frame.data() + 14 + 40, 1000000000U);
         CHECK(parse(frame, frame.size()) == ptp::MessageKind::Invalid);
+
+        const uint8_t corrections[][8] = {
+            {0, 0, 0, 0, 0, 0, 0, 0},
+            {0, 0, 0, 0, 0, 1, 0x80, 0},
+            {0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x80, 0},
+        };
+        for (const auto &correction : corrections)
+        {
+            frame = make_delay_request();
+            std::memcpy(frame.data() + 14 + 8, correction, sizeof(correction));
+            CHECK(ptp::parse_l2_frame(frame.data(), frame.size(), 7, nullptr, parsed) == ptp::MessageKind::DelayRequest);
+            CHECK(std::memcmp(parsed.correction_field, correction, sizeof(correction)) == 0);
+        }
     }
 
     void test_frame_ethernet_and_dispatch_validation()
@@ -399,7 +412,9 @@ namespace
         {
             frame = make_delay_request();
             frame[14 + i] = 1;
-            CHECK(parse(frame, frame.size()) == ptp::MessageKind::Invalid);
+            ptp::ParsedMessage parsed{};
+            CHECK(ptp::parse_l2_frame(frame.data(), frame.size(), 7, nullptr, parsed) == ptp::MessageKind::DelayRequest);
+            CHECK(parsed.correction_field[i - 8] == 1);
         }
         for (size_t i = 16; i < 20; ++i)
         {

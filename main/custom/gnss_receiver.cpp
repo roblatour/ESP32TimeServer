@@ -29,6 +29,7 @@ namespace gnss
         constexpr uint8_t CLASS_SEC = 0x27;
         constexpr uint8_t NAV_PVT = 0x07;
         constexpr uint8_t NAV_TIMELS = 0x26;
+        constexpr uint8_t NAV_SAT = 0x35;
         constexpr uint8_t CFG_VALSET = 0x8a;
         constexpr uint8_t CFG_VALGET = 0x8b;
         constexpr uint8_t CFG_MSG = 0x01;
@@ -37,6 +38,7 @@ namespace gnss
         constexpr uint32_t UART1_BAUD = 0x40520001;
         constexpr uint32_t UART1_INPUT_UBX = 0x10730001;
         constexpr uint32_t PVT_UART1_RATE = 0x20910007;
+        constexpr uint32_t SAT_UART1_RATE = 0x20910016;
         constexpr uint32_t DYNAMIC_MODEL = 0x20110021;
         constexpr uint8_t LAYER_RAM = 0x01;
         constexpr uint8_t LAYER_RAM_BBR = 0x03;
@@ -47,7 +49,9 @@ namespace gnss
             switch (message_class)
             {
             case CLASS_NAV:
-                return (message_id == NAV_PVT || message_id == NAV_TIMELS) && offset < 24;
+                return ((message_id == NAV_PVT || message_id == NAV_TIMELS) && offset < 24) ||
+                       (message_id == NAV_SAT &&
+                        offset < Receiver::NAV_SAT_HEADER_SIZE + satellite_snapshot_capacity * Receiver::NAV_SAT_RECORD_SIZE);
             case CLASS_ACK:
                 return (message_id == 0 || message_id == 1) && offset < 2;
             case CLASS_CFG:
@@ -171,6 +175,7 @@ namespace gnss
         reset_parser();
         pending_pvt_ = {};
         generation_ = 0;
+        satellite_generation_ = 0;
         pvt_pending_ = false;
         automatic_pvt_ = false;
     }
@@ -200,6 +205,49 @@ namespace gnss
         solution.received_us = esp_timer_get_time();
         pending_pvt_ = solution;
         pvt_pending_ = true;
+    }
+
+    void Receiver::accept_satellites()
+    {
+        if (skip_satellite_frame_ || pvt_pending_ || frame_.length < NAV_SAT_HEADER_SIZE || frame_.payload[4] != 1 ||
+            frame_.payload[6] != 0 || frame_.payload[7] != 0)
+            return;
+
+        const uint8_t count = frame_.payload[5];
+        if (frame_.length != NAV_SAT_HEADER_SIZE + static_cast<size_t>(count) * NAV_SAT_RECORD_SIZE)
+            return;
+
+        SatelliteSnapshot parsed{};
+        parsed.truncated = count > MAX_NAV_SAT_RECORDS;
+        const uint8_t *record = frame_.payload + NAV_SAT_HEADER_SIZE;
+        for (uint8_t i = 0; i < count && i < MAX_NAV_SAT_RECORDS; ++i, record += NAV_SAT_RECORD_SIZE)
+        {
+            SatelliteRecord satellite{};
+            satellite.constellation = record[0];
+            satellite.satellite_id = record[1];
+            satellite.cno_dbhz = record[2];
+            satellite.elevation_deg = get_i8(record[3]);
+            satellite.azimuth_deg = static_cast<int16_t>(get_u16(record + 4));
+            if ((satellite.elevation_deg != INT8_MAX &&
+                 (satellite.elevation_deg < -90 || satellite.elevation_deg > 90)) ||
+                (satellite.azimuth_deg != INT16_MAX &&
+                 (satellite.azimuth_deg < 0 || satellite.azimuth_deg > 360)))
+                return;
+
+            for (uint8_t previous = 0; previous < parsed.count; ++previous)
+            {
+                const auto &existing = parsed.satellites[previous];
+                if (existing.constellation == satellite.constellation &&
+                    existing.satellite_id == satellite.satellite_id)
+                    return;
+            }
+            parsed.satellites[parsed.count++] = satellite;
+        }
+
+        parsed.generation = satellite_generation_ + 1;
+        parsed.received_us = esp_timer_get_time();
+        if (satellite_snapshot_publisher_.publish(parsed))
+            satellite_generation_ = parsed.generation;
     }
 
     bool Receiver::parse_byte(uint8_t byte)
@@ -240,13 +288,17 @@ namespace gnss
             frame_.length |= static_cast<uint16_t>(byte) << 8;
             checksum(byte);
             offset_ = 0;
-            if (frame_.length > MAX_PAYLOAD)
+            skip_satellite_frame_ = pvt_pending_ && frame_.message_class == CLASS_NAV && frame_.message_id == NAV_SAT;
+            if (frame_.length > MAX_PAYLOAD &&
+                (frame_.message_class != CLASS_NAV || frame_.message_id != NAV_SAT ||
+                 frame_.length > MAX_NAV_SAT_FRAME_SIZE - 8 ||
+                 (frame_.length - NAV_SAT_HEADER_SIZE) % NAV_SAT_RECORD_SIZE != 0))
                 reset_parser();
             else
                 state_ = frame_.length == 0 ? ParseState::checksum_a : ParseState::payload;
             break;
         case ParseState::payload:
-            if (retain_payload_byte(frame_.message_class, frame_.message_id, offset_))
+            if (!skip_satellite_frame_ && retain_payload_byte(frame_.message_class, frame_.message_id, offset_))
                 frame_.payload[offset_] = byte;
             ++offset_;
             checksum(byte);
@@ -269,6 +321,8 @@ namespace gnss
             }
             if (frame_.message_class == CLASS_NAV && frame_.message_id == NAV_PVT)
                 accept_pvt();
+            else if (frame_.message_class == CLASS_NAV && frame_.message_id == NAV_SAT)
+                accept_satellites();
             return true;
         }
         }
@@ -483,7 +537,7 @@ namespace gnss
         return optional == Status::transport_error || optional == Status::invalid_argument ? optional : Status::ok;
     }
 
-    Status Receiver::configure_legacy_nmea(uint32_t timeout_ms)
+    Status Receiver::configure_legacy_nmea(bool preserve_gsv, uint32_t timeout_ms)
     {
         static constexpr uint8_t messages[][3] = {
             {0xf0, 0x00, 0}, // GGA disabled
@@ -499,6 +553,8 @@ namespace gnss
         {
             if (esp_timer_get_time() >= deadline)
                 break;
+            if (preserve_gsv && message[1] == 0x03)
+                continue;
             const uint8_t payload[] = {message[0], message[1], message[2]};
             if (transact(CLASS_CFG, CFG_MSG, payload, sizeof(payload), true, deadline) == Status::ok)
                 configured = true;
@@ -519,6 +575,22 @@ namespace gnss
         if (result == Status::ok && actual != rate)
             result = Status::malformed;
         automatic_pvt_ = result == Status::ok;
+        return result;
+    }
+
+    Status Receiver::enable_automatic_satellite_reports(uint32_t timeout_ms)
+    {
+        static_assert(NAV_SAT_HEADER_SIZE + MAX_NAV_SAT_RECORDS * NAV_SAT_RECORD_SIZE <= MAX_PAYLOAD,
+                      "Bounded NAV-SAT reports must fit the existing UBX payload buffer");
+        const uint32_t rate = 1;
+        const uint8_t width = 1;
+        const int64_t deadline = deadline_after(timeout_ms);
+        Status result = write_config(&SAT_UART1_RATE, &rate, &width, 1, LAYER_RAM, deadline);
+        uint32_t actual = 0;
+        if (result == Status::ok)
+            result = read_config(SAT_UART1_RATE, 1, actual, deadline);
+        if (result == Status::ok && actual != rate)
+            result = Status::malformed;
         return result;
     }
 
@@ -672,5 +744,10 @@ namespace gnss
         solution = pending_pvt_;
         pvt_pending_ = false;
         return Status::ok;
+    }
+
+    bool Receiver::satellite_snapshot(SatelliteSnapshot &snapshot) const
+    {
+        return satellite_snapshot_publisher_.read(snapshot) && snapshot.generation != 0;
     }
 }

@@ -34,7 +34,21 @@ The WebUI has two main tabs:
   > impact ESP32TimeServer's performance or accuracy for most home labs
   > environments under normal load (as requests from them are normally no where
   > near the server's capacity which is measured in thousands of request per
-  > second).
+  > second). While Live Action is open, the NTP load-shedding threshold is
+  > reduced by 10% to leave processing headroom for the WebUI.
+
+In the PTP L2 and PTP L3 UDP Multicast follower tables, **Last seen** shows
+elapsed time (for example, `<=1 s`). Only the elapsed-time text is colored:
+black below 50% of the follower timeout, amber at 50%, and red at 80%.
+
+**Current satellites** shows cached receiver reports in Live Action, with the
+sky chart always visible. No firmware setting is needed. UBX receivers use
+NAV-SAT; the server requests automatic reports after initial time sync only
+when the serial link has enough headroom for timing traffic. NMEA mode uses
+GSV sentences already emitted by the receiver. If an NMEA receiver does not
+send GSV, enable that output on the receiver itself. The chart stays empty
+until valid sky positions are reported. The table and chart show up to 32
+satellites per snapshot and indicate when a report is limited.
 
 Device date and time shows **Date and time not yet synchronized** in red until
 the first GNSS fix. It then always displays the date and time, in yellow until
@@ -57,6 +71,9 @@ refreshes rather than recalculated.
   > - **Stored** which supersede the Firmware defaults and may be changed by
   >   you, and
   > - **Proposed** which are your pending changes to be stored.
+
+If a stored NTP load-shedding threshold exceeds the firmware limit, the device
+logs a warning at startup, applies the firmware limit, and saves the lower value.
 
 > **Note:** Some settings may be changed in real time (live), others require a
 > restart, and some can only be viewed and need to be updated by rebuilding

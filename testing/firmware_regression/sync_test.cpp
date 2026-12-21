@@ -85,7 +85,7 @@ static bool wait_for_pps_capture_event(PpsCaptureEvent *event, uint32_t)
     event->approximate_edge_us = s_now_us;
     return s_have_pps;
 }
-static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *data, uint32_t timeout_ms)
+static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *data, uint32_t timeout_ms, bool = true)
 {
     if (!s_nmea_valid)
     {

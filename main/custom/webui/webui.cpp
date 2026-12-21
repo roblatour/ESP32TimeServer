@@ -207,7 +207,7 @@ namespace webui
             Settings defaults{};
             Settings boot_settings{};
             bool fresh = false;
-            bool migration_pending = false;
+            bool record_rewrite_pending = false;
             void (*format_date_time)(std::time_t, char *, size_t, bool) = nullptr;
             Identity identity{};
             UploadedIdentity uploaded{};
@@ -249,7 +249,7 @@ namespace webui
             esp_netif_t *(*ready_ethernet)() = nullptr;
             Status (*status)() = nullptr;
             std::time_t (*utc_now)() = nullptr;
-            size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t) = nullptr;
+            size_t (*followers)(int64_t &, ptp::ActiveFollower *, size_t) = nullptr;
             Recent<HistorySample, max_history_count> history;
             std::array<ptp::ActiveFollower, MQTT_PTP_CLIENT_REPORT_LIMIT> follower_scratch{};
             struct ifreq ethernet_interface{};
@@ -271,6 +271,8 @@ namespace webui
             }
         };
         std::atomic<bool> s_collect_rate{false};
+        std::atomic<int64_t> s_live_action_until_us{0};
+        std::atomic<bool> s_webui_enabled{false};
         std::atomic<int32_t> s_last_rate{-1};
         std::atomic<uint32_t> s_ntp_requests_this_second{0};
         std::atomic<uint32_t> s_history_ntp_requests{0};
@@ -991,7 +993,7 @@ namespace webui
             }
             const auto result = decode(bytes, size, defaults, s_state.record);
             // Set when a later firmware's decoder accepts an older schema; initialize() then rewrites it.
-            s_state.migration_pending = result == DecodeResult::ok && bytes[3] != schema_version;
+            s_state.record_rewrite_pending = result == DecodeResult::ok && bytes[3] != schema_version;
             mbedtls_platform_zeroize(bytes, max_record_size);
             if (result != DecodeResult::ok)
             {
@@ -1010,7 +1012,7 @@ namespace webui
                 return false;
             }
             for (const auto &field : timing_fields)
-                if (s_state.record.settings.timing.*field.value > timing_maximum(field))
+                if (!load_shedding_field(field) && s_state.record.settings.timing.*field.value > timing_maximum(field))
                 {
                     ESP_LOGE(tag, "WebUI disabled: saved %s exceeds this firmware's limit; record retained", field.id);
                     return false;
@@ -1034,6 +1036,20 @@ namespace webui
             {
                 ESP_LOGE(tag, "WebUI disabled: invalid saved service settings; record retained. %s", problem);
                 return false;
+            }
+            for (const auto &field : timing_fields)
+            {
+                if (!load_shedding_field(field))
+                    continue;
+                auto &saved = s_state.record.settings.timing.*field.value;
+                const auto limit = timing_maximum(field);
+                if (saved <= limit)
+                    continue;
+                ESP_LOGW(tag, "Saved %s (%lu requests/s) exceeds this firmware's limit; "
+                              "the stored value will be lowered to %lu requests/s",
+                         field.id, static_cast<unsigned long>(saved), static_cast<unsigned long>(limit));
+                saved = limit;
+                s_state.record_rewrite_pending = true;
             }
             s_state.active_slot = active;
             s_state.boot_settings = s_state.record.settings;
@@ -1102,12 +1118,14 @@ namespace webui
                 if (!provision_password(s_state.record))
                     return false;
             }
-            if (s_state.migration_pending)
+            if (s_state.record_rewrite_pending)
             {
-                // Rewrite an older-schema record in the current layout once it has been read successfully.
-                const Record migrated = s_state.record;
-                if (!commit(migrated))
+                if (!commit(s_state.record))
+                {
+                    ESP_LOGE(tag, "WebUI disabled: could not persist the updated settings record");
                     return false;
+                }
+                s_state.record_rewrite_pending = false;
             }
 
             if (identity_result == ESP_ERR_NVS_NOT_FOUND)
@@ -3062,8 +3080,12 @@ namespace webui
                 first = false;
                 char identity[21];
                 encode_hex(follower.identity, sizeof(follower.identity), identity);
-                entry.append(",\"portIdentity\":\"%s\",\"ageSeconds\":%lld", identity,
-                             static_cast<long long>((now - follower.last_seen_us) / second));
+                const uint64_t age_us = static_cast<uint64_t>(now - follower.last_seen_us);
+                entry.append(",\"portIdentity\":\"%s\",\"ageSeconds\":%llu", identity,
+                             static_cast<unsigned long long>(age_us / second));
+                if (follower.timeout_us > 0)
+                    entry.append(",\"agePercentOfTimeout\":%llu",
+                                 static_cast<unsigned long long>(age_us * 100 / follower.timeout_us));
                 if (udp)
                 {
                     const int address_family = follower.transport == 1 ? AF_INET : AF_INET6;
@@ -3111,7 +3133,7 @@ namespace webui
             if (!history_sample_due(status.utc_epoch, handled_minute))
                 return;
 
-            const int64_t now = esp_timer_get_time();
+            int64_t now = esp_timer_get_time();
             const size_t count = s_state.followers(now, s_state.follower_scratch.data(), s_state.follower_scratch.size());
             int32_t l2 = -1;
             int32_t l3 = -1;
@@ -3149,6 +3171,9 @@ namespace webui
         {
             const Status status = s_state.status();
             const int64_t now = esp_timer_get_time();
+            // Live Action polls at the refresh rate; treat it as open until the browser's stale-sample window lapses.
+            s_live_action_until_us.store(now + (2 * static_cast<int64_t>(s_state.record.settings.refresh_seconds) + 1) * second,
+                                         std::memory_order_relaxed);
             secure_headers(request);
             httpd_resp_set_type(request, "application/json");
             JsonBuffer json;
@@ -3190,12 +3215,65 @@ namespace webui
             if (json.send(request) != ESP_OK)
                 return ESP_FAIL;
 
+            if (httpd_resp_sendstr_chunk(request, ",\"satelliteDetails\":") != ESP_OK)
+                return ESP_FAIL;
+            if (!status.satellite_details_enabled)
+            {
+                if (httpd_resp_sendstr_chunk(request, "null") != ESP_OK)
+                    return ESP_FAIL;
+            }
+            else if (!status.satellite_details_reported)
+            {
+                if (httpd_resp_sendstr_chunk(request, "{\"available\":true,\"reported\":false}") != ESP_OK)
+                    return ESP_FAIL;
+            }
+            else
+            {
+                const auto &snapshot = status.satellite_details;
+                const int64_t age_us = now >= snapshot.received_us ? now - snapshot.received_us : 0;
+                JsonBuffer satellite_header;
+                satellite_header.append("{\"available\":true,\"reported\":true,\"generation\":%lu,\"ageUs\":%lld,"
+                                        "\"truncated\":%s,\"satellites\":[",
+                                        static_cast<unsigned long>(snapshot.generation),
+                                        static_cast<long long>(age_us), snapshot.truncated ? "true" : "false");
+                if (satellite_header.send(request) != ESP_OK)
+                    return ESP_FAIL;
+                for (uint8_t i = 0; i < snapshot.count; ++i)
+                {
+                    const auto &satellite = snapshot.satellites[i];
+                    JsonBuffer entry;
+                    entry.append("%s{\"constellation\":%u,\"id\":%u,\"cno\":",
+                                 i == 0 ? "" : ",", static_cast<unsigned>(satellite.constellation),
+                                 static_cast<unsigned>(satellite.satellite_id));
+                    if (satellite.cno_dbhz == 0)
+                        entry.append("null");
+                    else
+                        entry.append("%u", static_cast<unsigned>(satellite.cno_dbhz));
+                    entry.append(",\"elevation\":");
+                    if (satellite.elevation_deg == INT8_MAX)
+                        entry.append("null");
+                    else
+                        entry.append("%d", static_cast<int>(satellite.elevation_deg));
+                    entry.append(",\"azimuth\":");
+                    if (satellite.azimuth_deg == INT16_MAX)
+                        entry.append("null");
+                    else
+                        entry.append("%d", static_cast<int>(satellite.azimuth_deg));
+                    entry.append("}");
+                    if (entry.send(request) != ESP_OK)
+                        return ESP_FAIL;
+                }
+                if (httpd_resp_sendstr_chunk(request, "]}") != ESP_OK)
+                    return ESP_FAIL;
+            }
+
             if (service_enabled(ptp_l2_service) || service_enabled(ptp_l3_service))
             {
-                const size_t count = s_state.followers(now, s_state.follower_scratch.data(), s_state.follower_scratch.size());
+                int64_t follower_sample_us = 0;
+                const size_t count = s_state.followers(follower_sample_us, s_state.follower_scratch.data(), s_state.follower_scratch.size());
                 if (count != SIZE_MAX &&
-                    ((service_enabled(ptp_l2_service) && send_followers(request, false, count, now) != ESP_OK) ||
-                     (service_enabled(ptp_l3_service) && send_followers(request, true, count, now) != ESP_OK)))
+                    ((service_enabled(ptp_l2_service) && send_followers(request, false, count, follower_sample_us) != ESP_OK) ||
+                     (service_enabled(ptp_l3_service) && send_followers(request, true, count, follower_sample_us) != ESP_OK)))
                     return ESP_FAIL;
             }
 
@@ -4338,6 +4416,16 @@ namespace webui
         return s_collect_rate.load(std::memory_order_relaxed);
     }
 
+    bool live_action_active(int64_t now_us)
+    {
+        return now_us < s_live_action_until_us.load(std::memory_order_relaxed);
+    }
+
+    bool is_enabled()
+    {
+        return s_webui_enabled.load(std::memory_order_acquire);
+    }
+
     DisplayFormat effective_display_format()
     {
         const uint8_t flags = s_display_format.load(std::memory_order_acquire);
@@ -4404,7 +4492,7 @@ namespace webui
     }
 
     void start(bool configuration_ready, int external_switch_gpio, esp_netif_obj *(*ready_ethernet)(), Status (*status)(),
-               std::time_t (*utc_now)(), size_t (*followers)(int64_t, ptp::ActiveFollower *, size_t),
+               std::time_t (*utc_now)(), size_t (*followers)(int64_t &, ptp::ActiveFollower *, size_t),
                void (*format_date_time)(std::time_t, char *, size_t, bool), uint32_t chip_revision,
                void (*controlled_restart)(const char *))
     {
@@ -4434,6 +4522,8 @@ namespace webui
         s_request_mutex = xSemaphoreCreateMutexStatic(&s_request_mutex_memory);
         if (xTaskCreate(supervise, "webui_control", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS)
             ESP_LOGE(tag, "WebUI disabled: could not allocate control task");
+        else
+            s_webui_enabled.store(s_state.boot_settings.enabled != webui_disabled, std::memory_order_release);
     }
 
     void note_ntp_rate(uint32_t rate)

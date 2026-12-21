@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.4
+// ESP32 Time Server v4.2.5
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -169,12 +169,16 @@ static time_t utc_now()
 static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold = 0;
 static constexpr uint32_t NTP_ADMISSION_BURST_REQUESTS = 8;
 static constexpr uint64_t NTP_ADMISSION_TOKEN_SCALE = 1000000ULL;
+// While Live Action is open, each admission costs 10/9 tokens, reducing the threshold by 10% without rescaling
+// the admission deadline.
+static constexpr uint64_t NTP_LIVE_ACTION_ADMISSION_TOKEN_SCALE = (NTP_ADMISSION_TOKEN_SCALE * 10 + 8) / 9;
 
 static esp_eth_handle_t s_eth_handle = nullptr;
 static esp_netif_t *s_eth_netif = nullptr;
 static std::atomic<bool> s_webui_ethernet_initialized{false};
 static webui::TimingSettings s_webui_timing{};
 static std::atomic<int32_t> s_webui_satellite_count{-1};
+static std::atomic<bool> s_webui_satellite_details_enabled{false};
 static std::atomic<std::time_t> s_webui_initial_gnss_utc_epoch{0};
 static std::atomic<int64_t> s_webui_initial_gnss_sample_us{0};
 
@@ -936,7 +940,9 @@ static bool admit_ntp_request()
 
     // Scaled virtual time preserves fractional request intervals (including 8,500/s).
     const uint64_t now_scaled = static_cast<uint64_t>(now_us) * NTP_Requests_Per_Second_Load_Shedding_Threshold;
-    const uint64_t latest_admission = now_scaled + (NTP_ADMISSION_BURST_REQUESTS - 1) * NTP_ADMISSION_TOKEN_SCALE;
+    const uint64_t token = webui::live_action_active(now_us) ? NTP_LIVE_ACTION_ADMISSION_TOKEN_SCALE
+                                                             : NTP_ADMISSION_TOKEN_SCALE;
+    const uint64_t latest_admission = now_scaled + (NTP_ADMISSION_BURST_REQUESTS - 1) * token;
     uint64_t current = s_ntp_admission_deadline.load(std::memory_order_relaxed);
     for (;;)
     {
@@ -946,7 +952,7 @@ static bool admit_ntp_request()
             record_ntp_load_shedding(now_us);
             return false;
         }
-        const uint64_t next = base + NTP_ADMISSION_TOKEN_SCALE;
+        const uint64_t next = base + token;
         if (s_ntp_admission_deadline.compare_exchange_weak(current, next, std::memory_order_relaxed))
             return true;
     }
@@ -1179,7 +1185,7 @@ static bool read_gnss_uart_byte(uint8_t *value, bool *has_data)
 // The following flag for National Marine Electronics Association (NEMA) fallback doesn't determine if it is allowed or not
 // rather the program sets it to true if it is required (due to an older / ubox noncompliant hardware gnss module being used)
 
-static bool s_use_nmea_fallback = false;
+static std::atomic<bool> s_use_nmea_fallback{false};
 static bool s_gnss_is_max_m10s = false;
 static std::atomic<bool> s_gnss_locked{false};
 static std::atomic<int64_t> s_gnss_lock_started_us{0};
@@ -4037,6 +4043,8 @@ static void ptp_l2_service_task(void *parameter)
                         portEXIT_CRITICAL(&s_ptp_followers_mux);
                         uint8_t response[PTP_L2_TX_FRAME_SIZE]{};
                         ptp_l2_build_frame(response, 9, parsed.sequence_id, PTP_L2_DELAY_RESP_SIZE);
+                        memcpy(response + PTP_L2_FRAME_HEADER_SIZE + 8, parsed.correction_field,
+                               sizeof(parsed.correction_field));
                         const bool mapped = ptp_write_timestamp(response + PTP_L2_FRAME_HEADER_SIZE + 34, received.timestamp);
                         memcpy(response + PTP_L2_FRAME_HEADER_SIZE + 44, parsed.source_port_identity, 10);
                         if (mapped)
@@ -5125,9 +5133,16 @@ struct nmea_gsv_group_t
     uint8_t satellites_in_view = 0;
     uint32_t last_updated_ms = 0;
     bool published = false;
+    bool details_in_progress = false;
+    bool details_complete = false;
+    uint8_t details_count = 0;
+    uint32_t details_updated_ms = 0;
+    gnss::SatelliteRecord pending_details[gnss::satellite_snapshot_capacity]{};
+    gnss::SatelliteRecord completed_details[gnss::satellite_snapshot_capacity]{};
 };
 
 static nmea_gsv_group_t s_nmea_gsv_groups[NMEA_GSV_GROUP_LIMIT]{};
+static gnss::SatelliteSnapshotPublisher s_nmea_satellite_snapshots;
 
 static bool is_nmea_checksum_valid(const char *sentence)
 {
@@ -5137,6 +5152,13 @@ static bool is_nmea_checksum_valid(const char *sentence)
     const char *checksum_marker = strrchr(sentence, '*');
     if (checksum_marker == nullptr || checksum_marker[1] == '\0' || checksum_marker[2] == '\0' || checksum_marker[3] != '\0')
         return false;
+
+    for (int i = 1; i <= 2; ++i)
+    {
+        const char ch = checksum_marker[i];
+        if (!is_digit_char(ch) && !(ch >= 'A' && ch <= 'F') && !(ch >= 'a' && ch <= 'f'))
+            return false;
+    }
 
     unsigned int expected_checksum = 0;
     if (sscanf(checksum_marker + 1, "%2X", &expected_checksum) != 1)
@@ -5154,7 +5176,7 @@ static bool parse_nmea_uint8_field(const char *sentence, int field_index, uint8_
     if (value == nullptr)
         return false;
 
-    char field[4] = "";
+    char field[5] = "";
     if (!get_nmea_field(sentence, field_index, field, sizeof(field)) || field[0] == '\0')
         return false;
 
@@ -5174,6 +5196,8 @@ static bool parse_nmea_uint8_field(const char *sentence, int field_index, uint8_
 
 static void publish_nmea_gsv_satellite_count(uint32_t now_ms)
 {
+    if (ubloxCompliantGnssReceiverEnabled)
+        return;
     if (!mqttEnabled)
     {
         if (!webui::collecting_status())
@@ -5221,7 +5245,10 @@ static void expire_nmea_gsv_groups(uint32_t now_ms)
     {
         if (group.talker[0] != '\0' && (now_ms - group.last_updated_ms) > NMEA_GSV_GROUP_EXPIRY_MS)
         {
-            group = nmea_gsv_group_t{};
+            group.talker[0] = '\0';
+            group.published = false;
+            group.details_in_progress = false;
+            group.details_complete = false;
             group_expired = true;
         }
     }
@@ -5230,7 +5257,148 @@ static void expire_nmea_gsv_groups(uint32_t now_ms)
         publish_nmea_gsv_satellite_count(now_ms);
 }
 
-static void process_nmea_gsv_sentence(const char *sentence)
+static uint8_t nmea_gsv_constellation(const char *talker, uint16_t satellite_id)
+{
+    if (strcmp(talker, "GA") == 0)
+        return 2;
+    if (strcmp(talker, "GB") == 0 || strcmp(talker, "BD") == 0)
+        return 3;
+    if (strcmp(talker, "GQ") == 0 || strcmp(talker, "QZ") == 0)
+        return 5;
+    if (strcmp(talker, "GL") == 0)
+        return 6;
+    if (strcmp(talker, "GI") == 0)
+        return 7;
+
+    const bool mixed = strcmp(talker, "GN") == 0;
+    if (!mixed && strcmp(talker, "GP") != 0)
+        return gnss::unknown_constellation;
+    if ((satellite_id >= 33 && satellite_id <= 64) || (satellite_id >= 120 && satellite_id <= 158))
+        return 1;
+    if (satellite_id <= 32)
+        return 0;
+    if (mixed && satellite_id >= 65 && satellite_id <= 96)
+        return 6;
+    if (satellite_id >= 193 && satellite_id <= 200)
+        return 5;
+    if (mixed && ((satellite_id >= 203 && satellite_id <= 237) ||
+                  (satellite_id >= 401 && satellite_id <= 437)))
+        return 3;
+    if (mixed && satellite_id >= 301 && satellite_id <= 336)
+        return 2;
+    return gnss::unknown_constellation;
+}
+
+static bool read_nmea_gsv_number(const char *sentence, int field_index, int minimum, int maximum, int &value)
+{
+    char field[7]{};
+    if (!get_nmea_field(sentence, field_index, field, sizeof(field)))
+        return false;
+    if (field[0] == '\0')
+        return true;
+
+    const bool negative = field[0] == '-';
+    const char *cursor = field + (negative ? 1 : 0);
+    if (*cursor == '\0')
+        return false;
+    int number = 0;
+    for (; *cursor != '\0'; ++cursor)
+    {
+        if (!is_digit_char(*cursor))
+            return false;
+        number = 10 * number + (*cursor - '0');
+    }
+    number = negative ? -number : number;
+    if (number < minimum || number > maximum)
+        return false;
+    value = number;
+    return true;
+}
+
+static void publish_nmea_gsv_details(uint32_t now_ms)
+{
+    static uint32_t generation = 0;
+    gnss::SatelliteSnapshot snapshot{};
+    for (const nmea_gsv_group_t &group : s_nmea_gsv_groups)
+    {
+        if (!group.details_complete || (now_ms - group.details_updated_ms) > NMEA_GSV_GROUP_EXPIRY_MS)
+            continue;
+        snapshot.truncated |= group.details_count > gnss::satellite_snapshot_capacity;
+        for (size_t i = 0; i < std::min<size_t>(group.details_count, gnss::satellite_snapshot_capacity); ++i)
+        {
+            const auto &record = group.completed_details[i];
+            size_t index = 0;
+            while (index < snapshot.count &&
+                   (snapshot.satellites[index].constellation != record.constellation ||
+                    snapshot.satellites[index].satellite_id != record.satellite_id))
+                ++index;
+            if (index == snapshot.count)
+            {
+                if (index == gnss::satellite_snapshot_capacity)
+                {
+                    snapshot.truncated = true;
+                    continue;
+                }
+                snapshot.satellites[snapshot.count++] = record;
+                continue;
+            }
+            auto &existing = snapshot.satellites[index];
+            existing.cno_dbhz = std::max(existing.cno_dbhz, record.cno_dbhz);
+            if (existing.elevation_deg == INT8_MAX)
+                existing.elevation_deg = record.elevation_deg;
+            if (existing.azimuth_deg == INT16_MAX)
+                existing.azimuth_deg = record.azimuth_deg;
+        }
+    }
+    snapshot.generation = generation + 1;
+    snapshot.received_us = esp_timer_get_time();
+    if (s_nmea_satellite_snapshots.publish(snapshot))
+        generation = snapshot.generation;
+}
+
+static void collect_nmea_gsv_details(nmea_gsv_group_t &group, const char *sentence, uint8_t message_number,
+                                     uint8_t satellites_in_view, unsigned satellite_offset,
+                                     uint8_t satellites_in_message, uint32_t now_ms, bool collect)
+{
+    if (message_number == 1)
+        group.details_in_progress = true;
+    if (!collect || !group.details_in_progress ||
+        (message_number != 1 && group.satellites_in_view != satellites_in_view))
+    {
+        group.details_in_progress = false;
+        return;
+    }
+
+    for (unsigned i = 0; i < satellites_in_message && satellite_offset + i < gnss::satellite_snapshot_capacity; ++i)
+    {
+        const int field = 4 + static_cast<int>(i) * 4;
+        int id = 0, cno = 0, elevation = INT8_MAX, azimuth = INT16_MAX;
+        if (!read_nmea_gsv_number(sentence, field, 1, UINT16_MAX, id) || id == 0 ||
+            !read_nmea_gsv_number(sentence, field + 1, -90, 90, elevation) ||
+            !read_nmea_gsv_number(sentence, field + 2, 0, 360, azimuth) ||
+            !read_nmea_gsv_number(sentence, field + 3, 0, UINT8_MAX, cno))
+        {
+            group.details_in_progress = false;
+            return;
+        }
+        const auto satellite_id = static_cast<uint16_t>(id);
+        group.pending_details[satellite_offset + i] = {
+            nmea_gsv_constellation(group.talker, satellite_id), satellite_id, static_cast<uint8_t>(cno),
+            static_cast<int8_t>(elevation), static_cast<int16_t>(azimuth)};
+    }
+    if (satellite_offset + satellites_in_message >= satellites_in_view)
+    {
+        std::copy_n(group.pending_details, std::min<size_t>(satellites_in_view, gnss::satellite_snapshot_capacity),
+                    group.completed_details);
+        group.details_count = satellites_in_view;
+        group.details_updated_ms = now_ms;
+        group.details_complete = true;
+        group.details_in_progress = false;
+        publish_nmea_gsv_details(now_ms);
+    }
+}
+
+static void process_nmea_gsv_sentence(const char *sentence, bool collect_details)
 {
     if (!is_nmea_checksum_valid(sentence))
         return;
@@ -5275,7 +5443,7 @@ static void process_nmea_gsv_sentence(const char *sentence)
         }
     }
 
-    if (group == nullptr && available_group != nullptr)
+    if (group == nullptr && available_group != nullptr && message_number == 1)
     {
         group = available_group;
         snprintf(group->talker, sizeof(group->talker), "%.2s", sentence_type);
@@ -5285,6 +5453,9 @@ static void process_nmea_gsv_sentence(const char *sentence)
     if (group == nullptr || (message_number != 1 && (group->message_count != message_count || group->next_message_number != message_number)))
         return;
 
+    const unsigned expected_messages = std::max(1U, (satellites_in_view + 3U) / 4U);
+    collect_nmea_gsv_details(*group, sentence, message_number, satellites_in_view, satellite_offset,
+                             satellites_in_message, now_ms, collect_details && message_count == expected_messages);
     group->message_count = message_count;
     group->next_message_number = static_cast<uint8_t>(message_number + 1);
     group->satellites_in_view = satellites_in_view;
@@ -5346,7 +5517,7 @@ struct nmea_sentence_buffer_t
             const size_t type_length = strlen(type);
             if (type_length >= 3 && strcmp(type + type_length - 3, "RMC") == 0)
                 kind = kind_t::rmc;
-            else if (!ubloxCompliantGnssReceiverEnabled && type_length == 5 && strcmp(type + 2, "GSV") == 0)
+            else if (type_length == 5 && strcmp(type + 2, "GSV") == 0)
                 kind = kind_t::gsv;
             else
                 kind = kind_t::ignored;
@@ -5375,13 +5546,17 @@ struct nmea_sentence_buffer_t
     }
 };
 
-static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *time_data, uint32_t timeout_ms)
+static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *time_data, uint32_t timeout_ms, bool collect_satellites = true)
 {
     if (time_data == nullptr)
         return false;
 
     uint32_t start_ms = uptime_ms();
     nmea_sentence_buffer_t sentence{};
+    const bool collect_details = collect_satellites && webui::is_enabled();
+    if (!collect_details)
+        for (auto &group : s_nmea_gsv_groups)
+            group.details_in_progress = false;
 
     while ((uptime_ms() - start_ms) < timeout_ms)
     {
@@ -5396,8 +5571,9 @@ static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *time_data, uint32_t timeout_
 
             if (sentence.consume(static_cast<char>(value)))
             {
-                if (!ubloxCompliantGnssReceiverEnabled && sentence.kind == nmea_sentence_buffer_t::kind_t::gsv)
-                    process_nmea_gsv_sentence(sentence.sentence);
+                if (sentence.kind == nmea_sentence_buffer_t::kind_t::gsv &&
+                    (collect_details || !ubloxCompliantGnssReceiverEnabled))
+                    process_nmea_gsv_sentence(sentence.sentence, collect_details);
                 if (sentence.kind == nmea_sentence_buffer_t::kind_t::rmc &&
                     parse_nmea_rmc_sentence(sentence.sentence, time_data))
                     return true;
@@ -5950,7 +6126,7 @@ static bool configure_gnss_outputs(bool *uart1_output_set_result)
     }
     else
     {
-        uart1_result = s_gnss.configure_legacy_nmea(3000);
+        uart1_result = s_gnss.configure_legacy_nmea(webui::is_enabled(), 3000);
         TIMING_LOGI(TAG, "GNSS legacy NMEA output configuration: %s", gnss::status_name(uart1_result));
     }
 
@@ -5995,6 +6171,28 @@ static bool configure_gnss_outputs(bool *uart1_output_set_result)
     }
 
     return timing_output_set;
+}
+
+static void enable_webui_satellite_diagnostics()
+{
+    if (s_use_nmea_fallback || !webui::is_enabled())
+        return;
+
+    // At 8N1, reserve most of the PPS-to-label window for existing timing output.
+    // Slower links can still display reports their receiver is already sending.
+    constexpr uint32_t max_satellite_wire_time_ms = 300;
+    if (gnss::Receiver::MAX_NAV_SAT_FRAME_SIZE * 10000U > s_detected_gnss_baud * max_satellite_wire_time_ms)
+    {
+        TIMING_LOGW(TAG, "Automatic NAV-SAT output not requested: GNSS link is too slow for the maximum report");
+        return;
+    }
+
+    const gnss::Status result = s_gnss.enable_automatic_satellite_reports(1500);
+    if (result == gnss::Status::ok)
+        s_webui_satellite_details_enabled.store(true, std::memory_order_release);
+    else
+        TIMING_LOGW(TAG, "Automatic NAV-SAT output unavailable (%s); continuing timing service",
+                    gnss::status_name(result));
 }
 
 static void halt_with_display(const char *line1, const char *line2, const char *line3)
@@ -10970,7 +11168,7 @@ static bool acquire_sync_candidate(sync_candidate_t *candidate)
 
         nmea_rmc_time_t nmea_time{};
         const int64_t remaining_us = labelDeadlineUs - (esp_timer_get_time() - edge_us);
-        if (remaining_us <= 20000 || !wait_for_nmea_rmc_time(&nmea_time, static_cast<uint32_t>(remaining_us / 1000)) ||
+        if (remaining_us <= 20000 || !wait_for_nmea_rmc_time(&nmea_time, static_cast<uint32_t>(remaining_us / 1000), false) ||
             (esp_timer_get_time() - edge_us) > labelDeadlineUs)
         {
             candidate->failures.gnss_invalid = true;
@@ -11344,6 +11542,7 @@ static void gnss_time_sync_task(void *parameter)
             else
                 ESP_LOGW(TAG, "GNSS receiver is not in stationary mode: RAM readback dynamic model=%u (expected %u)",
                          static_cast<unsigned>(dynamic_model), 2U);
+            enable_webui_satellite_diagnostics();
         }
         first_sync = false;
 
@@ -13077,6 +13276,22 @@ static void webui_format_date_time(std::time_t utc_time, char *output, size_t si
     snprintf(output, size, "%s %s", date_first ? date : clock, date_first ? clock : date);
 }
 
+static void populate_webui_satellite_details(webui::Status &status)
+{
+    if (s_use_nmea_fallback.load(std::memory_order_relaxed))
+    {
+        status.satellite_details_enabled = true;
+        status.satellite_details_reported = s_nmea_satellite_snapshots.read(status.satellite_details) &&
+                                            status.satellite_details.generation != 0;
+    }
+    else
+    {
+        status.satellite_details_reported = s_gnss.satellite_snapshot(status.satellite_details);
+        status.satellite_details_enabled = status.satellite_details_reported ||
+                                            s_webui_satellite_details_enabled.load(std::memory_order_acquire);
+    }
+}
+
 static webui::Status webui_status()
 {
     webui::Status result;
@@ -13132,14 +13347,16 @@ static webui::Status webui_status()
     {
         result.satellites = s_webui_satellite_count.load(std::memory_order_relaxed);
     }
+    populate_webui_satellite_details(result);
     return result;
 }
 
-static size_t webui_followers(int64_t now_us, ptp::ActiveFollower *out, size_t limit)
+static size_t webui_followers(int64_t &sample_us, ptp::ActiveFollower *out, size_t limit)
 {
     if (portTRY_ENTER_CRITICAL(&s_ptp_followers_mux, 0) != pdPASS)
         return SIZE_MAX;
-    const size_t count = s_ptp_followers.copy_active(now_us, out, limit);
+    sample_us = esp_timer_get_time();
+    const size_t count = s_ptp_followers.copy_active(sample_us, out, limit);
     portEXIT_CRITICAL(&s_ptp_followers_mux);
     return count;
 }

@@ -13,6 +13,20 @@ const layer2Fields = [ipModeField, ...[...layer2Access, ...layer2Services].map((
 const ntpKeyRing = "ntp_symmetric_keys";
 const ptpKeyRing = "ptp_l2_symmetric_keys";
 const activePtpKey = "PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID";
+const webUISatellitesUpdateFrequency = 1;  // Update frequency for web UI satellite as a multiple of refresh rates; 1 = every refresh, 2 = every second refresh, etc.
+const satelliteStaleAfterUs = 30_000_000;
+const svgNamespace = "http://www.w3.org/2000/svg";
+const gnssConstellations = new Map([
+  [0, "GPS"], [1, "SBAS"], [2, "Galileo"], [3, "BeiDou"],
+  [4, "IMES"], [5, "QZSS"], [6, "GLONASS"], [7, "NavIC"], [255, "Unknown"]
+]);
+const signalRatings = [
+  { minimum: 45, name: "Excellent", key: "excellent", bars: 5 },
+  { minimum: 35, name: "Good", key: "good", bars: 4 },
+  { minimum: 25, name: "Fair / Moderate", key: "fair", bars: 3 },
+  { minimum: 15, name: "Weak", key: "weak", bars: 2 },
+  { minimum: 1, name: "Very Poor", key: "poor", bars: 1 }
+];
 const keyFields = [ntpKeyRing, ptpKeyRing, activePtpKey];
 const credentialFields = ["MQTTUsername", "MQTTPassword", "OTEPassword"];
 const mqttBrokerFields = ["MQTTServerIPAddress", "MQTTPort"];
@@ -55,6 +69,11 @@ let staleTimer;
 let livePaused = false;
 let lastLive;
 let lastSampleAt = 0;
+let displayedSatelliteSnapshot;
+let satelliteRefreshCount = 0;
+let satelliteAgeBaseUs = 0;
+let satelliteAgeBaseAt = 0;
+let satelliteAgeTimer;
 let sessionTimeoutMinutes = 0;
 let idleTimer;
 let activityTimer;
@@ -2423,7 +2442,15 @@ function renderTable(section, title, headers, entries, empty, showTitle = true) 
   const fragment = document.createDocumentFragment();
   for (const entry of entries) {
     const row = make("tr");
-    for (const value of entry) row.append(make("td", value));
+    for (const value of entry) {
+      if (value instanceof Node) {
+        const cell = make("td");
+        cell.append(value);
+        row.append(cell);
+      } else {
+        row.append(make("td", value));
+      }
+    }
     fragment.append(row);
   }
   body.replaceChildren(fragment);
@@ -2478,11 +2505,237 @@ function renderDeviceTime(data) {
   clock.dataset.timeState = state;
 }
 
+function constellationName(id) {
+  return gnssConstellations.get(id) || `Other (${id})`;
+}
+
+function satelliteSignalRating(cno) {
+  return Number.isSafeInteger(cno) && cno > 0
+    ? signalRatings.find((rating) => cno >= rating.minimum)
+    : undefined;
+}
+
+function normalizeSatelliteRecords(satellites) {
+  const seen = new Set();
+  return satellites.filter((satellite) => satellite && typeof satellite === "object" &&
+    Number.isSafeInteger(satellite.constellation) && satellite.constellation >= 0 && satellite.constellation <= 255 &&
+    Number.isSafeInteger(satellite.id) && satellite.id >= 0 && satellite.id <= 65535)
+    .map((satellite) => {
+      const key = `${satellite.constellation}:${satellite.id}`;
+      if (seen.has(key)) return undefined;
+      seen.add(key);
+      return {
+        constellation: satellite.constellation,
+        id: satellite.id,
+        cno: Number.isSafeInteger(satellite.cno) && satellite.cno > 0 && satellite.cno <= 255 ? satellite.cno : undefined,
+        elevation: Number.isSafeInteger(satellite.elevation) && satellite.elevation >= -90 && satellite.elevation <= 90
+          ? satellite.elevation : undefined,
+        azimuth: Number.isSafeInteger(satellite.azimuth) && satellite.azimuth >= 0 && satellite.azimuth <= 360
+          ? satellite.azimuth % 360 : undefined
+      };
+    }).filter(Boolean)
+    .sort((left, right) => (right.cno ?? -1) - (left.cno ?? -1) ||
+      Number(right.cno !== undefined) - Number(left.cno !== undefined) ||
+      left.constellation - right.constellation || left.id - right.id);
+}
+
+function renderSatelliteTable(satellites) {
+  const body = $("satellite-rows");
+  const fragment = document.createDocumentFragment();
+  for (const satellite of satellites) {
+    const row = make("tr");
+    row.append(make("td", constellationName(satellite.constellation)));
+    row.append(make("td", String(satellite.id)));
+
+    const signal = make("td");
+    const content = make("span", undefined, "satellite-signal");
+    const rating = satelliteSignalRating(satellite.cno);
+    const bars = document.createElementNS(svgNamespace, "svg");
+    bars.setAttribute("class", `signal-bars${rating ? ` quality-${rating.key}` : ""}`);
+    bars.setAttribute("viewBox", "0 0 34 20");
+    bars.setAttribute("role", "img");
+    bars.setAttribute("aria-label", rating ? `Signal ${rating.name}, ${satellite.cno} dB-Hz` : "Signal unavailable");
+    const title = document.createElementNS(svgNamespace, "title");
+    title.textContent = rating ? `Signal ${rating.name}` : "Signal unavailable";
+    bars.append(title);
+    const heights = [4, 7, 10, 13, 16];
+    for (let index = 0; index < heights.length; index += 1) {
+      const bar = document.createElementNS(svgNamespace, "rect");
+      bar.setAttribute("x", String(2 + index * 6));
+      bar.setAttribute("y", String(18 - heights[index]));
+      bar.setAttribute("width", "4");
+      bar.setAttribute("height", String(heights[index]));
+      bar.setAttribute("rx", "1");
+      if (rating && index < rating.bars) bar.setAttribute("class", "active");
+      bars.append(bar);
+    }
+    content.append(bars, make("span", rating ? `${satellite.cno} dB-Hz` : "Signal unavailable"));
+    signal.append(content);
+    row.append(signal);
+    fragment.append(row);
+  }
+  body.replaceChildren(fragment);
+}
+
+function svgElement(name, attributes = {}, text) {
+  const element = document.createElementNS(svgNamespace, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function renderSatelliteSkyChart(satellites) {
+  const container = $("satellite-chart-content");
+  container.replaceChildren();
+  const plotted = satellites.filter((satellite) => satellite.elevation !== undefined &&
+    satellite.elevation >= 0 && satellite.azimuth !== undefined);
+
+  const center = 160;
+  const horizon = 124;
+  const svg = svgElement("svg", {
+    class: "sky-plot",
+    viewBox: "0 0 320 320",
+    role: "img",
+    "aria-label": "Sky chart with north at the top and the horizon at the outer ring"
+  });
+  for (const elevation of [0, 30, 60]) {
+    const radius = horizon * (90 - elevation) / 90;
+    svg.append(svgElement("circle", {
+      class: "sky-ring",
+      cx: center,
+      cy: center,
+      r: radius
+    }));
+    if (elevation !== 0)
+      svg.append(svgElement("text", {
+        class: "sky-elevation",
+        x: center + radius - 2,
+        y: center + 12
+      }, `${elevation}°`));
+  }
+  svg.append(svgElement("line", { class: "sky-axis", x1: center, y1: center - horizon, x2: center, y2: center + horizon }));
+  svg.append(svgElement("line", { class: "sky-axis", x1: center - horizon, y1: center, x2: center + horizon, y2: center }));
+  svg.append(svgElement("text", { class: "sky-direction", x: center, y: 20, "text-anchor": "middle" }, "N"));
+  svg.append(svgElement("text", { class: "sky-direction", x: 300, y: center + 4, "text-anchor": "middle" }, "E"));
+  svg.append(svgElement("text", { class: "sky-direction", x: center, y: 310, "text-anchor": "middle" }, "S"));
+  svg.append(svgElement("text", { class: "sky-direction", x: 20, y: center + 4, "text-anchor": "middle" }, "W"));
+
+  const constellations = new Set();
+  for (const satellite of plotted) {
+    const radius = horizon * (90 - satellite.elevation) / 90;
+    const radians = satellite.azimuth * Math.PI / 180;
+    const x = center + radius * Math.sin(radians);
+    const y = center - radius * Math.cos(radians);
+    const point = svgElement("circle", {
+      class: `sky-point constellation-${satellite.constellation}`,
+      cx: x.toFixed(2),
+      cy: y.toFixed(2),
+      r: 4
+    });
+    point.append(svgElement("title", {}, `${constellationName(satellite.constellation)} ${satellite.id}`));
+    svg.append(point);
+    svg.append(svgElement("text", {
+      class: "sky-satellite-id",
+      x: x.toFixed(2),
+      y: (y - 6).toFixed(2),
+      "text-anchor": "middle"
+    }, String(satellite.id)));
+    constellations.add(satellite.constellation);
+  }
+  container.append(svg);
+  if (!plotted.length) {
+    container.append(make("p", "Sky position unavailable."));
+    return;
+  }
+  container.append(make("h4", "Constellation legend"));
+  const legend = make("ul", undefined, "sky-legend");
+  for (const id of [...constellations].sort((a, b) => a - b)) {
+    const item = make("li");
+    item.append(make("span", undefined, `sky-legend-swatch constellation-${id}`));
+    item.append(make("span", constellationName(id)));
+    legend.append(item);
+  }
+  container.append(legend);
+}
+
+function satelliteAgeAllowed() {
+  return view === "console" && activeTab === "live" && !document.hidden;
+}
+
+function renderSatelliteAge() {
+  if (!displayedSatelliteSnapshot) return;
+  const ageUs = Math.max(0, satelliteAgeBaseUs + (performance.now() - satelliteAgeBaseAt) * 1000);
+  const stale = ageUs >= satelliteStaleAfterUs;
+  const count = displayedSatelliteSnapshot.satellites.length;
+  const countLabel = displayedSatelliteSnapshot.truncated ? "shown (report limited)" : "reported";
+  $("satellite-summary").textContent = `${stale ? "Last known: " : ""}${count} ${count === 1 ? "satellite" : "satellites"} ${countLabel}`;
+  setStatus("satellite-state", stale ? "Last known satellite report is stale." :
+    count === 0 ? "No satellites reported in this snapshot." : "");
+}
+
+function scheduleSatelliteAgeUpdate() {
+  clearTimeout(satelliteAgeTimer);
+  satelliteAgeTimer = undefined;
+  if (!displayedSatelliteSnapshot || !satelliteAgeAllowed()) return;
+  satelliteAgeTimer = setTimeout(() => {
+    satelliteAgeTimer = undefined;
+    renderSatelliteAge();
+    scheduleSatelliteAgeUpdate();
+  }, 1000);
+}
+
+function renderSatelliteDetails(data) {
+  const details = data.satelliteDetails;
+  const available = details?.available === true;
+  if (!available || details.reported !== true || !Number.isSafeInteger(details.generation) ||
+    details.generation < 1 || !Number.isSafeInteger(details.ageUs) || details.ageUs < 0 ||
+    !Array.isArray(details.satellites)) {
+    if (displayedSatelliteSnapshot || !$("satellite-chart-content").firstElementChild)
+      renderSatelliteSkyChart([]);
+    displayedSatelliteSnapshot = undefined;
+    satelliteRefreshCount = 0;
+    clearTimeout(satelliteAgeTimer);
+    satelliteAgeTimer = undefined;
+    $("satellite-rows").replaceChildren();
+    const message = available ? "Waiting for the first satellite report." : "Satellite details unavailable on this device.";
+    $("satellite-summary").textContent = message;
+    setStatus("satellite-state", message);
+    return;
+  }
+
+  const incoming = {
+    generation: details.generation,
+    truncated: details.truncated === true,
+    satellites: normalizeSatelliteRecords(details.satellites)
+  };
+  let changed = false;
+  if (!displayedSatelliteSnapshot) {
+    changed = true;
+  } else {
+    satelliteRefreshCount += 1;
+    changed = incoming.generation !== displayedSatelliteSnapshot.generation &&
+      satelliteRefreshCount % webUISatellitesUpdateFrequency === 0;
+  }
+  if (changed) {
+    displayedSatelliteSnapshot = incoming;
+    satelliteAgeBaseUs = details.ageUs;
+    satelliteAgeBaseAt = performance.now();
+    renderSatelliteTable(incoming.satellites);
+    renderSatelliteSkyChart(incoming.satellites);
+  } else if (incoming.generation === displayedSatelliteSnapshot.generation) {
+    satelliteAgeBaseUs = details.ageUs;
+    satelliteAgeBaseAt = performance.now();
+  }
+  renderSatelliteAge();
+  scheduleSatelliteAgeUpdate();
+}
+
 function renderLive(data) {
   renderDeviceTime(data);
   $("pps-state").textContent = scalar(data.ppsState);
   $("satellites").textContent = Number.isSafeInteger(data.satellites) && data.satellites >= 0 ? data.satellites : unavailable;
   $("sample").textContent = uptime(data.sampleUs);
+  renderSatelliteDetails(data);
   const ntp = make("dl");
   addReading(ntp, "Requests per second", Number.isFinite(data.ntpRate) && data.ntpRate >= 0 ? data.ntpRate : unavailable);
   serviceTiming(ntp, data.ntpState, data.ntpHoldoverRemainingSeconds);
@@ -2503,21 +2756,38 @@ function renderLive(data) {
   function ptp(layer3) {
     const enabled = layer3 ? data.ptpL3Enabled : data.ptpL2Enabled;
     const prefix = layer3 ? "ptpL3" : "ptpL2";
+    const name = layer3 ? "PTP L3 UDP Multicast" : "PTP L2";
     const readings = make("dl");
     serviceTiming(readings, data[`${prefix}State`], data[`${prefix}HoldoverRemainingSeconds`]);
-    renderService(prefix, layer3 ? "PTP L3 UDP Multicast" : "PTP L2", enabled, readings);
+    renderService(prefix, name, enabled, readings);
     const activity = $(`${prefix}-activity`);
     const followers = data[`${prefix}Followers`];
-    activity.hidden = enabled !== true || !Array.isArray(followers);
-    if (!activity.hidden) {
-      const headers = layer3 ? ["Family", "Source IP", "MAC", "Port identity", "Last seen"] : ["MAC", "Port identity", "Last seen"];
-      const entries = followers.slice(0, 60).filter((entry) => entry && typeof entry === "object").map((entry) => {
-        const common = [scalar(entry.mac), scalar(entry.portIdentity), seconds(entry.ageSeconds)];
-        const ip = scalar(entry.address ?? entry.ip);
-        return layer3 ? [scalar(entry.family), ip === unavailable ? "IP unavailable" : ip, ...common] : common;
-      });
-      renderTable(activity, layer3 ? "Current PTP L3 UDP Multicast followers" : "Current PTP L2 followers", headers, entries, "No current followers.");
+    if (enabled !== true) {
+      activity.hidden = true;
+      return;
     }
+    if (!Array.isArray(followers)) {
+      if (!activity.hidden && activity.firstElementChild) {
+        activity.firstElementChild.textContent = `${name} followers (last known)`;
+      }
+      return;
+    }
+    activity.hidden = false;
+    const title = `Current ${name} followers`;
+    const headers = layer3 ? ["Family", "Source IP", "MAC", "Port identity", "Last seen"] : ["MAC", "Port identity", "Last seen"];
+    const entries = followers.slice(0, 60).filter((entry) => entry && typeof entry === "object").map((entry) => {
+      let lastSeen = entry.ageSeconds === 0 || entry.ageSeconds === 1 ? "<=1 s" : seconds(entry.ageSeconds);
+      const percent = entry.agePercentOfTimeout;
+      if (lastSeen !== unavailable && Number.isInteger(percent) && percent >= 0 && percent < 100) {
+        lastSeen = make("span", lastSeen);
+        lastSeen.dataset.followerAge = percent >= 80 ? "error" : percent >= 50 ? "warn" : "recent";
+      }
+      const common = [scalar(entry.mac), scalar(entry.portIdentity), lastSeen];
+      const ip = scalar(entry.address ?? entry.ip);
+      return layer3 ? [scalar(entry.family), ip === unavailable ? "IP unavailable" : ip, ...common] : common;
+    });
+    renderTable(activity, title, headers, entries, "No current followers.");
+    if (activity.firstElementChild.textContent !== title) activity.firstElementChild.textContent = title;
   }
 
   ptp(false);
@@ -2526,17 +2796,18 @@ function renderLive(data) {
   if (typeof data.mqttState === "string" && data.mqttState) addReading(mqtt, "State", data.mqttState);
   addReading(mqtt, "Messages queued", Number.isSafeInteger(data.mqttQueued) && data.mqttQueued >= 0 ? data.mqttQueued : unavailable);
   const next = Object.hasOwn(data, "nextPublicationSeconds") ? data.nextPublicationSeconds : data.mqtt?.nextPublicationSeconds;
-  addReading(mqtt, "Next publication (estimate)", next === null ? "Not scheduled" : seconds(next));
+  addReading(mqtt, "Next publication", next === null ? "Not scheduled" : seconds(next));
   renderService("mqtt", "MQTT", data.mqttEnabled, mqtt);
   $("history").hidden = !Array.isArray(data.history);
   if (!$("history").hidden) {
     const history = data.history.slice(0, historyLimit).filter((entry) => entry && typeof entry === "object");
     renderTable($("history-data"), "Recent history",
-      [data.showDateBeforeTime === false ? "Time and date" : "Date and time", "GNSS satellites", "Synchronized", "NTP requests",
-        "PTP L2 followers", "PTP L3 UDP Multicast followers"],
-      history.map((entry) => [scalar(entry.dateTime), scalar(entry.satellites),
-      typeof entry.synchronized === "boolean" ? (entry.synchronized ? "Synchronized" : "Not synchronized") : unavailable,
-      scalar(entry.ntpRequests), scalar(entry.ptpL2Followers), scalar(entry.ptpL3Followers)]), "No history since boot.", false);
+      [data.showDateBeforeTime === false ? "Time and date" : "Date and time", "Synchronized", "NTP requests",
+        "PTP L2 followers", "PTP L3 UDP Multicast followers", "GNSS satellites"],
+      history.map((entry) => [scalar(entry.dateTime),
+        typeof entry.synchronized === "boolean" ? (entry.synchronized ? "Synchronized" : "Not synchronized") : unavailable,
+        scalar(entry.ntpRequests), scalar(entry.ptpL2Followers), scalar(entry.ptpL3Followers), scalar(entry.satellites)]),
+      "No history since boot.", false);
   }
   $("live-readings").hidden = false;
 }
@@ -2548,7 +2819,8 @@ function pollingAllowed() {
 function stopPolling() {
   clearTimeout(pollTimer);
   clearTimeout(staleTimer);
-  pollTimer = staleTimer = undefined;
+  clearTimeout(satelliteAgeTimer);
+  pollTimer = staleTimer = satelliteAgeTimer = undefined;
   const previous = liveRequest;
   liveRequest = undefined;
   previous?.abort();
@@ -2557,12 +2829,15 @@ function stopPolling() {
 function clearLive() {
   lastLive = undefined;
   lastSampleAt = 0;
+  satelliteAgeBaseUs = 0;
+  satelliteAgeBaseAt = 0;
   livePaused = false;
   $("live-readings").hidden = true;
   $("retry-live").hidden = true;
   $("history").hidden = true;
   for (const id of ["ntp-readings", "ntp-activity", "ptpL2-readings", "ptpL2-activity",
     "ptpL3-readings", "ptpL3-activity", "mqtt-readings", "history-data"]) $(id).replaceChildren();
+  renderSatelliteDetails({});
   $("pps-label").textContent = "PPS state";
   $("ntp-health-tests").textContent = "";
   for (const id of ["sync", "date-time", "pps-state", "satellites", "sample"]) $(id).textContent = "";

@@ -27,7 +27,13 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 
 # allows up to 64 NTP requests to be serviced concurrently
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
-CONFIG_LWIP_MAX_SOCKETS=16
+# With every service enabled the firmware needs about 23 sockets: NTP (3),
+# PTP L3 UDP (4), MQTT (1), the startup health check (1) and three HTTP servers
+# (WebUI HTTP, WebUI HTTPS and OTE), each with a listener, two internal UDP
+# sockets and its sessions. With 16, open WebUI sessions exhausted the pool and
+# OTE connections were closed without a reply.
+CONFIG_LWIP_MAX_SOCKETS=32
+CONFIG_LWIP_MAX_UDP_PCBS=32
 CONFIG_ETH_TRANSMIT_MUTEX=y
 CONFIG_ETH_DMA_RX_BUFFER_NUM=30
 CONFIG_ETH_DMA_TX_BUFFER_NUM=30

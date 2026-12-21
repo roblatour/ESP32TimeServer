@@ -178,8 +178,10 @@ IPv4 with `PreferIPvX=1` or an IP-enabled dual-stack setting such as `0`.
 can serve IPv4 and IPv6 together; `PreferIPvX=0`, `4`, `6`, `8`, and `9` allow
 both, while `1` is IPv4-only and `2` IPv6-only. Mode `7` is Layer 2 only: it
 requires MQTT and OTE to be disabled at build time, and at startup it serves PTP
-L2 only (NTP and PTP L3 UDP Multicast are turned off). Existing local configurations
-enabling all services should set `CONFIG_LWIP_MAX_SOCKETS=16`.
+L2 only (NTP and PTP L3 UDP Multicast are turned off). Existing local
+configurations must set `CONFIG_LWIP_MAX_SOCKETS=32` and
+`CONFIG_LWIP_MAX_UDP_PCBS=32`; with fewer sockets, open WebUI sessions can make
+OTE uploads fail without a reply.
 
 If the running firmware already has these settings, no rebuild is needed.
 Otherwise apply the settings to your normal board profile and deploy the updated

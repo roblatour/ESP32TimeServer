@@ -105,7 +105,7 @@ inline void notify_startup_complete() {}
 inline void (*stub_ote_service_callback)() = nullptr;
 inline void set_ote_service_callback(void (*callback)()) { stub_ote_service_callback = callback; }
 inline void start(bool, int, esp_netif_obj *(*)(), Status (*)(), std::time_t (*)(),
-                  size_t (*)(int64_t, ptp::ActiveFollower *, size_t), void (*)(std::time_t, char *, size_t, bool), uint32_t,
+                  size_t (*)(int64_t &, ptp::ActiveFollower *, size_t), void (*)(std::time_t, char *, size_t, bool), uint32_t,
                   void (*)(const char *))
 {
     ++stub_starts;
