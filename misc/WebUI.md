@@ -24,10 +24,10 @@ see `secured_WebUI_access_setup.md` in the project files.
 
 ## Use the WebUI
 
-The WebUI has two main tabs:
+The WebUI has two main tabs, **Live Action** and **Settings**:
 
-- **Live Action**: where you can view real time server activity and related
-  history
+- **Live Action**: where real time server activity and related history are shown
+
   > Of note, Live Action updates are paused when the 'Live Action' tab or
   > browser page is hidden. Also, while the default refresh rate of once per
   > second may be changed in the `Settings` tab. That default rate shouldn't
@@ -37,33 +37,45 @@ The WebUI has two main tabs:
   > second). While Live Action is open, the NTP load-shedding threshold is
   > reduced by 10% to leave processing headroom for the WebUI.
 
-In the PTP L2 and PTP L3 UDP Multicast follower tables, **Last seen** shows
+The **Device date and time** section shows **Date and time not yet
+synchronized** in red until the first GNSS fix. It then always displays the date
+and time, in yellow until startup PPS discipline passes the **Open for
+business** checkpoint. After that, an enabled NTP, PTP L2 or PTP L3 UDP
+Multicast service in free run makes the display red. Otherwise, enabled NTP or
+PTP L2 holdover makes it orange; PTP L3UDP Multicast holdover alone does not.
+Red takes precedence over orange, and normal synchronized time retains its usual
+color (black in the light theme).
+
+The **NTP Recent requests** table lists individual requests, newest first,
+including repeated requests from the same IP address. Each new request moves
+older rows down and removes the oldest displayed row when the configured limit
+is reached. Each request's local date and time is assigned from the device's UTC
+snapshot when first displayed, with up to one second of rounding, and is
+retained across refreshes rather than recalculated.
+
+In the **PTP L2 and PTP L3 UDP Multicast follower tables**, **Last seen** shows
 elapsed time (for example, `<=1 s`). Only the elapsed-time text is colored:
 black below 50% of the follower timeout, amber at 50%, and red at 80%.
 
-**Current satellites** shows cached receiver reports in Live Action, with the
-sky chart always visible. No firmware setting is needed. UBX receivers use
-NAV-SAT; the server requests automatic reports after initial time sync only
-when the serial link has enough headroom for timing traffic. NMEA mode uses
-GSV sentences already emitted by the receiver. If an NMEA receiver does not
-send GSV, enable that output on the receiver itself. The chart stays empty
-until valid sky positions are reported. The table and chart show up to 32
-satellites per snapshot and indicate when a report is limited.
+In the **Current satellites** section a table and Sky view chart are shown.
+These can show up to 32 satellites at a time, and indicate when a report is
+limited.
 
-Device date and time shows **Date and time not yet synchronized** in red until
-the first GNSS fix. It then always displays the date and time, in yellow until
-startup PPS discipline passes the **Open for business** checkpoint. After that,
-an enabled NTP, PTP L2 or PTP L3 UDP Multicast service in free run makes the
-display red. Otherwise, enabled NTP or PTP L2 holdover makes it orange; PTP L3
-UDP Multicast holdover alone does not. Red takes precedence over orange, and
-normal synchronized time retains its usual color (black in the light theme).
+The table shows the constellation (GPS, Galileo, BeiDou, etc.) which the
+satellite belongs to, its ID and signal strength. The Sky view shows the
+satellite's ID and position. However, the table can show a satellite’s ID and
+signal strength without the program knowing its position at the time the table
+and the Sky view chart are shown.
 
-The NTP Recent requests table lists individual requests, newest first, including
-repeated requests from the same IP address. Each new request moves older rows
-down and removes the oldest displayed row when the configured limit is reached.
-Each request's local date and time is assigned from the device's UTC snapshot
-when first displayed, with up to one second of rounding, and is retained across
-refreshes rather than recalculated.
+The Sky view chart requires a valid azimuth and an elevation at or above the
+horizon. Also, the legend only includes constellations with at least one plotted
+point. So it is possible to have a table entry without a current Sky view chart
+entry.
+
+IDs are only unique within their own constellation. Accordingly, points on the
+Sky view chart are colour coded. However, for accessibility, hovering the mouse
+pointer over a dot on in the Sky view chart causes a pop-up appear that identify
+which constellation the corresponding satellite belongs to.
 
 - **Settings**: where you can view and update device settings. Setting types
   include:
@@ -73,7 +85,8 @@ refreshes rather than recalculated.
   > - **Proposed** which are your pending changes to be stored.
 
 If a stored NTP load-shedding threshold exceeds the firmware limit, the device
-logs a warning at startup, applies the firmware limit, and saves the lower value.
+logs a warning at startup, applies the firmware limit, and saves the lower
+value.
 
 > **Note:** Some settings may be changed in real time (live), others require a
 > restart, and some can only be viewed and need to be updated by rebuilding
