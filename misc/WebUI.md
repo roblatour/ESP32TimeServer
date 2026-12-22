@@ -57,24 +57,22 @@ In the **PTP L2 and PTP L3 UDP Multicast follower tables**, **Last seen** shows
 elapsed time (for example, `<=1 s`). Only the elapsed-time text is colored:
 black below 50% of the follower timeout, amber at 50%, and red at 80%.
 
-In the **Current satellites** section a table and Sky view chart are shown.
-These can show up to 32 satellites at a time, and indicate when a report is
-limited.
+In the **Current satellites** section a table and Sky chart are shown. Both can
+show up to 32 satellites at a time, and indicate when a report is limited.
 
 The table shows the constellation (GPS, Galileo, BeiDou, etc.) which the
-satellite belongs to, its ID and signal strength. The Sky view shows the
+satellite belongs to, its ID and signal strength. The Sky chart shows the
 satellite's ID and position. However, the table can show a satellite’s ID and
 signal strength without the program knowing its position at the time the table
-and the Sky view chart are shown.
+and the Sky chart are shown.
 
-The Sky view chart requires a valid azimuth and an elevation at or above the
-horizon. Also, the legend only includes constellations with at least one plotted
-point. So it is possible to have a table entry without a current Sky view chart
-entry.
+The Sky chart requires a valid azimuth and an elevation at or above the horizon.
+Also, the legend only includes constellations with at least one plotted point.
+So it is possible to have a table entry without a current Sky chart entry.
 
 IDs are only unique within their own constellation. Accordingly, points on the
-Sky view chart are colour coded. However, for accessibility, hovering the mouse
-pointer over a dot on in the Sky view chart causes a pop-up appear that identify
+Sky chart are colour coded. However, for accessibility, hovering the mouse
+pointer over a dot on in the Sky chart causes a pop-up appear that identify
 which constellation the corresponding satellite belongs to.
 
 - **Settings**: where you can view and update device settings. Setting types

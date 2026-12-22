@@ -1,14 +1,14 @@
 Firmware regression results
-Started: 2026-12-21T16:47:37.680Z
+Started: 2026-12-22T22:04:34.256Z
 Repository: E:\Documents\ESPIDF_Projects\ESP32TimeServer
 Node: v24.22.3
 SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF build).
 
 === Full host regression ===
-["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression-rerun\\host"]
+["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host"]
 ..................................
 ----------------------------------------------------------------------
-Ran 34 tests in 1.079s
+Ran 34 tests in 1.141s
 
 OK
 PASS: isolated build profile helper
@@ -711,10 +711,10 @@ PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 
-SUITE COMPLETED: Full host regression (206.0 seconds)
+SUITE COMPLETED: Full host regression (216.1 seconds)
 
 === Network regression in both debug modes ===
-["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression-rerun\\host","--network-only"]
+["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host","--network-only"]
 network_test.cpp
 PASS: native Ethernet events, static-IP ordering and optional primary/secondary DNS combinations
 PASS: IPv6 link-local creation follows netif link-up with DHCP, static IPv4 and reconnection
@@ -770,9 +770,9 @@ PASS: network mode 8, LCD width 20, health checks 1 (NTP=1, PTP=0)
 network_modes_test.cpp
 PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 
-SUITE COMPLETED: Network regression in both debug modes (14.8 seconds)
+SUITE COMPLETED: Network regression in both debug modes (15.4 seconds)
 
 Total passes: 397
 Total fails: 0
 Suites completed successfully: 2/2
-Finished: 2026-12-21T16:51:18.464Z
+Finished: 2026-12-22T22:08:25.800Z

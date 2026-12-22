@@ -1,4 +1,4 @@
-# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.5)
+# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.5.1)
 
 An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 
@@ -309,7 +309,7 @@ main/ESP32TimeServerSettings.h
 ```
 
 Secret info - The OTE update password, MQTT user id and password, and
-symetric keys are centralized in:
+symmetric keys are centralized in:
 
 ```plaintext
 main/ESP32TimeServerSettingsSecrets.h

@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.5
+// ESP32 Time Server v4.2.5.1
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -515,70 +515,11 @@ static inline __attribute__((always_inline)) int64_t local_now_ns() { return loc
 // The same instant on the esp_timer_get_time() scale (whole microseconds, truncated like esp_timer)
 static inline __attribute__((always_inline)) int64_t local_ticks_to_esp_us(uint64_t ticks) { return static_cast<int64_t>(ticks / LOCAL_TICKS_PER_US); }
 
-// ---- Model clock: replaces gettimeofday() for NTP time stamps ----
-// true time = second of the last PPS edge + time since that edge (fine local timebase), corrected by the measured ppb.
-enum class ntp_drop_reason_t : uint8_t
-{
-    external_disabled,
-    rx_timestamp_invalid,
-    admission_shed,
-    not_accepting,
-    oversize,
-    no_buffer,
-    queue_full,
-    v4_bad_version_mode,
-    v4_auth_failed,
-    v4_cache_failed,
-    v4_receive_time_zero,
-    v4_rx_software_fallback,
-    v6_bad_version_mode,
-    v6_auth_failed,
-    v6_cache_failed,
-    v6_receive_time_zero,
-    v6_rx_software_fallback,
-    rt_ptp_comp_invalid,
-    rt_map_out_of_range,
-    rt_model_invalid,
-    rt_leap_stale,
-    socket_time_unavailable,
-    socket_external_disabled,
-    count
-};
-static std::atomic<uint32_t> s_ntp_drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
 static std::atomic<int64_t> s_last_ntp_timing_drop_us{0};
 static std::atomic<int64_t> s_last_ntp_software_reply_us{0};
-static constexpr const char *NTP_DROP_REASON_NAMES[] = {
-    "external_disabled",
-    "rx_timestamp_invalid",
-    "admission_shed",
-    "not_accepting",
-    "oversize",
-    "no_buffer",
-    "queue_full",
-    "v4_bad_version_mode",
-    "v4_auth_failed",
-    "v4_cache_failed",
-    "v4_receive_time_zero",
-    "v4_rx_software_fallback",
-    "v6_bad_version_mode",
-    "v6_auth_failed",
-    "v6_cache_failed",
-    "v6_receive_time_zero",
-    "v6_rx_software_fallback",
-    "rt_ptp_comp_invalid",
-    "rt_map_out_of_range",
-    "rt_model_invalid",
-    "rt_leap_stale",
-    "socket_time_unavailable",
-    "socket_external_disabled"};
-static_assert(sizeof(NTP_DROP_REASON_NAMES) / sizeof(NTP_DROP_REASON_NAMES[0]) ==
-              static_cast<size_t>(ntp_drop_reason_t::count));
 
-static inline void note_ntp_drop(ntp_drop_reason_t reason)
-{
-    s_ntp_drop_counts[static_cast<size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
-}
-
+// ---- Model clock: replaces gettimeofday() for NTP time stamps ----
+// true time = second of the last PPS edge + time since that edge (fine local timebase), corrected by the measured ppb.
 static std::atomic<uint32_t> s_model_seq{0};
 static std::atomic<bool> s_model_valid{false};
 static std::atomic<bool> s_model_rate_valid{false};
@@ -608,14 +549,10 @@ static void model_invalidate()
 }
 
 // Model time (Unix ns) for a local time in ns (local_now_ns scale). Returns false if the model is not usable.
-static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns, ntp_drop_reason_t *why = nullptr)
+static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns)
 {
     if (!s_model_valid.load(std::memory_order_acquire))
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
-    }
 
     int64_t sec = 0, edge_ns = 0;
     int32_t ppb = 0;
@@ -639,19 +576,11 @@ static bool model_ns_at(int64_t esp_ns, int64_t &unix_ns, ntp_drop_reason_t *why
         }
     }
     if (!consistent)
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
-    }
 
     const int64_t el = esp_ns - edge_ns;
     if (el < -1000000000LL || el > 3603500000000LL)
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_model_invalid;
         return false;
-    }
 
     unix_ns = sec * 1000000000LL + el - (el * static_cast<int64_t>(ppb)) / 1000000000LL;
     return true;
@@ -992,7 +921,7 @@ static constexpr uint32_t MQTTFrequencyOfKeepAliveRequest = 30; // in seconds (d
 // The report buffer is sized from the client limits in ESP32TimeServerSettings.h. The host regression suite
 // builds a worst-case report (every counter at its maximum, every NTP client IPv6, every PTP MAC) and fails if
 // it does not fit, so new report fields that outgrow MQTT_REPORT_BASE_BYTES are caught there.
-static constexpr size_t MQTT_REPORT_BASE_BYTES = 2304;     // includes NTP drop totals; excludes NTP and PTP client lists
+static constexpr size_t MQTT_REPORT_BASE_BYTES = 2304;     // excludes NTP and PTP client lists
 static constexpr size_t MQTT_NTP_CLIENT_RECORD_BYTES = 82; // ,{"address":"<45-character IPv6>","requests":4294967295}
 // Live reporting can enable either client list, so retain capacity for both.
 static constexpr bool MQTT_NTP_CLIENTS_REPORTED = true;
@@ -2349,40 +2278,28 @@ static inline uint64_t ntp64_from_unix_ns(int64_t unix_ns)
     return (sec << 32) | ((rem << 32) / 1000000000ULL);
 }
 
-static uint64_t ntp64_from_tai_ns(int64_t tai_ns, ntp_drop_reason_t *why = nullptr)
+static uint64_t ntp64_from_tai_ns(int64_t tai_ns)
 {
     const auto leap = s_leap_state.read();
     if (!leap.fresh(esp_timer_get_time()))
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_leap_stale;
         return 0;
-    }
     if (tai_ns <= 0)
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_model_invalid;
         return 0;
-    }
     return ntp64_from_unix_ns(leap.to_utc_ns(tai_ns));
 }
 
-static int64_t get_disciplined_time_in_tai_ns(ntp_drop_reason_t *why = nullptr)
+static int64_t get_disciplined_time_in_tai_ns()
 {
     int64_t tai_ns = 0;
-    if (!model_ns_at(local_now_ns(), tai_ns, why) || tai_ns <= 0)
-    {
-        if (why != nullptr && tai_ns <= 0)
-            *why = ntp_drop_reason_t::rt_model_invalid;
+    if (!model_ns_at(local_now_ns(), tai_ns) || tai_ns <= 0)
         return 0;
-    }
     return tai_ns;
 }
 
-static uint64_t get_disciplined_time_in_ntp64_format(ntp_drop_reason_t *why = nullptr)
+static uint64_t get_disciplined_time_in_ntp64_format()
 {
-    const int64_t tai_ns = get_disciplined_time_in_tai_ns(why);
-    return tai_ns > 0 ? ntp64_from_tai_ns(tai_ns, why) : 0;
+    const int64_t tai_ns = get_disciplined_time_in_tai_ns();
+    return tai_ns > 0 ? ntp64_from_tai_ns(tai_ns) : 0;
 }
 
 static uint64_t get_current_time_in_ntp64_format()
@@ -2776,59 +2693,34 @@ static bool udp_checksum_is_valid(const uint8_t *source, const uint8_t *destinat
     return ones_complement_fold(sum) == 0xFFFFU;
 }
 
-static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp, ntp_drop_reason_t *why = nullptr)
+static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp)
 {
     if (timestamp.nanoseconds >= 1000000000U)
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_map_out_of_range;
         return 0;
-    }
 
 #if PTP_FREE_RUNNING
     // Remove the estimated offset of the disciplined PTP clock (see ptp_servo_update)
-    if (!s_ptp_comp_valid.load(std::memory_order_acquire))
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_ptp_comp_invalid;
-    }
-    else
+    if (s_ptp_comp_valid.load(std::memory_order_acquire))
     {
         const int64_t ptp_ns = static_cast<int64_t>(timestamp.seconds) * 1000000000LL +
                                static_cast<int64_t>(timestamp.nanoseconds);
         int64_t offset_ns = 0;
-        if (!ptp_map_offset_at(ptp_ns, offset_ns))
-        {
-            if (why != nullptr)
-                *why = ntp_drop_reason_t::rt_map_out_of_range;
-        }
-        else
+        if (ptp_map_offset_at(ptp_ns, offset_ns))
         {
             const int64_t unix_ns = ptp_ns - offset_ns;
             if (unix_ns > 0)
                 return unix_ns;
-            if (why != nullptr)
-                *why = ntp_drop_reason_t::rt_model_invalid;
         }
     }
 #else
     // Map the PTP clock to true time exactly like the model clock (same oscillator as esp_timer):
     // remove the measured offset of the last write and the drift since the last PPS edge
-    if (!s_ptp_comp_valid.load(std::memory_order_acquire))
-    {
-        if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_ptp_comp_invalid;
-    }
-    else
+    if (s_ptp_comp_valid.load(std::memory_order_acquire))
     {
         int64_t anchor_ns = 0;
         int64_t offset_ns = 0;
         if (!ptp_comp_read(anchor_ns, offset_ns))
-        {
-            if (why != nullptr)
-                *why = ntp_drop_reason_t::rt_map_out_of_range;
             return 0;
-        }
         const int64_t ptp_ns = static_cast<int64_t>(timestamp.seconds) * 1000000000LL +
                                static_cast<int64_t>(timestamp.nanoseconds);
         const int64_t el = ptp_ns - offset_ns - anchor_ns; // time since the PPS edge in oscillator units
@@ -2837,44 +2729,33 @@ static int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp, n
             const int64_t unix_ns = anchor_ns + el - (el * static_cast<int64_t>(s_clock_ppb.load(std::memory_order_relaxed))) / 1000000000LL;
             if (unix_ns > 0)
                 return unix_ns;
-            if (why != nullptr)
-                *why = ntp_drop_reason_t::rt_model_invalid;
         }
-        else if (why != nullptr)
-            *why = ntp_drop_reason_t::rt_map_out_of_range;
     }
 #endif
     return 0;
 }
 
-static uint64_t ntp64_from_hardware_timestamp(const eth_mac_time_t &timestamp, ntp_drop_reason_t *why = nullptr)
+static uint64_t ntp64_from_hardware_timestamp(const eth_mac_time_t &timestamp)
 {
-    const int64_t unix_ns = tai_ns_from_hardware_timestamp(timestamp, why);
-    return unix_ns > 0 ? ntp64_from_tai_ns(unix_ns, why) : 0;
+    const int64_t unix_ns = tai_ns_from_hardware_timestamp(timestamp);
+    return unix_ns > 0 ? ntp64_from_tai_ns(unix_ns) : 0;
 }
 
-static uint64_t ntp_hardware_receive_time(const eth_mac_time_t &timestamp, bool ipv6, bool &software_receive_time)
+static uint64_t ntp_hardware_receive_time(const eth_mac_time_t &timestamp, bool &software_receive_time)
 {
     software_receive_time = false;
-    ntp_drop_reason_t reason = ntp_drop_reason_t::rt_model_invalid;
-    const uint64_t hardware_time = ntp64_from_hardware_timestamp(timestamp, &reason);
+    const uint64_t hardware_time = ntp64_from_hardware_timestamp(timestamp);
     if (hardware_time != 0)
         return hardware_time;
 
-    note_ntp_drop(reason);
-    ntp_drop_reason_t software_reason = ntp_drop_reason_t::rt_model_invalid;
-    const uint64_t software_time = get_disciplined_time_in_ntp64_format(&software_reason);
+    const uint64_t software_time = get_disciplined_time_in_ntp64_format();
     if (software_time == 0)
     {
-        if (software_reason != reason)
-            note_ntp_drop(software_reason);
-        note_ntp_drop(ipv6 ? ntp_drop_reason_t::v6_receive_time_zero : ntp_drop_reason_t::v4_receive_time_zero);
         s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
         return 0;
     }
 
     software_receive_time = true;
-    note_ntp_drop(ipv6 ? ntp_drop_reason_t::v6_rx_software_fallback : ntp_drop_reason_t::v4_rx_software_fallback);
     return software_time;
 }
 
@@ -3233,7 +3114,6 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
     const uint8_t mode = request[0] & 0x07;
     if (version < 3 || version > 4 || mode != 3)
     {
-        note_ntp_drop(ntp_drop_reason_t::v4_bad_version_mode);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3253,7 +3133,6 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
                 s_ntp_unauthenticated_invalid_requests.fetch_add(1, std::memory_order_relaxed);
             s_ntp_requests_this_second.fetch_add(1, std::memory_order_relaxed);
         }
-        note_ntp_drop(ntp_drop_reason_t::v4_auth_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3269,13 +3148,12 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
                         read_ntp_timestamp(request, 32) != read_ntp_timestamp(request, 40) ? read_ntp_timestamp(request, 24) : 0,
                         &client_record))
     {
-        note_ntp_drop(ntp_drop_reason_t::v4_cache_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
 
     bool software_receive_time = false;
-    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, false, software_receive_time);
+    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -3373,11 +3251,9 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
                 for (uint32_t attempt = 0; ntpServerEnabled && attempt < HARDWARE_NTP_TRANSMIT_RETRY_COUNT; ++attempt)
                 {
                     const int64_t transmit_tai_ns = get_disciplined_time_in_tai_ns();
-                    ntp_drop_reason_t transmit_reason = ntp_drop_reason_t::rt_model_invalid;
-                    raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns, &transmit_reason) : 0;
+                    raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns) : 0;
                     if (raw_transmit_time == 0)
                     {
-                        note_ntp_drop(transmit_reason);
                         s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                         break;
                     }
@@ -3462,7 +3338,6 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
     const uint8_t mode = request[0] & 0x07;
     if (version < 3 || version > 4 || mode != 3)
     {
-        note_ntp_drop(ntp_drop_reason_t::v6_bad_version_mode);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3482,7 +3357,6 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
                 s_ntp_unauthenticated_invalid_requests.fetch_add(1, std::memory_order_relaxed);
             s_ntp_requests_this_second.fetch_add(1, std::memory_order_relaxed);
         }
-        note_ntp_drop(ntp_drop_reason_t::v6_auth_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
@@ -3496,13 +3370,12 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
                              read_ntp_timestamp(request, 32) != read_ntp_timestamp(request, 40) ? read_ntp_timestamp(request, 24) : 0,
                              &client_record))
     {
-        note_ntp_drop(ntp_drop_reason_t::v6_cache_failed);
         release_hardware_ntp_request_buffer(frame);
         return ESP_OK;
     }
 
     bool software_receive_time = false;
-    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, true, software_receive_time);
+    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -3582,11 +3455,9 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
             for (uint32_t attempt = 0; ntpServerEnabled && attempt < HARDWARE_NTP_TRANSMIT_RETRY_COUNT; ++attempt)
             {
                 const int64_t transmit_tai_ns = get_disciplined_time_in_tai_ns();
-                ntp_drop_reason_t transmit_reason = ntp_drop_reason_t::rt_model_invalid;
-                raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns, &transmit_reason) : 0;
+                raw_transmit_time = transmit_tai_ns > 0 ? ntp64_from_tai_ns(transmit_tai_ns) : 0;
                 if (raw_transmit_time == 0)
                 {
-                    note_ntp_drop(transmit_reason);
                     s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     break;
                 }
@@ -4257,14 +4128,12 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
     // loopback path to ntp_server_task. Therefore no address lookup is needed here (this runs for every NTP frame).
     if (!s_ntp_external_responses_enabled.load(std::memory_order_acquire))
     {
-        note_ntp_drop(ntp_drop_reason_t::external_disabled);
         free(frame);
         return ESP_OK;
     }
 
     if (!timestamp_is_valid(rx_timestamp))
     {
-        note_ntp_drop(ntp_drop_reason_t::rx_timestamp_invalid);
         record_ntp_input(esp_timer_get_time());
         free(frame);
         return ESP_OK;
@@ -4276,7 +4145,6 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
     }
     if (!admit_ntp_request())
     {
-        note_ntp_drop(ntp_drop_reason_t::admission_shed);
         free(frame);
         return ESP_OK;
     }
@@ -4284,7 +4152,6 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
     if (!s_hardware_ntp_accepting.load(std::memory_order_acquire) || s_hardware_ntp_request_queue == nullptr ||
         s_hardware_ntp_request_buffer_queue == nullptr)
     {
-        note_ntp_drop(ntp_drop_reason_t::not_accepting);
         free(frame);
     }
     else
@@ -4292,13 +4159,11 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
         uint8_t *request_buffer = nullptr;
         if (length > HARDWARE_NTP_REQUEST_BUFFER_SIZE)
         {
-            note_ntp_drop(ntp_drop_reason_t::oversize);
             free(frame);
             return ESP_OK;
         }
         if (xQueueReceive(s_hardware_ntp_request_buffer_queue, &request_buffer, 0) != pdTRUE)
         {
-            note_ntp_drop(ntp_drop_reason_t::no_buffer);
             record_ntp_load_shedding(esp_timer_get_time());
             free(frame);
             return ESP_OK;
@@ -4309,7 +4174,6 @@ static esp_err_t ntp_ethernet_input(esp_eth_handle_t handle, uint8_t *frame, uin
         const hardware_ntp_request_t ntp_request{handle, request_buffer, length, static_cast<esp_netif_t *>(netif), receive_timestamp};
         if (xQueueSend(s_hardware_ntp_request_queue, &ntp_request, 0) != pdTRUE)
         {
-            note_ntp_drop(ntp_drop_reason_t::queue_full);
             record_ntp_load_shedding(esp_timer_get_time());
             release_hardware_ntp_request_buffer(request_buffer);
         }
@@ -4575,8 +4439,6 @@ static void ethernet_transport_recovery_task(void *parameter)
     (void)parameter;
     uint32_t previous_input = 0;
     uint32_t previous_rx_frames = s_ethernet_rx_frames.load(std::memory_order_relaxed);
-    static uint32_t previous_ntp_drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
-    int64_t last_ntp_drop_totals_log_us = 0;
     int8_t previous_ntp_timing_state = -1;
     int8_t previous_ptp_l2_timing_state = -1;
     int8_t previous_ptp_l3_timing_state = -1;
@@ -4603,61 +4465,6 @@ static void ethernet_transport_recovery_task(void *parameter)
             continue;
         }
         next_transport_check_us = now_us + 1000000;
-        // Static: this single-instance task has a small stack.
-        static char changed_drop_text[896];
-        static char cumulative_drop_text[896];
-        changed_drop_text[0] = '\0';
-        cumulative_drop_text[0] = '\0';
-        size_t changed_drop_length = 0;
-        [[maybe_unused]] bool drops_changed = false;
-        bool any_drop_total = false;
-        size_t cumulative_drop_length = 0;
-        for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
-        {
-            const uint32_t total = s_ntp_drop_counts[index].load(std::memory_order_relaxed);
-            const uint32_t delta = total - previous_ntp_drop_counts[index];
-            previous_ntp_drop_counts[index] = total;
-            if (total != 0)
-            {
-                any_drop_total = true;
-                const int written = snprintf(cumulative_drop_text + cumulative_drop_length,
-                                             sizeof(cumulative_drop_text) - cumulative_drop_length,
-                                             "%s%s=%" PRIu32,
-                                             cumulative_drop_length == 0 ? "" : " ",
-                                             NTP_DROP_REASON_NAMES[index], total);
-                if (written > 0)
-                    cumulative_drop_length = std::min(sizeof(cumulative_drop_text) - 1,
-                                                      cumulative_drop_length + static_cast<size_t>(written));
-            }
-            if (delta != 0)
-            {
-                drops_changed = true;
-                const int written = snprintf(changed_drop_text + changed_drop_length,
-                                             sizeof(changed_drop_text) - changed_drop_length,
-                                             "%s%s=%+lld",
-                                             changed_drop_length == 0 ? "" : " ",
-                                             NTP_DROP_REASON_NAMES[index],
-                                             static_cast<long long>(delta));
-                if (written > 0)
-                    changed_drop_length = std::min(sizeof(changed_drop_text) - 1,
-                                                   changed_drop_length + static_cast<size_t>(written));
-            }
-        }
-        if (debugEnabled)
-        {
-            if (drops_changed)
-                ESP_LOGW(TAG, "NTP drops +1s: %s", changed_drop_text);
-        }
-        if (last_ntp_drop_totals_log_us == 0)
-            last_ntp_drop_totals_log_us = now_us;
-        else if (any_drop_total && now_us - last_ntp_drop_totals_log_us >= 60000000LL)
-        {
-            if (debugEnabled)
-            {
-                ESP_LOGW(TAG, "NTP drops cumulative: %s", cumulative_drop_text);
-            }
-            last_ntp_drop_totals_log_us = now_us;
-        }
         const int64_t last_timing_drop_us = s_last_ntp_timing_drop_us.load(std::memory_order_relaxed);
         const bool recent_timing_drop = last_timing_drop_us > 0 &&
                                         now_us - last_timing_drop_us < NTP_TRANSPORT_STALL_TIMEOUT_US;
@@ -8910,7 +8717,6 @@ struct mqtt_report_snapshot_t
     uint32_t synchronized_responses = 0;
     uint32_t gnss_unsynchronized_responses = 0;
     uint32_t pps_undisciplined_responses = 0;
-    uint32_t drop_counts[static_cast<size_t>(ntp_drop_reason_t::count)]{};
     size_t client_count = 0;
     bool clients_overflown = false;
     bool clients_locked = false;
@@ -8993,8 +8799,6 @@ static mqtt_report_snapshot_t *mqtt_capture_report_snapshot()
         snapshot.synchronized_responses = s_ntp_responses_synchronized_and_disciplined.exchange(0);
         snapshot.gnss_unsynchronized_responses = s_ntp_responses_gnss_unsynchronized.exchange(0);
         snapshot.pps_undisciplined_responses = s_ntp_responses_pps_undisciplined.exchange(0);
-        for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
-            snapshot.drop_counts[index] = s_ntp_drop_counts[index].load(std::memory_order_relaxed);
 
         if (s_mqtt_settings.clients && xSemaphoreTake(s_mqtt_stats_mutex, portMAX_DELAY) == pdTRUE)
         {
@@ -9152,11 +8956,6 @@ static bool mqtt_render_report(char *payload, size_t payload_size, size_t *outpu
         len = json_append(payload, payload_size, len, "\"synchronized_and_disciplined\":%lu,", (unsigned long)snapshot.synchronized_responses);
         len = json_append(payload, payload_size, len, "\"gnss_unsynchronized\":%lu,", (unsigned long)snapshot.gnss_unsynchronized_responses);
         len = json_append(payload, payload_size, len, "\"pps_undisciplined\":%lu", (unsigned long)snapshot.pps_undisciplined_responses);
-        len = json_append(payload, payload_size, len, "},\"drops\":{");
-        for (size_t index = 0; index < static_cast<size_t>(ntp_drop_reason_t::count); ++index)
-            len = json_append(payload, payload_size, len, "%s\"%s\":%" PRIu32,
-                              index == 0 ? "" : ",", NTP_DROP_REASON_NAMES[index],
-                              snapshot.drop_counts[index]);
         len = json_append(payload, payload_size, len, "}");
 
         if (s_mqtt_settings.clients)
@@ -11856,12 +11655,9 @@ static void ntp_server_task(void *parameter)
 
                 if (!ntpServerEnabled)
                     continue;
-                ntp_drop_reason_t socket_time_reason = ntp_drop_reason_t::rt_model_invalid;
-                uint64_t receive_time = get_disciplined_time_in_ntp64_format(&socket_time_reason);
+                uint64_t receive_time = get_disciplined_time_in_ntp64_format();
                 if (receive_time == 0)
                 {
-                    note_ntp_drop(ntp_drop_reason_t::socket_time_unavailable);
-                    note_ntp_drop(socket_time_reason);
                     s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     continue;
                 }
@@ -11921,10 +11717,7 @@ static void ntp_server_task(void *parameter)
 
                 const bool internal_request = is_internal_ntp_client(source_addr);
                 if (!s_ntp_external_responses_enabled.load(std::memory_order_acquire) && !internal_request)
-                {
-                    note_ntp_drop(ntp_drop_reason_t::socket_external_disabled);
                     continue;
-                }
                 if (!internal_request && !admit_ntp_request())
                 {
                     if (mqttEnabled)
@@ -12007,12 +11800,9 @@ static void ntp_server_task(void *parameter)
                                                     client_receive_timestamp != client_transmit_timestamp &&
                                                     client_origin_timestamp == client_ipv6_record.prev_t2;
                 const bool interleaved_reply = ipv4_interleaved_reply || ipv6_interleaved_reply;
-                ntp_drop_reason_t transmit_time_reason = ntp_drop_reason_t::rt_model_invalid;
-                const uint64_t transmit_time = get_disciplined_time_in_ntp64_format(&transmit_time_reason);
+                const uint64_t transmit_time = get_disciplined_time_in_ntp64_format();
                 if (transmit_time == 0)
                 {
-                    note_ntp_drop(ntp_drop_reason_t::socket_time_unavailable);
-                    note_ntp_drop(transmit_time_reason);
                     s_last_ntp_timing_drop_us.store(esp_timer_get_time(), std::memory_order_relaxed);
                     continue;
                 }
@@ -13288,7 +13078,7 @@ static void populate_webui_satellite_details(webui::Status &status)
     {
         status.satellite_details_reported = s_gnss.satellite_snapshot(status.satellite_details);
         status.satellite_details_enabled = status.satellite_details_reported ||
-                                            s_webui_satellite_details_enabled.load(std::memory_order_acquire);
+                                           s_webui_satellite_details_enabled.load(std::memory_order_acquire);
     }
 }
 

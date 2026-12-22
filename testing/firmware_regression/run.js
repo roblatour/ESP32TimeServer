@@ -355,7 +355,7 @@ write("firmware_under_test.h", [
   section("#define TIMING_LOGI", "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
   section("struct sync_faults_t", "struct sync_state_t"),
   section("static std::atomic<uint32_t> s_ntp_sync_state_sequence", "static constexpr int64_t Sync_Reboot_After_Us"),
-  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  section("static std::atomic<int64_t> s_last_ntp_timing_drop_us", "static std::atomic<uint32_t> s_model_seq"),
   section("static std::atomic<uint32_t> s_model_seq", "static_assert(PreferIPvX"),
   ...functions.map(fn),
   fn("static int64_t tai_ns_from_hardware_timestamp("),
@@ -377,8 +377,6 @@ write("hardware_ntp_handlers_under_test.h", [
   fn("static esp_err_t process_hardware_ntp_request("),
   fn("static esp_err_t process_hardware_ipv6_ntp_request("),
 ].join("\n"));
-write("ntp_drop_stats_under_test.h",
-  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"));
 write("startup_under_test.h", [
   fn("static bool wait_for_gnss_startup_qualification("),
   fn("void write_open_for_business_messages_to_the_console()"),
@@ -439,7 +437,7 @@ write("stationary_mode_under_test.h", [
 ].join("\n"));
 write("timestamp_under_test.h", [
   section("#define TIMING_LOGI", "static uint32_t NTP_Requests_Per_Second_Load_Shedding_Threshold ="),
-  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  section("static std::atomic<int64_t> s_last_ntp_timing_drop_us", "static std::atomic<uint32_t> s_model_seq"),
   ...[
     "static inline uint64_t ntp64_from_unix_ns(",
     "static uint64_t ntp64_from_tai_ns(",
@@ -452,7 +450,7 @@ write("timestamp_under_test.h", [
   ].map(fn),
 ].join("\n"));
 write("transport_under_test.h", [
-  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  section("static std::atomic<int64_t> s_last_ntp_timing_drop_us", "static std::atomic<uint32_t> s_model_seq"),
   fn("static void ethernet_transport_recovery_task("),
 ].join("\n"));
 write("load_under_test.h", [
@@ -463,7 +461,7 @@ write("load_under_test.h", [
   fn("static bool admit_ntp_request("),
 ].join("\n"));
 write("ingress_under_test.h", [
-  section("enum class ntp_drop_reason_t", "static std::atomic<uint32_t> s_model_seq"),
+  section("static std::atomic<int64_t> s_last_ntp_timing_drop_us", "static std::atomic<uint32_t> s_model_seq"),
   fn("static esp_err_t ntp_ethernet_input("),
 ].join("\n"));
 write("recovery_constants_under_test.h",

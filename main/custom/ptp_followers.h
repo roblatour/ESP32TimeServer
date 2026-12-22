@@ -174,6 +174,9 @@ namespace ptp
 
         void expire(int64_t now_us)
         {
+            if (snapshot_.current == 0)
+                return;
+
             for (auto &entry : entries_)
             {
                 if (entry.active && now_us >= entry.last_seen_us &&
@@ -199,6 +202,9 @@ namespace ptp
 
         void clear_transport(uint8_t transport)
         {
+            if (snapshot_.current == 0)
+                return;
+
             for (auto &entry : entries_)
             {
                 if (entry.active && entry.transport == transport)

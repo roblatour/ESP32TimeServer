@@ -119,6 +119,34 @@ namespace
         CHECK(table.snapshot_and_reset(1170).current == 0);
     }
 
+    void test_empty_follower_table_fast_paths()
+    {
+        const uint8_t identity[10] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+        ptp::FollowerTable<1> table(100);
+
+        table.expire(0);
+        table.clear_transport(0);
+        auto snapshot = table.snapshot_and_reset(0);
+        CHECK(snapshot.current == 0);
+        CHECK(snapshot.min == 0);
+        CHECK(snapshot.max == 0);
+
+        CHECK(table.observe(0, identity, 0, identity, 1));
+        table.expire(100);
+        table.clear_transport(0);
+        snapshot = table.snapshot_and_reset(100);
+        CHECK(snapshot.current == 0);
+        CHECK(snapshot.min == 0);
+        CHECK(snapshot.max == 1);
+
+        table.expire(200);
+        table.clear_transport(1);
+        snapshot = table.snapshot_and_reset(200);
+        CHECK(snapshot.current == 0);
+        CHECK(snapshot.min == 0);
+        CHECK(snapshot.max == 0);
+    }
+
     void test_follower_rollover_snapshots_clear_and_capacity()
     {
         const uint8_t identity[10] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
@@ -590,6 +618,7 @@ namespace
 int main()
 {
     test_follower_lifecycle();
+    test_empty_follower_table_fast_paths();
     test_follower_rollover_snapshots_clear_and_capacity();
     test_follower_report_serialization();
     test_client_continuity_and_deduplication();

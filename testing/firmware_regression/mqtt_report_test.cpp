@@ -22,8 +22,6 @@ static constexpr int MQTT_QOS = 1;
 static constexpr size_t PTP_FOLLOWER_CAPACITY = ptpL2FollowerCapacity + ptpL3UdpFollowerCapacity * 2;
 #include "mqtt_report_limits_under_test.h"
 
-#include "ntp_drop_stats_under_test.h"
-
 using sa_family_t = uint16_t;
 static constexpr sa_family_t AF_UNSPEC = 0, AF_INET = 2, AF_INET6 = 10;
 struct in_addr { uint8_t bytes[4]; };
@@ -84,7 +82,7 @@ static size_t s_mqtt_client_count = 0;
 #include "mqtt_metrics_under_test.h"
 #include "mqtt_report_under_test.h"
 
-static size_t report(size_t capacity, bool expected, bool print = true, const char *expected_drop = nullptr)
+static size_t report(size_t capacity, bool expected, bool print = true)
 {
     std::vector<char> buffer(capacity + 32, '~');
     assert(mqtt_build_report(buffer.data(), capacity) == expected);
@@ -94,8 +92,6 @@ static size_t report(size_t capacity, bool expected, bool print = true, const ch
         std::puts(buffer.data());
     else if (!expected && capacity > 0)
         assert(buffer[0] == '\0');
-    if (expected_drop != nullptr)
-        assert(std::strstr(buffer.data(), expected_drop) != nullptr);
     return expected ? std::strlen(buffer.data()) : 0;
 }
 
@@ -138,8 +134,6 @@ static void set_worst_case_state()
 #if NTP_SERVER_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
     s_mqtt_client_table_overflown = true;
 #endif
-    for (auto &count : s_ntp_drop_counts)
-        count.store(UINT32_MAX, std::memory_order_relaxed);
 }
 
 int main()
@@ -156,7 +150,6 @@ int main()
     s_ntp_gnss_timing_valid = true;
     s_ntp_pps_active = true;
     s_pps_discipline_active = true;
-    s_ntp_drop_counts[0].store(7, std::memory_order_relaxed);
     for (unsigned i = 0; i < PTP_FOLLOWER_CAPACITY + 1; ++i)
     {
         uint8_t identity[10]{};
@@ -168,11 +161,7 @@ int main()
         s_mqtt_clients[0] = {AF_INET6, {}, 9};
     if (s_mqtt_client_count > 1)
         s_mqtt_clients[1] = {AF_INET, {}, 7};
-#if NTP_SERVER_ENABLED
-    report(MQTT_REPORT_BUFFER_SIZE, true, true, "\"external_disabled\":7");
-#else
     report(MQTT_REPORT_BUFFER_SIZE, true);
-#endif
     report(MQTT_REPORT_BUFFER_SIZE, true);
     s_now_us += 30000000;
     report(MQTT_REPORT_BUFFER_SIZE, true);

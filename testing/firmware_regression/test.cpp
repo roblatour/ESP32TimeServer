@@ -401,8 +401,6 @@ static void test_ntp_software_receive_fallback()
     s_ntp_last_successful_sync_us = s_now_us;
     assert(get_ntp_reply_status().stratum == 1);
     s_now_us += Gnss_Validity_Timeout_Us + 1;
-    const auto count = [](ntp_drop_reason_t reason)
-    { return s_ntp_drop_counts[static_cast<size_t>(reason)].load(); };
     eth_mac_time_t stamp{1000000000, 10};
     const auto holdover = get_ntp_reply_status();
     assert(holdover.stratum == 1 && holdover.holdover && holdover.root_dispersion > NTP_ROOT_DISPERSION);
@@ -458,11 +456,11 @@ static void test_ntp_software_receive_fallback()
     };
     for (bool ipv6 : {false, true})
     {
-        const auto fallback = ipv6 ? ntp_drop_reason_t::v6_rx_software_fallback : ntp_drop_reason_t::v4_rx_software_fallback;
-        const auto dropped = ipv6 ? ntp_drop_reason_t::v6_receive_time_zero : ntp_drop_reason_t::v4_receive_time_zero;
+        // PTP compensation is invalid, so the hardware receive timestamp cannot be mapped: the reply must use the
+        // software receive time (precision -10, extra dispersion) without recording a timing drop.
         const uint8_t *reply = exchange_packet(ipv6);
         assert(reply && read_ntp_timestamp(reply, 32) != 0 && read_ntp_timestamp(reply, 40) != 0);
-        assert(count(fallback) == 1 && count(dropped) == 0 && s_last_ntp_timing_drop_us == 0);
+        assert(s_last_ntp_timing_drop_us == 0);
         const uint32_t dispersion = (uint32_t(reply[8]) << 24) | (uint32_t(reply[9]) << 16) |
                                     (uint32_t(reply[10]) << 8) | reply[11];
         assert(reply[1] == 1 && reply[0] >> 6 == holdover.leap_indicator);
@@ -473,7 +471,6 @@ static void test_ntp_software_receive_fallback()
         assert(reply && reply[1] == 16 && reply[0] >> 6 == 3 && s_last_ntp_timing_drop_us == 0);
         s_ntp_sanity_mismatch = false;
     }
-    assert(count(ntp_drop_reason_t::rt_ptp_comp_invalid) == 4);
     for (const bool ipv6 : {false, true})
     {
         ntpServerEnabled = false;
@@ -485,8 +482,6 @@ static void test_ntp_software_receive_fallback()
     s_now_us += timescale::MAX_AGE_US + 1;
     assert(exchange_packet(false) == nullptr && exchange_packet(true) == nullptr);
     assert(s_last_ntp_timing_drop_us == s_now_us);
-    assert(count(ntp_drop_reason_t::rt_leap_stale) == 2);
-    assert(count(ntp_drop_reason_t::v4_receive_time_zero) == 1 && count(ntp_drop_reason_t::v6_receive_time_zero) == 1);
     s_ptp_comp_valid = true;
     ntp_cache_deinit();
 }
