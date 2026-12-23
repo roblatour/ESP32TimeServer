@@ -32,7 +32,7 @@ Multicast** as well.
   network
 - IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or
   customized MAC address are all supported
-- Viewing of [Live Action](./misc/screenshot_live_action.jpg) operations and
+- Viewing of [Live Action operations](./misc/screenshot_live_action.jpg) and
   [Settings updates](./misc/screenshot_settings.jpg) are provide through a
   local web user interface
 - **MQTT reporting** is provided along with the queuing of messages when the
