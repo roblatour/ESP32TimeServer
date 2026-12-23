@@ -428,7 +428,7 @@ To make use of ESP32TimeServer on your network / systems please see
 
 ## Web User Interface (Web UI)
 
-The [WebUI preview](./misc/WebUI.md) provides local administration and a live
+The [WebUI](./misc/WebUI.md) provides local administration and a live
 action status of operations. It defaults to HTTPS with login required and the
 default password `esp32timeserver`, which must be changed at first sign-in. 
 Access to the **Web UI** can optionally be controlled by a physical 
