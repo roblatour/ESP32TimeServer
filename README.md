@@ -426,9 +426,9 @@ To make use of ESP32TimeServer on your network / systems please see
 
 ---
 
-## Web User Interface (WebUI)
+## Web User Interface (Web UI)
 
-The WebUI provides for the viewing of 
+The Web UI provides for the viewing of 
 [Live Action operations](./misc/screenshot_live_action.jpg)
 and [Settings updates](./misc/screenshot_settings.jpg). Access to
 the Web UI can optionally be controlled by a physical toggle switch for
