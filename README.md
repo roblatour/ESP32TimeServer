@@ -426,20 +426,14 @@ To make use of ESP32TimeServer on your network / systems please see
 
 ---
 
-## Experimental WebUI
+## Web User Interface (Web UI)
 
-The [WebUI preview](./misc/WebUI.md) provides local administration and live
-status. It defaults to HTTPS with login required and the default password
-`esp32timeserver`, which must be changed at first sign-in. **Web UI Enabled**
-can allow browser access, gate it with the
-[optional switch](#optional-webui-access-switch), or disable it after restart.
-Stored values continue to govern firmware operation in all three modes. By
-contrast, setting `webUIEnabled` to `0` in `main/ESP32TimeServerSettings.h` and
-rebuilding ignores stored WebUI values and uses firmware defaults. Use `1` (the
-default) for **Enabled** or `2` for **Enabled by external switch** as the
-firmware default; stored WebUI values replace that choice. Use `2` only with the
-switch wired and closed. The preview has not been qualified on hardware for
-timing-sensitive use.
+The [WebUI preview](./misc/WebUI.md) provides local administration and a live
+action status of operations. It defaults to HTTPS with login required and the
+default password `esp32timeserver`, which must be changed at first sign-in. 
+Access to the **Web UI** can optionally be controlled by a physical 
+[toggle switch](#optional-webui-access-switch) for enhanced security.
+Setting made in the Web UI override firmware settings. 
 
 ## Validating Your Time Server
 
