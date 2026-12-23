@@ -432,7 +432,7 @@ The [WebUI preview](./misc/WebUI.md) provides local administration and a live
 action status of operations. It defaults to HTTPS with login required and the
 default password `esp32timeserver`, which must be changed at first sign-in. 
 Access to the **Web UI** can optionally be controlled by a physical 
-[toggle switch](#optional-webui-access-switch) for enhanced security.
+toggle switch for enhanced security.
 Setting made in the Web UI override firmware settings. 
 
 ## Validating Your Time Server
