@@ -32,8 +32,9 @@ Multicast** as well.
   network
 - IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or
   customized MAC address are all supported
-- Local viewing of **Live Action** operations and **Setting updates** are
-  provide through a [web user interface](./misc/screenshot.jpg)
+- Viewing of **[Live Action](./misc/screenshot_live_action.jpg)** operations and
+  **[Settings updates](./misc/screenshot_settings.jpg)** are provide through a
+  local web user interface
 - **MQTT reporting** is provided along with the queuing of messages when the
   broker is down
 - **Home Assistant** [integration instructions](./HomeAssistant/README.md) also
@@ -80,7 +81,7 @@ Multicast** as well.
 | 1   | **GNSS module:** Recommended [SparkFun GNSS Receiver Breakout - MAX-M10S (Qwiic)](https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html?affiliate_code=dW1O7LlPwh&referring_service=link) or the [MAX-M10N board](https://canada.newark.com/mikroelektronika/mikroe-6786/add-on-brd-microbus-compatible/dp/09AN2199). Also supported is the [GT-U16](https://www.aliexpress.com/item/1005008288311771.html) which offers superior reception when coupled with the right antenna (see notes below) but does not support stationary mode (which provides for improved time accuracy). Additionally, while some lower-cost generic UBlox-compliant receivers are supported, those without a PPS pin are not. |
 | 1   | **GNSS antenna with SMA connector:** Recommended [SparkFun GPS/GNSS Magnetic Mount Antenna - 3m (SMA)](https://www.sparkfun.com/products/14986?affiliate_code=dW1O7LlPwh&referring_service=link). Alternatively the GT-U16 with an L1/L5 antenna offers superior reception; the [3M SMA W70C](https://s.click.aliexpress.com/e/_c4C3ftJb) L1/L2/L5 antenna and [IPEX to SMA adapter](https://s.click.aliexpress.com/e/_c31hthKJ) provides very good results, and the antenna bundled with the GT-U16 (or sold seperately) provides good results.                                                                                                                                                                                 |
 | 1   | _(Optional)_ **RGB LED:** Recommeded WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html)) or the KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex))                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 1   | _(Optional)_ 2x20 or 4×20 3.3v LCD display with I²C adapter board ([BuyDisplay.com](https://www.buydisplay.com/character-display/arduino-character-display)) - if ordering from buydisplay.com ensure to select 3.3v as the power supply type and the I²C adapter board option. Pick any available colour, but be sure its a 2 or 4 line 20 character model (don't get a 2 or 4 line 16 character model by mistake).                                                                                                                                                                                                                                                                                               |
+| 1   | _(Optional)_ 2x20 or 4×20 3.3v LCD display with I²C adapter board ([BuyDisplay.com](https://www.buydisplay.com/character-display/arduino-character-display)) - if ordering from buydisplay.com ensure to select 3.3v as the power supply type and the I²C adapter board option. Pick any available colour, but be sure its a 2 or 4 line 20 character model (don't get a 2 or 4 line 16 character model by mistake).                                                                                                                                                                                                                                                                                                             |
 | 1   | _(Optional)_ Momentary push button for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | 1   | _(Optional)_ Toggle switch for enabling/disabling the web interface ([AliExpress](https://s.click.aliexpress.com/e/_c3ZLbxbb))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 1   | _(Optional)_ USB C extension cable (with right angle end) ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx)) + two M3\*8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -308,17 +309,16 @@ support, time zone, etc. are centralized in:
 main/ESP32TimeServerSettings.h
 ```
 
-Secret info - The OTE update password, MQTT user id and password, and
-symmetric keys are centralized in:
+Secret info - The OTE update password, MQTT user id and password, and symmetric
+keys are centralized in:
 
 ```plaintext
 main/ESP32TimeServerSettingsSecrets.h
 ```
-Edit these files to match your desired hardware setup before building. The ESP-IDF
-target selected by the build profile (more on this below) chooses the GPIO pins
-to be used by the ESP32 automatically.
 
-
+Edit these files to match your desired hardware setup before building. The
+ESP-IDF target selected by the build profile (more on this below) chooses the
+GPIO pins to be used by the ESP32 automatically.
 
 ### Setup Step 3 - Build
 
@@ -426,14 +426,14 @@ To make use of ESP32TimeServer on your network / systems please see
 
 ---
 
-## Web User Interface (Web UI)
+## Web User Interface (WebUI)
 
-The [WebUI](./misc/WebUI.md) provides local administration and a live
-action status of operations. It defaults to HTTPS with login required and the
-default password `esp32timeserver`, which must be changed at first sign-in. 
-Access to the **Web UI** can optionally be controlled by a physical 
-toggle switch for enhanced security.
-Settings made in the Web UI override firmware settings. 
+The WebUI provides [local administration](./misc/screenshot_settings.jpg) and a
+[live action status of operations](./misc/screenshot_live_action.jpg). Access to
+the **Web UI** can optionally be controlled by a physical toggle switch for
+enhanced security. Settings applied in the Web UI override the program's build
+settings. For more information please see this
+[offline WebUI help document](./misc/WebUI.md)
 
 ## Validating Your Time Server
 
@@ -451,7 +451,7 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, why not give it a star? 
+To help boost its visibility and show your support, why not give it a star?
 
 (top of this webpage on the right hand side)
 
