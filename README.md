@@ -433,7 +433,7 @@ The Web UI provides for the viewing of
 and [Settings updates](./misc/screenshot_settings.jpg). Access to
 the Web UI can optionally be controlled by a physical toggle switch for
 enhanced security. Settings applied in the Web UI override the program's build
-settings. For more information please see this [offline WebUI help document](./misc/WebUI.md)
+settings. For more information please see this [offline Web UI help document](./misc/WebUI.md)
 
 ## Validating Your Time Server
 
