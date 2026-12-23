@@ -428,12 +428,12 @@ To make use of ESP32TimeServer on your network / systems please see
 
 ## Web User Interface (WebUI)
 
-The WebUI provides [local administration](./misc/screenshot_settings.jpg) and a
-[live action status of operations](./misc/screenshot_live_action.jpg). Access to
-the **Web UI** can optionally be controlled by a physical toggle switch for
+The WebUI provides for the viewing of 
+[Live Action operations](./misc/screenshot_live_action.jpg)
+and [Settings updates](./misc/screenshot_settings.jpg). Access to
+the Web UI can optionally be controlled by a physical toggle switch for
 enhanced security. Settings applied in the Web UI override the program's build
-settings. For more information please see this
-[offline WebUI help document](./misc/WebUI.md)
+settings. For more information please see this [offline WebUI help document](./misc/WebUI.md)
 
 ## Validating Your Time Server
 
