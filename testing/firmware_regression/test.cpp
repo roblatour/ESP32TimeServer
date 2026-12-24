@@ -744,6 +744,31 @@ static void test_nvs_and_logging()
     assert(json_append(nullptr, 0, 3, "%s", "1234") == 7);
 }
 
+static void test_receive_time_end_of_frame()
+{
+    const int64_t saved_us = s_now_us;
+    set_test_leap(s_now_us);
+    constexpr int64_t raw_ns = 1700000000000000000LL;
+    ptp_map_publish(raw_ns, 1000, 0, 0);
+    const eth_mac_time_t stamp{static_cast<uint32_t>(raw_ns / 1000000000LL), 0};
+    bool software = true;
+    s_eth_byte_time_ns = 0;
+    const uint64_t at_start_of_frame = ntp_hardware_receive_time(stamp, 90, software);
+    assert(at_start_of_frame != 0 && !software && at_start_of_frame == ntp64_from_tai_ns(raw_ns - 1000));
+    // A 90-byte IPv4 NTP frame plus the 4-byte FCS, at 1000, 100 and 10 Mb/s
+    for (const uint32_t byte_time_ns : {8u, 80u, 800u})
+    {
+        s_eth_byte_time_ns = byte_time_ns;
+        const uint64_t at_end_of_frame = ntp_hardware_receive_time(stamp, 90, software);
+        assert(!software && at_end_of_frame > at_start_of_frame &&
+               at_end_of_frame == ntp64_from_tai_ns(raw_ns - 1000 + 94LL * byte_time_ns));
+    }
+    s_eth_byte_time_ns = 0;
+    s_now_us = saved_us;
+    set_test_leap(saved_us);
+    std::puts("PASS: hardware NTP receive time stamps move to the end of the frame at the link speed");
+}
+
 int main()
 {
     ntpAuthenticationEnabled = false;
@@ -757,6 +782,7 @@ int main()
     std::puts("PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies");
     test_holdover();
     test_clock_mapping();
+    test_receive_time_end_of_frame();
     test_leap_replies();
     test_frames();
     test_nvs_and_logging();

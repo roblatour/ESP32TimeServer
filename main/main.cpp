@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.5.1
+// ESP32 Time Server v4.2.5.2
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -517,6 +517,9 @@ static inline __attribute__((always_inline)) int64_t local_ticks_to_esp_us(uint6
 
 static std::atomic<int64_t> s_last_ntp_timing_drop_us{0};
 static std::atomic<int64_t> s_last_ntp_software_reply_us{0};
+// Duration of one byte on the current Ethernet link in ns (0 while the link speed is unknown). It moves hardware NTP
+// receive time stamps from the start of the frame to its end (see ntp_hardware_receive_time).
+static std::atomic<uint32_t> s_eth_byte_time_ns{0};
 
 // ---- Model clock: replaces gettimeofday() for NTP time stamps ----
 // true time = second of the last PPS edge + time since that edge (fine local timebase), corrected by the measured ppb.
@@ -2741,12 +2744,23 @@ static uint64_t ntp64_from_hardware_timestamp(const eth_mac_time_t &timestamp)
     return unix_ns > 0 ? ntp64_from_tai_ns(unix_ns) : 0;
 }
 
-static uint64_t ntp_hardware_receive_time(const eth_mac_time_t &timestamp, bool &software_receive_time)
+// The EMAC stamps a received frame at its start-of-frame delimiter, but NTP receive time stamps belong at the end of
+// the reception (RFC 9769, section 1; chrony and software time stamps do the same). The time the frame takes on the
+// link is therefore added. frame_length is the Ethernet frame from the destination MAC address to the end of the UDP
+// datagram, without the frame check sequence.
+static uint64_t ntp_hardware_receive_time(const eth_mac_time_t &timestamp, size_t frame_length, bool &software_receive_time)
 {
+    static constexpr size_t ETHERNET_FCS_SIZE = 4;
     software_receive_time = false;
-    const uint64_t hardware_time = ntp64_from_hardware_timestamp(timestamp);
-    if (hardware_time != 0)
-        return hardware_time;
+    const int64_t start_of_frame_ns = tai_ns_from_hardware_timestamp(timestamp);
+    if (start_of_frame_ns > 0)
+    {
+        const int64_t frame_duration_ns = static_cast<int64_t>(frame_length + ETHERNET_FCS_SIZE) *
+                                          s_eth_byte_time_ns.load(std::memory_order_relaxed);
+        const uint64_t hardware_time = ntp64_from_tai_ns(start_of_frame_ns + frame_duration_ns);
+        if (hardware_time != 0)
+            return hardware_time;
+    }
 
     const uint64_t software_time = get_disciplined_time_in_ntp64_format();
     if (software_time == 0)
@@ -3153,7 +3167,8 @@ static esp_err_t process_hardware_ntp_request(esp_eth_handle_t handle, uint8_t *
     }
 
     bool software_receive_time = false;
-    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, software_receive_time);
+    const uint64_t receive_time =
+        ntp_hardware_receive_time(receive_timestamp, udp_offset + UDP_HEADER_SIZE + request_length, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -3375,7 +3390,8 @@ static esp_err_t process_hardware_ipv6_ntp_request(esp_eth_handle_t handle, uint
     }
 
     bool software_receive_time = false;
-    const uint64_t receive_time = ntp_hardware_receive_time(receive_timestamp, software_receive_time);
+    const uint64_t receive_time =
+        ntp_hardware_receive_time(receive_timestamp, udp_offset + UDP_HEADER_SIZE + request_length, software_receive_time);
     if (receive_time == 0)
     {
         release_hardware_ntp_request_buffer(frame);
@@ -9806,6 +9822,25 @@ static void setup_mqtt()
         webui::set_mqtt_ready(true);
 }
 
+// Records the duration of one byte at the negotiated link speed (0 = unknown, no receive time stamp correction)
+static void update_ethernet_byte_time(bool connected)
+{
+    uint32_t byte_time_ns = 0;
+    eth_speed_t speed = ETH_SPEED_MAX;
+    if (connected && esp_eth_ioctl(s_eth_handle, ETH_CMD_G_SPEED, &speed) == ESP_OK)
+        byte_time_ns = speed == ETH_SPEED_1000M ? 8 : speed == ETH_SPEED_100M ? 80
+                                                  : speed == ETH_SPEED_10M    ? 800
+                                                                              : 0;
+    s_eth_byte_time_ns.store(byte_time_ns, std::memory_order_relaxed);
+    if (connected && debugEnabled)
+    {
+        if (byte_time_ns != 0)
+            ESP_LOGI(TAG, "Ethernet link speed %lu Mb/s", static_cast<unsigned long>(8000 / byte_time_ns));
+        else
+            ESP_LOGW(TAG, "Ethernet link speed unknown: NTP receive time stamps are not moved to the end of the frame");
+    }
+}
+
 static void ethernet_event_handler(void *, esp_event_base_t, int32_t event, void *event_data)
 {
     if (event_data == nullptr || *static_cast<esp_eth_handle_t *>(event_data) != s_eth_handle)
@@ -9821,6 +9856,7 @@ static void ethernet_event_handler(void *, esp_event_base_t, int32_t event, void
         display_line(1, "Ethernet started");
         break;
     case ETHERNET_EVENT_CONNECTED:
+        update_ethernet_byte_time(true);
         s_ethernet_connected.store(true);
         if (IPV6_ENABLED)
         {
@@ -9848,6 +9884,7 @@ static void ethernet_event_handler(void *, esp_event_base_t, int32_t event, void
         [[fallthrough]];
     case ETHERNET_EVENT_STOP:
         s_ethernet_connected.store(false);
+        update_ethernet_byte_time(false);
         ptp_invalidate_service();
         s_first_ntp_input_us.store(0, std::memory_order_relaxed);
         s_last_ntp_response_us.store(0, std::memory_order_relaxed);

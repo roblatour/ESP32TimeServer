@@ -1,5 +1,5 @@
 Firmware regression results
-Started: 2026-12-22T22:04:34.256Z
+Started: 2026-12-24T05:03:39.116Z
 Repository: E:\Documents\ESPIDF_Projects\ESP32TimeServer
 Node: v24.22.3
 SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF build).
@@ -8,7 +8,7 @@ SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF bui
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host"]
 ..................................
 ----------------------------------------------------------------------
-Ran 34 tests in 1.141s
+Ran 34 tests in 1.451s
 
 OK
 PASS: isolated build profile helper
@@ -649,6 +649,7 @@ PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 test.cpp
 PASS: live NTP disable/re-enable gates IPv4 and IPv6 hardware replies without restarting
 PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies
+PASS: hardware NTP receive time stamps move to the end of the frame at the link speed
 PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=0
 startup_test.cpp
 PASS: startup WebUI URL uses the complete lowercase hostname for short and maximum-length names
@@ -681,6 +682,7 @@ PASS: five-second restart deadline, independent reset callback, immediate reset 
 test.cpp
 PASS: live NTP disable/re-enable gates IPv4 and IPv6 hardware replies without restarting
 PASS: PPS edge rejection and reacquisition, PTP step suppression, and IPv4/IPv6 NTP software replies
+PASS: hardware NTP receive time stamps move to the end of the frame at the link speed
 PASS: cache/NAT/replay/expiry, holdover/boundary/dispersion, clocks, frames, NVS and DEBUG=1
 startup_test.cpp
 PASS: startup WebUI URL uses the complete lowercase hostname for short and maximum-length names
@@ -711,7 +713,7 @@ PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 
-SUITE COMPLETED: Full host regression (216.1 seconds)
+SUITE COMPLETED: Full host regression (220.2 seconds)
 
 === Network regression in both debug modes ===
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host","--network-only"]
@@ -770,9 +772,9 @@ PASS: network mode 8, LCD width 20, health checks 1 (NTP=1, PTP=0)
 network_modes_test.cpp
 PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 
-SUITE COMPLETED: Network regression in both debug modes (15.4 seconds)
+SUITE COMPLETED: Network regression in both debug modes (15.3 seconds)
 
-Total passes: 397
+Total passes: 399
 Total fails: 0
 Suites completed successfully: 2/2
-Finished: 2026-12-22T22:08:25.800Z
+Finished: 2026-12-24T05:07:34.605Z

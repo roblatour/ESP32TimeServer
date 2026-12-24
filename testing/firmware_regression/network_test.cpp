@@ -260,6 +260,7 @@ static esp_err_t esp_eth_update_input_path_info(esp_eth_handle_t, esp_err_t (*in
     return ESP_OK;
 }
 static void ptp_invalidate_service() {}
+static void update_ethernet_byte_time(bool) {}
 #include "network_under_test.h"
 
 static void start_ethernet_driver()
