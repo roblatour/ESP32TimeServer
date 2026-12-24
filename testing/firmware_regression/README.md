@@ -85,9 +85,10 @@ template and use the shared fixture for runtime flags such as `mqttUseTFCard`.
 The GNSS tests drive the production UART and native UBX parser with synthetic
 timing/configuration frames, reject oversized identity-version numbers, validate
 bounded NAV-SAT snapshots and complete NMEA GSV sequences, and check that
-unrelated payloads and excluded PVT fields are not retained. The WebUI host
-tests also cover satellite signal ratings, row ordering, and the always-visible
-sky chart. Board
+unrelated payloads and excluded PVT fields are not retained. They also check
+pre-PPS UART draining with a full queue, at the deadline, and on zero progress.
+The WebUI host tests also cover satellite signal ratings, row ordering, and the
+always-visible sky chart. Board
 tests cover both target pin maps, S31 PHY failure propagation, its LCD wrapper,
 and optional SPI TF pins with the other accessories enabled. TF tests extract
 the production setup function and cover P4 SDMMC and enabled/disabled S31 SPI,
@@ -116,7 +117,10 @@ the six-byte read boundary, while source extraction rejects use of the expanded
 eFuse MAC API in this path.
 
 Startup logging checks the full lowercase WebUI hostname URL, including
-one-character and maximum-length hostnames, with WebUI enabled and disabled.
+one-character and maximum-length hostnames, with WebUI enabled and disabled. The
+opening-banner tests check that it reports the effective WebUI access mode,
+labels Debug as a firmware setting, and reports the TF card MQTT queue based on
+the effective QoS, the TF card setting, and the storage initialization results.
 
 MQTT checks parse generated NTP-only, PTP-only, and combined JSON, including
 NTP-nested client details, a typical ten-IPv4-client report, and full client
@@ -154,8 +158,9 @@ Static-asset checks cover both clock favicon URLs before login, their SVG
 content type, the page's icon link and the existing page, CSS, script and help.
 Live-setting tests cover commit failure isolation, PTP policy generations,
 authentication constraints, MQTT snapshots, local display publication and POSIX
-time-zone validation. OTE checks cover live enable/disable, password replacement
-and removal, readiness failures, and failed-save isolation. GNSS refresh bounds
+time-zone validation, including applying the saved time zone at boot. OTE checks
+cover live enable/disable, password replacement and removal, readiness failures,
+and failed-save isolation. GNSS refresh bounds
 accept 1 and 60 minutes and reject 0 and 61. JavaScript checks retain both
 themes after sign-out and share password reveal/mask and recap behavior with
 OTE. Load-shedding proposals are tested at 99, 100, the firmware ceiling and one

@@ -1,5 +1,5 @@
 Firmware regression results
-Started: 2026-12-24T05:03:39.116Z
+Started: 2026-12-24T17:50:43.133Z
 Repository: E:\Documents\ESPIDF_Projects\ESP32TimeServer
 Node: v24.22.3
 SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF build).
@@ -8,7 +8,7 @@ SKIP: Firmware build variants (supply --build-dir after a successful ESP-IDF bui
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host"]
 ..................................
 ----------------------------------------------------------------------
-Ran 34 tests in 1.451s
+Ran 34 tests in 1.092s
 
 OK
 PASS: isolated build profile helper
@@ -163,6 +163,7 @@ gnss_receiver.cpp
 Generating Code...
 PASS: application stationary-mode gating and production receiver readback
 PASS: native UBX configuration bytes, RAM/BBR layers, readback, ACK loss and NAK
+PASS: native GNSS pre-PPS drain handles a full queue, the deadline edge and zero progress
 PASS: native UBX framing, resynchronization, fresh PVT, signed time and leap fields
 PASS: bounded NAV-SAT details and legacy NMEA GSV preservation
 PASS: native receiver identity compatibility, bounded fields and transport errors
@@ -171,6 +172,7 @@ gnss_receiver.cpp
 Generating Code...
 PASS: application stationary-mode gating and production receiver readback
 PASS: native UBX configuration bytes, RAM/BBR layers, readback, ACK loss and NAK
+PASS: native GNSS pre-PPS drain handles a full queue, the deadline edge and zero progress
 PASS: native UBX framing, resynchronization, fresh PVT, signed time and leap fields
 PASS: bounded NAV-SAT details and legacy NMEA GSV preservation
 PASS: native receiver identity compatibility, bounded fields and transport errors
@@ -213,42 +215,49 @@ PASS: baud ACK loss, reconnect failure, saved-rate recovery and highest-working-
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
 native_startup_test.cpp
 PASS: explicit NVS initialization and non-destructive failure handling
 PASS: configured native console selection does not use GNSS UART1
+PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status
 PASS: delayed PSRAM initialization and failure handling
 PASS: native OTA pending-image confirmation and explicit errors
 PASS: early PPS registration and NVS-before-user startup ordering
@@ -551,6 +560,7 @@ PASS: WebUI keeps L2, IPv4 and IPv6 followers refreshed during a poll and uses i
 PASS: WebUI event timestamps share the displayed UTC snapshot, defer newer requests and retain sample-time history
 PASS: Every NTP request creates a newest-first IP/time row, including repeated IPs, with oldest-row eviction and ring wrap
 PASS: External switch fails closed fast, needs one steady closed second, does not poll and uses session-invalidating shutdown
+PASS: WebUI applies the persisted non-default time zone at boot
 
 WebUI self-signed HTTPS certificate will be created when Ethernet is ready and GNSS time is available.
 WebUI serial commands: webui recover, webui network-defaults, webui access-defaults, webui self-signed-certificate-reset, webui http-bypass, webui enable, webui authorize, webui factory-reset
@@ -713,7 +723,7 @@ PASS: Startup needs an acquired address in an enabled IP version (LLA counts); L
 restart_test.cpp
 PASS: five-second restart deadline, independent reset callback, immediate reset on timer failure
 
-SUITE COMPLETED: Full host regression (220.2 seconds)
+SUITE COMPLETED: Full host regression (208.8 seconds)
 
 === Network regression in both debug modes ===
 ["C:\\Program Files\\nodejs\\node.exe","E:\\Documents\\ESPIDF_Projects\\ESP32TimeServer\\testing\\firmware_regression\\run.js","C:\\Temp\\ESP32TimeServer-regression\\host","--network-only"]
@@ -772,9 +782,9 @@ PASS: network mode 8, LCD width 20, health checks 1 (NTP=1, PTP=0)
 network_modes_test.cpp
 PASS: network mode 9, LCD width 20, health checks 1 (NTP=1, PTP=0)
 
-SUITE COMPLETED: Network regression in both debug modes (15.3 seconds)
+SUITE COMPLETED: Network regression in both debug modes (14.9 seconds)
 
-Total passes: 399
+Total passes: 409
 Total fails: 0
 Suites completed successfully: 2/2
-Finished: 2026-12-24T05:07:34.605Z
+Finished: 2026-12-24T17:54:26.861Z

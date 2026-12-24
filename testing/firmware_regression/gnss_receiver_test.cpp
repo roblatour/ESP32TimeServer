@@ -22,6 +22,7 @@ namespace
     std::vector<Bytes> commands;
     std::map<uint32_t, uint32_t> configuration;
     int64_t now_us = 0;
+    int64_t read_cost_us = 0;
     bool no_reply = false;
     bool nak = false;
     bool nak_rtcm = false;
@@ -29,6 +30,7 @@ namespace
     bool fail_write = false;
     bool fail_available = false;
     bool zero_write = false;
+    bool zero_read = false;
     bool inject_pvt = false;
     bool wrong_key_first = false;
     bool delayed_stale_ack = false;
@@ -223,8 +225,9 @@ namespace
         commands.clear();
         configuration.clear();
         configuration[0x10730001] = 1;
-        now_us = 0;
+        now_us = read_cost_us = 0;
         no_reply = nak = nak_rtcm = fail_read = fail_write = fail_available = zero_write = false;
+        zero_read = false;
         inject_pvt = wrong_key_first = delayed_stale_ack = reject_set = false;
         ignore_set = drop_set_ack = drop_get_response = false;
         fail_next_writes = write_attempts = 0;
@@ -390,6 +393,25 @@ namespace
             assert(payload_of(commands[3]) == Bytes({0, 3, 0, 0, 4, 0, port.second, 0x10, 0}));
         }
         std::puts("PASS: native UBX configuration bytes, RAM/BBR layers, readback, ACK loss and NAK");
+    }
+
+    void test_pre_pps_drain()
+    {
+        reset_fixture();
+        gnss::Receiver receiver;
+        rx.assign(4096, 0);
+        read_cost_us = 1000;
+        assert(receiver.discard_pending_pvt() == gnss::Status::ok && rx.empty());
+
+        rx.push_back(0);
+        read_cost_us = 200000;
+        assert(receiver.discard_pending_pvt() == gnss::Status::ok && rx.empty());
+
+        rx.assign(4096, 0);
+        assert(receiver.discard_pending_pvt() == gnss::Status::timeout && !rx.empty());
+        zero_read = true;
+        assert(receiver.discard_pending_pvt() == gnss::Status::transport_error && !rx.empty());
+        std::puts("PASS: native GNSS pre-PPS drain handles a full queue, the deadline edge and zero progress");
     }
 
     void test_timing_frames()
@@ -639,6 +661,9 @@ esp_err_t gnss_uart_read(uint8_t *buffer, size_t length, uint32_t, size_t *bytes
     if (fail_read)
         return ESP_FAIL;
     *bytes_read = 0;
+    now_us += read_cost_us;
+    if (zero_read)
+        return ESP_OK;
     while (*bytes_read < length && !rx.empty())
     {
         buffer[(*bytes_read)++] = rx.front();
@@ -678,6 +703,7 @@ int main()
 {
     test_stationary_application();
     test_configuration();
+    test_pre_pps_drain();
     test_timing_frames();
     test_satellite_reports();
     test_identity_and_errors();

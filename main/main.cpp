@@ -1,4 +1,4 @@
-// ESP32 Time Server v4.2.5.2
+// ESP32 Time Server v4.2.5.3
 // Copyright Rob Latour, 2026
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
@@ -10307,7 +10307,7 @@ static esp_err_t configure_console()
 #endif
 }
 
-void write_opening_messages_to_the_console()
+void write_opening_messages_to_the_console(bool webui_ready_to_start)
 {
 
     // Note: the console writes in the routine are purposefully not guarded by a DEBUG_ENABLE check - they should always be written
@@ -10333,109 +10333,45 @@ void write_opening_messages_to_the_console()
         else
             ESP_LOGW(TAG, "%s: Disabled", name);
     };
-    log_feature("WebUI support", webUIEnabled);
-    log_feature("NTP server support", ntpServerEnabled);
+
+    if (webui_ready_to_start && webui::external_switch_requested())
+        ESP_LOGI(TAG, "WebUI access mode: Controlled by external switch");
+    else
+        log_feature("WebUI access mode", webui_ready_to_start && webui::boot_access_enabled());
+
+    log_feature("NTP server", ntpServerEnabled);
     if (ntpServerEnabled)
     {
-        log_feature("NTP authentication support", ntpAuthenticationEnabled);
+        log_feature("NTP authentication", ntpAuthenticationEnabled);
         log_feature("NTP authentication required", ntpAuthenticationRequired);
     }
-    log_feature("PTP L2 server support", ptpL2ServerEnabled);
+
+    log_feature("PTP L2 server", ptpL2ServerEnabled);
     if (ptpL2ServerEnabled)
     {
-        log_feature("PTP authentication support", ptpL2AuthenticationEnabled);
+        log_feature("PTP authentication", ptpL2AuthenticationEnabled);
         log_feature("PTP authentication required", ptpL2AuthenticationRequired);
     }
-    ESP_LOGI(TAG, "PTP L3 UDP Multicast server support: %s (unsigned E2E)", ptpL3ServerEnabled ? "Enabled" : "Disabled");
 
-    if (debugEnabled)
-    {
-        ESP_LOGI(TAG, "Debug: Enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Debug: Disabled");
-    }
+    log_feature("PTP L3 UDP Multicast", ptpL3ServerEnabled);
 
-    if (rgbLedModule != 0)
-    {
-        ESP_LOGI(TAG, "LED support: Enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG, "LED support: Disabled");
-    }
+    log_feature("Debug", debugEnabled);
 
-    if (lcdEnabled)
-    {
-        ESP_LOGI(TAG, "LCD support: Enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG, "LCD support: Disabled");
-    }
+    log_feature("LED", rgbLedModule != 0);
 
-    if (uptimeRestartButtonEnabled)
-    {
-        ESP_LOGI(TAG, "Uptime / Reset button support: Enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Uptime / Reset button support: Disabled");
-    }
+    log_feature("LCD", lcdEnabled);
 
-    if (oteUpdatesEnabled)
-    {
-        ESP_LOGI(TAG, "Over the Ethernet update support: Enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Over the Ethernet update support: Disabled");
-    }
+    log_feature("Uptime / Reset button", uptimeRestartButtonEnabled);
 
+    log_feature("Over the Ethernet update", oteUpdatesEnabled);
+
+    log_feature("MQTT", mqttEnabled);
     if (mqttEnabled)
     {
-        ESP_LOGI(TAG, "MQTT support: Enabled");
-
-        if (mqttClientReportingEnabled)
-        {
-            ESP_LOGI(TAG, "MQTT client reporting: Enabled");
-        }
-        else
-        {
-            ESP_LOGW(TAG, "MQTT client reporting: Disabled");
-        }
-
-        if (mqttMemoryReportingEnabled)
-        {
-            ESP_LOGI(TAG, "MQTT memory reporting: Enabled");
-        }
-        else
-        {
-            ESP_LOGW(TAG, "MQTT memory reporting: Disabled");
-        }
-
-        if (mqttHistoricalReportingEnabled)
-        {
-            ESP_LOGI(TAG, "MQTT historical reporting: Enabled");
-        }
-        else
-        {
-            ESP_LOGW(TAG, "MQTT historical reporting: Disabled");
-        }
-
-        if (mqttDistinguishAuthenticatedReportingEnabled)
-        {
-            ESP_LOGI(TAG, "MQTT distinguish authenticated and unauthenticated reporting: Enabled");
-        }
-        else
-        {
-            ESP_LOGW(TAG, "MQTT distinguish authenticated and unauthenticated reporting: Disabled");
-        }
-    }
-    else
-    {
-        ESP_LOGW(TAG, "MQTT support: Disabled");
+        log_feature("MQTT client reporting", mqttClientReportingEnabled);
+        log_feature("MQTT memory reporting", mqttMemoryReportingEnabled);
+        log_feature("MQTT historical reporting", mqttHistoricalReportingEnabled);
+        log_feature("MQTT distinguish authenticated and unauthenticated reporting", mqttDistinguishAuthenticatedReportingEnabled);
     }
 
     if (mqttEnabled)
@@ -10450,22 +10386,26 @@ void write_opening_messages_to_the_console()
 #endif
 #endif
 
-#if TIME_SERVER_BOARD_HAS_TF_CARD
-        if (MQTT_QOS == 0)
-        {
+        if (L2_ONLY)
+            ESP_LOGW(TAG, "TF card MQTT queue: Disabled (Layer 2-only networking)");
+        else if (!s_mqtt_settings.enabled)
+            ESP_LOGW(TAG, "TF card MQTT queue: Disabled (MQTT configuration unavailable)");
+        else if (s_mqtt_settings.qos == 0)
             ESP_LOGW(TAG, "TF card MQTT queue: Disabled (MQTT QoS 0)");
-        }
-        else if (s_tf_queue_available.load())
-        {
-            ESP_LOGI(TAG, "TF card MQTT queue: Enabled; startup FAT32 and read/write checks passed");
-        }
         else
         {
-            ESP_LOGW(TAG, "TF card MQTT queue: Enabled but unavailable or startup checks failed; using RAM queue");
-        }
+            const char *ram_status = s_mqtt_ram_queue != nullptr ? "using RAM queue" : "RAM queue unavailable";
+#if TIME_SERVER_BOARD_HAS_TF_CARD
+            if (!mqttUseTFCard)
+                ESP_LOGW(TAG, "TF card MQTT queue: Disabled by configuration; %s", ram_status);
+            else if (s_tf_queue_available.load())
+                ESP_LOGI(TAG, "TF card MQTT queue: Enabled; startup FAT32 and read/write checks passed");
+            else
+                ESP_LOGW(TAG, "TF card MQTT queue: Unavailable or startup checks failed; %s", ram_status);
 #else
-        ESP_LOGW(TAG, "TF card MQTT queue: Disabled (TF card support disabled)");
+            ESP_LOGW(TAG, "TF card MQTT queue: Disabled (TF card support disabled); %s", ram_status);
 #endif
+        }
     }
 
     ESP_LOGI(TAG, "");
@@ -13252,7 +13192,7 @@ extern "C" void app_main()
 
     setup_mqtt_tf_queue(); // done here to ensure the TF card reader status is shown in the opening messages
 
-    write_opening_messages_to_the_console();
+    write_opening_messages_to_the_console(webui_ready_to_start);
 
     setup_NVS_storage(nvs_initialized);
 

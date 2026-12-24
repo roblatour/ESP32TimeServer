@@ -315,6 +315,27 @@ namespace webui_access_test
 #undef __attribute__
 #undef strcasecmp
 
+    void test_saved_time_zone_at_boot()
+    {
+        Settings defaults;
+        assert(assign_network_value(defaults.network, static_cast<size_t>(NetworkField::host), "TimeServer", 10));
+        assert(assign_device_text(defaults.device, lcd_title_field, "Clock Fixture"));
+        defaults.ip_mode = PreferIPvX;
+        s_state.defaults = defaults;
+        s_state.boot_settings = defaults;
+        assert(apply_live_display(defaults));
+        persisted_record = {defaults, {}};
+        persisted_record.credential.salt[0] = 1;
+        persisted_record.credential.hash[0] = 2;
+        persisted_record.settings.time_zone = {'E', 'S', 'T', '5'};
+        assert(read_boot_settings(defaults));
+        std::tm local{};
+        char offset[6]{};
+        assert(webui_access_test::local_time(1735689600, local, offset, sizeof(offset), true));
+        assert(std::string_view(offset) == "-0500" && local.tm_hour == 19);
+        std::puts("PASS: WebUI applies the persisted non-default time zone at boot");
+    }
+
     void test_boot_load_shedding_thresholds()
     {
         Settings defaults;
@@ -2342,6 +2363,7 @@ int main()
     webui_access_test::test_live_timestamps();
     webui_access_test::test_ntp_request_rows();
     webui_access_test::test_external_switch();
+    webui_access_test::test_saved_time_zone_at_boot();
     webui_access_test::test_boot_load_shedding_thresholds();
     using namespace webui;
     Settings defaults;

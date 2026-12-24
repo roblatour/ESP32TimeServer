@@ -331,24 +331,23 @@ namespace gnss
 
     Status Receiver::drain(int64_t deadline_us)
     {
-        for (size_t count = 0; count < 4096; ++count)
+        uint8_t chunk[64];
+        for (;;)
         {
-            if (esp_timer_get_time() >= deadline_us)
-                return Status::timeout;
             size_t available = 0;
             if (gnss_uart_available(&available) != ESP_OK)
                 return Status::transport_error;
             if (available == 0)
                 return Status::ok;
-            uint8_t byte = 0;
+            if (esp_timer_get_time() >= deadline_us)
+                return Status::timeout;
+            const size_t requested = available < sizeof(chunk) ? available : sizeof(chunk);
             size_t read = 0;
-            if (gnss_uart_read(&byte, 1, 0, &read) != ESP_OK)
+            if (gnss_uart_read(chunk, requested, 0, &read) != ESP_OK || read == 0)
                 return Status::transport_error;
-            if (read == 0)
-                return Status::ok;
-            (void)parse_byte(byte);
+            for (size_t i = 0; i < read; ++i)
+                (void)parse_byte(chunk[i]);
         }
-        return Status::timeout;
     }
 
     Status Receiver::receive_frame(int64_t deadline_us)

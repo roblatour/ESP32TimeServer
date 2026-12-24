@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -6,12 +8,17 @@
 
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "../../main/custom/app_metadata.h"
+#include "../../main/custom/mqtt_runtime_settings.h"
 
 #define debugEnabled 0
 #define PTP_FREE_RUNNING 1
 #define CONFIG_ESP_CONSOLE_UART_NUM 0
+#define CONFIG_IDF_TARGET_ESP32P4 1
+#define TIME_SERVER_BOARD_HAS_TF_CARD 1
 #define pdTRUE 1
 #define pdFALSE 0
+#define ESP_ERROR_CHECK(expression) assert((expression) == ESP_OK)
 
 enum esp_log_level_t
 {
@@ -27,6 +34,7 @@ static void esp_log_level_set(const char *tag, esp_log_level_t level)
 static constexpr const char *TAG = "startup-test";
 static constexpr int serialMonitorSpeed = 57600;
 static std::vector<std::string> s_events;
+static std::vector<std::string> s_console_messages;
 static esp_err_t s_nvs_error = ESP_OK, s_ota_error = ESP_OK, s_mark_error = ESP_OK, s_console_error = ESP_OK;
 static esp_err_t s_psram_init_error = ESP_OK, s_psram_heap_error = ESP_OK;
 static unsigned s_logs = 0, s_console_calls = 0, s_mark_calls = 0;
@@ -48,7 +56,24 @@ static esp_partition_t s_running;
 static esp_ota_img_states_t s_ota_state = ESP_OTA_IMG_VALID;
 
 const char *esp_err_to_name(esp_err_t) { return "mock error"; }
-void fixture_gnss_log(const char *, const char *, ...) { ++s_logs; }
+void fixture_gnss_log(const char *, const char *format, ...)
+{
+    ++s_logs;
+    char message[256];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    s_console_messages.emplace_back(message);
+}
+const app_metadata_t *get_app_metadata()
+{
+    static const app_metadata_t meta{"Startup test", "0", "Copyright", "MIT", "", "", "", ""};
+    s_events.emplace_back("console");
+    return &meta;
+}
+static void vTaskDelay(TickType_t) {}
+
 esp_err_t nvs_flash_init()
 {
     s_events.emplace_back("nvs-init");
@@ -110,7 +135,17 @@ static bool L2_ONLY = true, IPV4_ENABLED = false, IPV6_ENABLED = false;
 
 #include "webui_host_stub.h"
 
+namespace webui
+{
+static bool s_boot_access_enabled = true, s_external_switch_requested = false;
+static bool boot_access_enabled() { return s_boot_access_enabled; }
+static bool external_switch_requested() { return s_external_switch_requested; }
+}
+
 static webui::TimingSettings s_webui_timing;
+static mqtt_runtime::Settings s_mqtt_settings;
+static std::atomic<bool> s_tf_queue_available{false};
+static int *s_mqtt_ram_queue = nullptr;
 static void apply_webui_time_service_settings() { s_events.emplace_back("webui-settings"); }
 static void apply_webui_feature_settings() { s_events.emplace_back("webui-features"); }
 static void webui_format_date_time(std::time_t, char *output, size_t size, bool) { std::snprintf(output, size, "%s", ""); }
@@ -132,7 +167,6 @@ static uint32_t validate_board_configuration()
 static void controlled_restart(const char *) {}
 static void OTE_update_listener_callback() {}
 static void setup_pps_input() { s_events.emplace_back("pps"); }
-static void write_opening_messages_to_the_console();
 static void setup_mqtt_tf_queue() { s_events.emplace_back("tf"); }
 static void setup_NVS_storage(bool initialized)
 {
@@ -162,12 +196,6 @@ static void write_open_for_business_messages_to_the_console() {}
 
 #include "native_startup_under_test.h"
 
-static void write_opening_messages_to_the_console()
-{
-    s_events.emplace_back("console");
-    assert(configure_console() == ESP_OK);
-}
-
 static void test_nvs()
 {
     for (const esp_err_t error : {ESP_ERR_NVS_NO_FREE_PAGES, ESP_ERR_NVS_NEW_VERSION_FOUND, ESP_FAIL})
@@ -195,6 +223,56 @@ static void test_console()
     assert(s_console_calls == calls);
 #endif
     std::puts("PASS: configured native console selection does not use GNSS UART1");
+}
+
+static void test_opening_messages()
+{
+    const auto print_banner = [](bool configuration_ready)
+    {
+        s_console_messages.clear();
+        write_opening_messages_to_the_console(configuration_ready);
+    };
+    const auto expect_message = [](const char *message)
+    {
+        assert(std::find(s_console_messages.begin(), s_console_messages.end(), message) != s_console_messages.end());
+    };
+
+    L2_ONLY = false;
+    mqttEnabled = true;
+    s_mqtt_settings.enabled = true;
+    mqttUseTFCard = true;
+    webui::s_boot_access_enabled = false;
+    print_banner(true);
+    expect_message("WebUI access mode: Disabled");
+    expect_message("Debug: Disabled");
+    expect_message("TF card MQTT queue: Disabled (MQTT QoS 0)");
+
+    webui::s_boot_access_enabled = true;
+    webui::s_external_switch_requested = true;
+    s_mqtt_settings.qos = 2;
+    mqttUseTFCard = false;
+    int ram_queue = 0;
+    s_mqtt_ram_queue = &ram_queue;
+    print_banner(true);
+    expect_message("WebUI access mode: Controlled by external switch");
+    expect_message("TF card MQTT queue: Disabled by configuration; using RAM queue");
+
+    mqttUseTFCard = true;
+    s_mqtt_ram_queue = nullptr;
+    print_banner(false);
+    expect_message("WebUI access mode: Disabled");
+    expect_message("TF card MQTT queue: Unavailable or startup checks failed; RAM queue unavailable");
+
+    webui::s_external_switch_requested = false;
+    s_tf_queue_available = true;
+    print_banner(true);
+    expect_message("WebUI access mode: Enabled");
+    expect_message("TF card MQTT queue: Enabled; startup FAT32 and read/write checks passed");
+
+    mqttEnabled = false;
+    s_mqtt_settings = {};
+    s_tf_queue_available = false;
+    std::puts("PASS: startup banner reports boot WebUI mode, debug, and effective MQTT queue status");
 }
 
 static void test_psram()
@@ -325,6 +403,7 @@ int main()
 {
     test_nvs();
     test_console();
+    test_opening_messages();
     test_psram();
     test_rollback();
     test_startup_order();

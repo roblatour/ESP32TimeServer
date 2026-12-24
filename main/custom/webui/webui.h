@@ -92,6 +92,7 @@ namespace webui
     bool is_enabled();
     void enable_entropy();
     bool load_boot_settings(bool nvs_ready);
+    bool boot_access_enabled();
     bool external_switch_requested();
     void notify_startup_complete();
     // format_date_time uses the LCD's local time format and time zone; its last argument selects date first.

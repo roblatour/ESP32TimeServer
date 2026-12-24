@@ -366,7 +366,7 @@ namespace webui
         std::array<char, 18> s_lcd_title{};
         StaticSemaphore_t s_timezone_mutex_memory;
         SemaphoreHandle_t s_timezone_mutex = xSemaphoreCreateMutexStatic(&s_timezone_mutex_memory);
-        bool s_timezone_initialized = false;
+        decltype(Settings::time_zone) s_applied_time_zone{};
 
         bool apply_live_display(const Settings &next)
         {
@@ -379,13 +379,13 @@ namespace webui
                 ESP_LOGE(tag, "Could not lock local time settings");
                 return false;
             }
-            const int result = s_timezone_initialized && next.time_zone == s_state.boot_settings.time_zone
+            const int result = next.time_zone == s_applied_time_zone
                                    ? 0
                                    : setenv("TZ", next.time_zone.data(), 1);
             if (result == 0)
             {
                 tzset();
-                s_timezone_initialized = true;
+                s_applied_time_zone = next.time_zone;
             }
             xSemaphoreGive(s_timezone_mutex);
             if (result != 0)
@@ -4486,6 +4486,11 @@ namespace webui
         s_startup_complete.store(true, std::memory_order_release);
     }
 
+    bool boot_access_enabled()
+    {
+        return s_state.boot_settings.enabled != webui_disabled;
+    }
+
     bool external_switch_requested()
     {
         return s_state.boot_settings.enabled == webui_external_switch;
@@ -4523,7 +4528,7 @@ namespace webui
         if (xTaskCreate(supervise, "webui_control", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS)
             ESP_LOGE(tag, "WebUI disabled: could not allocate control task");
         else
-            s_webui_enabled.store(s_state.boot_settings.enabled != webui_disabled, std::memory_order_release);
+            s_webui_enabled.store(boot_access_enabled(), std::memory_order_release);
     }
 
     void note_ntp_rate(uint32_t rate)
