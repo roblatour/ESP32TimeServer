@@ -460,7 +460,6 @@ To help boost its visibility and show your support, why not give it a star?
 <a href="https://upstar.dev/r/Regncreative/PulseDiagnostics"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card-dark.svg"><img alt="Upstar" src="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card.svg" width="250" height="55"></picture></a>
 
 
-
 Here's another way as well ...
 
 [<img alt="buy me a coffee" width="200px" src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" />](https://www.buymeacoffee.com/roblatour)
