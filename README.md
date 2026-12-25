@@ -454,9 +454,12 @@ file for details.
 ## Like This Project?
 
 To help boost its visibility and show your support, why not give it a star?
-<a href="https://upstar.dev/r/Regncreative/PulseDiagnostics"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card-dark.svg"><img alt="Upstar" src="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card.svg" width="250" height="55"></picture></a>
 
 (top of this webpage on the right hand side)
+
+<a href="https://upstar.dev/r/Regncreative/PulseDiagnostics"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card-dark.svg"><img alt="Upstar" src="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card.svg" width="250" height="55"></picture></a>
+
+
 
 Here's another way as well ...
 
