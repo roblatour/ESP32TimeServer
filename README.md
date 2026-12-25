@@ -453,9 +453,8 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, why give it a **star**?
-
-( at the very top of this web page on the right )
+To help boost its visibility and show your support, why give it a **star**?<br>
+(top right hand corner of this web page)
 
 
 Here's another way as well ...
