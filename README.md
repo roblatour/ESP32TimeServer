@@ -457,7 +457,7 @@ To help boost its visibility and show your support, why not give it a star?
 
 (top of this webpage on the right hand side)
 
-<a href="https://upstar.dev/r/Regncreative/PulseDiagnostics"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card-dark.svg"><img alt="Upstar" src="https://upstar.dev/badge/Regncreative/PulseDiagnostics/rank-card.svg" width="250" height="55"></picture></a>
+[![GitHub stars](https://img.shields.io/github/stars/roblatour/ESP32TimeServer?style=social)](https://github.com/roblatour/ESP32TimeServer)
 
 
 Here's another way as well ...
