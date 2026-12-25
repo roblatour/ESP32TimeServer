@@ -457,7 +457,7 @@ To help boost its visibility and show your support, why not give it a star?
 
 (top of this webpage on the right hand side)
 
-[![GitHub stars](https://img.shields.io/github/stars/roblatour/ESP32TimeServer?style=social)](https://github.com/roblatour/ESP32TimeServer)
+[![GitHub stars](https://img.shields.io/github/stars/roblatour/ESP32TimeServer?style=social)](https://github.com/roblatour/ESP32TimeServer#star-button)
 
 
 Here's another way as well ...
