@@ -453,7 +453,7 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, please give it a **star**<br>
+To help boost its visibility and show your support, please give it a star!<br>
 (top right hand corner of this web page)
 
 
