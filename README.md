@@ -453,9 +453,7 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, why not give it a star?
-
-[![top of this webpage on the right hand side](https://img.shields.io/github/stars/roblatour/ESP32TimeServer?style=social)](#start-of-content)
+To help boost its visibility and show your support, why not scroll up to the very top of this web page and give it a star?
 
 Here's another way as well ...
 
