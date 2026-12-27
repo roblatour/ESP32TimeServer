@@ -6,7 +6,7 @@ Copyright Rob Latour, 2026
 
 ## Below you will find some 3D printed models that can be used with this project
 
-The first grouping below are models which use the Waveshare ESP32-P4-ETH dev
+The first grouping below consists of models which use the Waveshare ESP32-P4-ETH dev
 board combined with the recommended SparkFun GNSS Receiver, with additional
 options for the ESP32-P4-ETH's POE module, an LCD screen, and/or a uptime/reset
 button.
@@ -33,7 +33,7 @@ identified below:
 
 ### 3D Print Files included
 
-The following 3D print files are include for each of the enclosure parts listed
+The following 3D print files are included for each of the enclosure parts listed
 below:
 
 1. .stl file
@@ -61,11 +61,11 @@ The case (filename Case) is designed to accommodate the following:
 
 ### Backing
 
-The particular case back needed depends on the configuration choosen.
+The particular case back needed depends on the configuration chosen.
 
 The Backing file naming convention is as follows:
 
-Fileaname contains: `Back`
+Filename contains: `Back`
 
 Filename contains either: `ESP32-P4-ETH` or `OLIMEX` to indicate which
 development board it accommodates.
@@ -79,7 +79,7 @@ Filename contains PCB to indicate the back is designed to accommodate the PCB.
 
 The Olimex enclosure requires the printing of the Brace Olimex file.
 
-The ETH-P4-ETH enclosure does not require a separate brace file as the brace is
+The ESP32-P4-ETH enclosure does not require a separate brace file as the brace is
 built into the back.
 
 **Notes:**
@@ -88,10 +88,10 @@ built into the back.
    POWERED BY BOTH AT THE SAME TIME.
 
 2. If using the ESP32-P4-ETH with the POE hat the USB cable should be connected
-   only when the Ethernet cable is not coming from an POE powering device (such
+   only when the Ethernet cable is not coming from a POE powering device (such
    as a POE switch or POE injector).
 
-3. The USB-C cable may be use to get console log outputs from the ESP32-P4-ETH
+3. The USB-C cable may be used to get console log outputs from the ESP32-P4-ETH
    board, or to flash it. However, flashing may also be achieved via an Over The
    Ethernet update.
 
@@ -105,13 +105,13 @@ built into the back.
 
 ## Group 2 - other user builds using various combinations of hardware
 
-2.1 **For Espressif ESP32-S1 Functional Coreboard-1**
+2.1 **For Espressif ESP32-S31 Functional Coreboard-1**
 (LCD + Sparkfun GNSS Receiver, optional TF Card Reader)
 Solidcraft [source file](./SolidCraft/ESP32TimeServer_S31_Case.sc) 
 <https://www.printables.com/model/1911154-esp32-s31-functional-coreboard-1-case-for-esp32tim>
 
 
-2.2 with thanks to github and printables user Duglum:
+2.2 with thanks to Github and Printables user Duglum:
 
 **Various case designs for use with the ESP32-P4-ETH and
 ESP32-P4-WIFI6-ETH dev boards** (with and without the POE options)
@@ -125,7 +125,7 @@ ESP32-P4-WIFI6-ETH dev boards** (with and without the POE options)
 
 - added accommodations for a TF Card
   
-- added lid with W2812 RBG LED mount
+- added lid with W2812 RGB  LED mount
   
 - added solid lid (no W2812 LED mount or slashes)
   
