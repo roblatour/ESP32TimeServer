@@ -248,6 +248,77 @@
             </header>
             <p class="satellite-state" id="satellite-state" role="status">Satellite details unavailable on this device.</p>
             <div class="satellite-grid">
+              <section class="sky-chart" aria-labelledby="satellite-chart-title">
+                <h4 id="satellite-chart-title">Sky chart</h4>
+                <div id="satellite-chart-content" class="sky-layout">
+                  <div class="sky-visual">
+                    <figure class="sky-figure">
+                      <svg id="satellite-plot" class="sky-plot" viewBox="0 0 640 432" role="group"
+                        aria-labelledby="satellite-plot-title" aria-describedby="satellite-plot-description">
+                        <title id="satellite-plot-title">Upper hemisphere</title>
+                        <desc id="satellite-plot-description">The receiver is centered on the 0° horizon plane below
+                          the 90° zenith. Select a marker to inspect it and highlight its position above that plane.</desc>
+                        <defs>
+                          <circle id="sky-shape-circle" r="6.5"></circle>
+                          <path id="sky-shape-diamond" d="M0 -8 8 0 0 8 -8 0Z"></path>
+                          <rect id="sky-shape-square" x="-6" y="-6" width="12" height="12" rx="1"></rect>
+                          <path id="sky-shape-triangle" d="M0 -8 8 6 -8 6Z"></path>
+                        </defs>
+                        <g id="satellite-plot-grid"></g>
+                        <g id="satellite-plot-guide" pointer-events="none" hidden>
+                          <line class="sky-selection-guide"></line>
+                          <circle class="sky-selection-foot" r="4"></circle>
+                        </g>
+                        <g id="satellite-plot-markers"></g>
+                        <g id="satellite-plot-labels" pointer-events="none"></g>
+                      </svg>
+                      <figcaption id="satellite-position-state">Sky position unavailable.</figcaption>
+                    </figure>
+                    <div class="sky-controls" role="group" aria-label="Dome view controls">
+                      <div>
+                        <label for="satellite-orbit">Orbit bearing</label>
+                        <output for="satellite-orbit" id="satellite-orbit-value">155°</output>
+                        <input id="satellite-orbit" type="range" min="0" max="359" value="155">
+                      </div>
+                      <div>
+                        <label for="satellite-tilt">View tilt</label>
+                        <output for="satellite-tilt" id="satellite-tilt-value">26°</output>
+                        <input id="satellite-tilt" type="range" min="12" max="65" value="26">
+                      </div>
+                      <button class="quiet" id="satellite-view-reset" type="button">Reset view</button>
+                    </div>
+                  </div>
+                  <div class="sky-inspector">
+                    <label for="satellite-select">Inspect a satellite</label>
+                    <select id="satellite-select" aria-describedby="satellite-selection-status" disabled>
+                      <option value="">No satellites to inspect</option>
+                    </select>
+                    <dl class="sky-readout">
+                      <div>
+                        <dt>Azimuth</dt>
+                        <dd id="satellite-azimuth">Unavailable</dd>
+                      </div>
+                      <div>
+                        <dt>Elevation</dt>
+                        <dd id="satellite-elevation">Unavailable</dd>
+                      </div>
+                      <div class="sky-wide-readout">
+                        <dt>Approximate distance</dt>
+                        <dd id="satellite-distance">Unavailable</dd>
+                      </div>
+                      <div class="sky-wide-readout">
+                        <dt>Signal</dt>
+                        <dd id="satellite-inspector-signal">Signal unavailable</dd>
+                      </div>
+                    </dl>
+                    <p class="sky-selection-status" id="satellite-selection-status" role="status" hidden></p>
+                    <div id="satellite-legend" hidden>
+                      <h5>Constellation legend</h5>
+                      <ul class="sky-legend" id="satellite-legend-items"></ul>
+                    </div>
+                  </div>
+                </div>
+              </section>
               <div class="satellite-table-wrap">
                 <div class="table-wrap">
                   <table id="satellite-table">
@@ -263,10 +334,6 @@
                   </table>
                 </div>
               </div>
-              <section class="sky-chart" aria-labelledby="satellite-chart-title">
-                <h4 id="satellite-chart-title">Sky chart</h4>
-                <div id="satellite-chart-content"></div>
-              </section>
             </div>
           </section>
           <section class="history" id="history" aria-labelledby="history-title" hidden>

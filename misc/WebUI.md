@@ -57,23 +57,31 @@ In the **PTP L2 and PTP L3 UDP Multicast follower tables**, **Last seen** shows
 elapsed time (for example, `<=1 s`). Only the elapsed-time text is colored:
 black below 50% of the follower timeout, amber at 50%, and red at 80%.
 
-In the **Current satellites** section a table and Sky chart are shown. Both can
-show up to 32 satellites at a time, and indicate when a report is limited.
+In **Current satellites**, the Sky chart sits above the table. The receiver
+reports up to 32 satellites at a time, and the page indicates when a report is
+limited. The chart shows the sky above the receiver, from the 0° horizon to
+the 90° zenith. Use the orbit and tilt controls to change the view without
+changing the reported positions. The chart plots only satellites with a valid
+azimuth and elevation at or above the horizon. The legend lists all
+constellations in the table, even if some have no plottable position. When
+satellite details are available, **GNSS satellites** shows the number in the
+table, prefixed with **At least** if the report is limited.
 
-The table shows the constellation (GPS, Galileo, BeiDou, etc.) which the
-satellite belongs to, its ID and signal strength. The Sky chart shows the
-satellite's ID and position. However, the table can show a satellite’s ID and
-signal strength without the program knowing its position at the time the table
-and the Sky chart are shown.
-
-The Sky chart requires a valid azimuth and an elevation at or above the horizon.
-Also, the legend only includes constellations with at least one plotted point.
-So it is possible to have a table entry without a current Sky chart entry.
-
-IDs are only unique within their own constellation. Accordingly, points on the
-Sky chart are colour coded. However, for accessibility, hovering the mouse
-pointer over a dot on in the Sky chart causes a pop-up appear that identify
-which constellation the corresponding satellite belongs to.
+**Inspect a satellite** initially selects the strongest reported signal.
+Choose another satellite from the list (sorted by constellation name, then
+satellite number), select its marker, or select its row in the table to see its
+azimuth, elevation, approximate distance, and signal strength.
+The signal reading and bars match the table, even if the satellite has no
+plottable position. New reports update these readings without changing your
+selection. If a complete report no longer includes that satellite, the
+inspector shows **No longer in view** until it returns or you select another.
+**Approximate distance** is the straight-line distance to the satellite,
+estimated from its elevation and nominal orbital altitude, not measured by
+the receiver. It is shown in km or miles, as chosen by the live **Web UI
+Satellite Unit Of Distance** setting (default km); a change applies at the
+next refresh. BeiDou shows a range because the report does not identify the
+orbit type. No estimate is shown without an above-horizon elevation or for an
+unrecognized orbit.
 
 - **Settings**: where you can view and update device settings. Setting types
   include:

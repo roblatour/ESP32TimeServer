@@ -18,6 +18,7 @@ namespace webui
 
     // Values 0 and 1 are the original on-flash modes.
     enum WebuiMode : uint8_t { webui_disabled = 0, webui_enabled = 1, webui_external_switch = 2 };
+    enum DistanceUnit : uint8_t { distance_km = 0, distance_miles = 1 };
 
     struct Settings
     {
@@ -27,6 +28,7 @@ namespace webui
         uint8_t refresh_seconds = 1;
         uint8_t ntp_count = 10;
         uint8_t history_count = 20;
+        uint8_t satellite_distance_unit = distance_km;
         uint8_t automatic_timeout_minutes = 15;
         uint8_t rgb_led_module = 0;
         uint8_t certificate_slot = 0;
@@ -230,6 +232,7 @@ namespace webui
         // ID 16 is the time zone; 32-34 are services, IP mode and features.
         lcd_centre_display = 17,
         lcd_show_date_before_time = 18,
+        satellite_distance_unit = 19,
         rgb_led_module = 35,
         ntp_authentication_enabled = 36,
         ntp_authentication_required = 37,
@@ -240,7 +243,8 @@ namespace webui
         Field::display_24_hour, Field::display_padded_hour, Field::display_time_zone, Field::http_enabled,
         Field::https_enabled, Field::login_required, Field::http_bypass_confirmed, Field::automatic_timeout_minutes,
         Field::history_count, Field::reference_numbers, Field::rgb_led_module, Field::ntp_authentication_enabled,
-        Field::ntp_authentication_required, Field::lcd_centre_display, Field::lcd_show_date_before_time};
+        Field::ntp_authentication_required, Field::lcd_centre_display, Field::lcd_show_date_before_time,
+        Field::satellite_distance_unit};
 
     inline constexpr uint8_t max_history_count = 60;
 
@@ -296,6 +300,11 @@ namespace webui
             if (value < 1 || value > max_history_count)
                 return false;
             settings.history_count = static_cast<uint8_t>(value);
+            return true;
+        case Field::satellite_distance_unit:
+            if (value > distance_miles)
+                return false;
+            settings.satellite_distance_unit = static_cast<uint8_t>(value);
             return true;
         case Field::certificate_slot:
             if (value > 2)
@@ -464,6 +473,7 @@ namespace webui
         case Field::http_bypass_confirmed: return settings.http_bypass_confirmed;
         case Field::automatic_timeout_minutes: return settings.automatic_timeout_minutes;
         case Field::history_count: return settings.history_count;
+        case Field::satellite_distance_unit: return settings.satellite_distance_unit;
         case Field::reference_numbers: return settings.reference_numbers;
         case Field::rgb_led_module: return settings.rgb_led_module;
         case Field::ntp_authentication_enabled: return settings.ntp_authentication_enabled;
@@ -635,7 +645,8 @@ namespace webui
     inline bool optional_legacy_field_id(uint8_t id)
     {
         return (id >= 107 && id <= 109) || id == static_cast<uint8_t>(Field::lcd_centre_display) ||
-               id == static_cast<uint8_t>(Field::lcd_show_date_before_time);
+               id == static_cast<uint8_t>(Field::lcd_show_date_before_time) ||
+               id == static_cast<uint8_t>(Field::satellite_distance_unit);
     }
 
     inline DecodeResult decode(const uint8_t *data, size_t size, const Settings &defaults, Record &record)

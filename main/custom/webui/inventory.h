@@ -308,6 +308,7 @@ namespace webui
                     WEBUI_SLOT("webuiDarkMode"),
                     WEBUI_SLOT("webuiShowReferenceNumbers"),
                     WEBUI_SLOT("WebUILiveActionRefreshRate"),
+                    WEBUI_SLOT("webuiSatelliteDistanceUnit"),
                     WEBUI_SLOT("WebUILiveActionHistoryCount"),
                     WEBUI_SLOT("WebUILiveActionNTPCount"),
                     WEBUI_SLOT("httpEnabled"),

@@ -158,6 +158,8 @@ namespace webui
              &Settings::rgb_led_module, 0, 3, nullptr, true},
             {"WebUILiveActionRefreshRate", "Web UI Live Action Refresh Rate", "Web User Interface", Field::refresh_seconds,
              &Settings::refresh_seconds, 1, 60, "s"},
+            {"webuiSatelliteDistanceUnit", "Web UI Satellite Unit Of Distance", "Web User Interface", Field::satellite_distance_unit,
+             &Settings::satellite_distance_unit, distance_km, distance_miles, nullptr},
             {"WebUILiveActionHistoryCount", "Web UI Live Action History Table Entries", "Web User Interface", Field::history_count,
              &Settings::history_count, 1, max_history_count, "entries"},
             {"WebUILiveActionNTPCount", "Web UI Live Action NTP Request Count", "Web User Interface", Field::ntp_count,
@@ -2093,9 +2095,10 @@ namespace webui
                 prefix(row);
                 const bool mode_field = field.field == Field::enabled;
                 const bool rgb_field = field.field == Field::rgb_led_module;
-                const bool boolean = !mode_field && !rgb_field && field.unit == nullptr;
+                const bool distance_field = field.field == Field::satellite_distance_unit;
+                const bool boolean = !mode_field && !rgb_field && !distance_field && field.unit == nullptr;
                 field_header(row, field.id, field.label, field.group, (mode_field || field.restart) ? "restart" : "live",
-                             (mode_field || rgb_field) ? "enum" : (boolean ? "bool" : "integer"));
+                             (mode_field || rgb_field || distance_field) ? "enum" : (boolean ? "bool" : "integer"));
                 const auto current = s_state.record.settings.*field.value;
                 if (mode_field)
                     row.append(",\"requiresConfirmation\":true,\"choices\":[{\"value\":%u,\"label\":\"Enabled\"},"
@@ -2108,6 +2111,10 @@ namespace webui
                                "{\"value\":2,\"label\":\"KY-016 Cathode\"},{\"value\":3,\"label\":\"KY-016 Anode\"}],"
                                "\"default\":%u,\"stored\":%u,\"effective\":%u",
                                defaults.rgb_led_module, current, running.rgb_led_module);
+                else if (distance_field)
+                    row.append(",\"choices\":[{\"value\":%u,\"label\":\"km\"},{\"value\":%u,\"label\":\"miles\"}],"
+                               "\"default\":%u,\"stored\":%u,\"effective\":%u",
+                               distance_km, distance_miles, defaults.satellite_distance_unit, current, current);
                 else if (boolean)
                 {
                     if (field.field == Field::http_enabled || field.field == Field::https_enabled || field.field == Field::login_required)

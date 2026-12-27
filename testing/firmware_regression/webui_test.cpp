@@ -1445,6 +1445,13 @@ namespace webui_access_test
                !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
         apply(Transport::https, live_form("&lcdShowDateBeforeTime=1"));
         assert(request.response == "{\"saved\":true}" && webui_access_test::effective_show_date_before_time());
+        apply(Transport::https, live_form("&webuiSatelliteDistanceUnit=2"));
+        assert(request.status == "400 Bad Request" && s_state.record.settings.satellite_distance_unit == distance_km);
+        apply(Transport::https, live_form("&webuiSatelliteDistanceUnit=1"));
+        assert(request.response == "{\"saved\":true}" && s_state.record.settings.satellite_distance_unit == distance_miles &&
+               !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
+        apply(Transport::https, live_form("&webuiSatelliteDistanceUnit=0"));
+        assert(request.response == "{\"saved\":true}" && s_state.record.settings.satellite_distance_unit == distance_km);
         for (const auto &field : timing_fields)
         {
             if (!load_shedding_field(field))
@@ -2417,7 +2424,7 @@ int main()
     assert(loaded.settings == stored.settings && loaded.credential.hash == stored.credential.hash);
     // The published schema 1 layout: these IDs are on-flash values and must never be renumbered.
     std::vector<uint8_t> layout;
-    constexpr std::pair<int, int> blocks[] = {{1, 18}, {32, 37}, {48, 54}, {64, 66}, {72, 109}, {136, 138}, {160, 164}};
+    constexpr std::pair<int, int> blocks[] = {{1, 19}, {32, 37}, {48, 54}, {64, 66}, {72, 109}, {136, 138}, {160, 164}};
     for (const auto [first, last] : blocks)
         for (int id = first; id <= last; ++id)
             layout.push_back(static_cast<uint8_t>(id));
@@ -2455,6 +2462,15 @@ int main()
     const auto time_first = append_tlv(legacy_order, 18, 0);
     assert(decode(time_first.data(), time_first.size(), defaults, loaded) == DecodeResult::ok &&
            !loaded.settings.lcd_show_date_before_time);
+    const auto legacy_distance = without_tlv(encoded, static_cast<uint8_t>(Field::satellite_distance_unit));
+    assert(decode(legacy_distance.data(), legacy_distance.size(), defaults, loaded) == DecodeResult::ok &&
+           loaded.settings.satellite_distance_unit == distance_km);
+    const auto bad_distance = append_tlv(legacy_distance, static_cast<uint8_t>(Field::satellite_distance_unit), 2);
+    assert(decode(bad_distance.data(), bad_distance.size(), defaults, loaded) == DecodeResult::corrupt);
+    const auto in_miles = append_tlv(legacy_distance, static_cast<uint8_t>(Field::satellite_distance_unit), distance_miles);
+    assert(decode(in_miles.data(), in_miles.size(), defaults, loaded) == DecodeResult::ok &&
+           loaded.settings.satellite_distance_unit == distance_miles &&
+           !loaded.settings.differs_at_restart(stored.settings));
     // Build-only timing values are never stored.
     for (const auto &field : timing_fields)
         assert((field.tlv == 0) == (field.value == &TimingSettings::ntp_dispersion_ppm ||

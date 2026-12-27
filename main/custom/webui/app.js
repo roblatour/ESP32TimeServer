@@ -63,6 +63,7 @@ const drafts = new Map();
 let refreshMs = 5000;
 let ntpLimit = 10;
 let historyLimit = 20;
+let satelliteDistanceMiles = false;
 let liveRequest;
 let pollTimer;
 let staleTimer;
@@ -74,6 +75,10 @@ let satelliteRefreshCount = 0;
 let satelliteAgeBaseUs = 0;
 let satelliteAgeBaseAt = 0;
 let satelliteAgeTimer;
+let selectedSatellite;
+let satelliteDomeProjection;
+let satelliteLegendKey;
+const satelliteOptions = new Map();
 let sessionTimeoutMinutes = 0;
 let idleTimer;
 let activityTimer;
@@ -536,6 +541,7 @@ function clearSession(next, message = "", tone) {
   refreshMs = 5000;
   ntpLimit = 10;
   historyLimit = 20;
+  satelliteDistanceMiles = false;
   setStatus("settings-status", "");
   setStatus("notice", message, tone);
   setStatus("connection", next === "signedOut" ? "Signed out" : "Disconnected", next === "disconnected" ? "error" : undefined);
@@ -1747,6 +1753,7 @@ function renderSettings() {
   refreshMs = bounded(effective("webuiliveactionrefreshrate"), 1, 60, 5) * 1000;
   ntpLimit = bounded(effective("webuiliveactionntpcount"), 1, 50, 10);
   historyLimit = bounded(effective("webuiliveactionhistorycount"), 1, 60, 20);
+  satelliteDistanceMiles = decimal(effective("webuisatellitedistanceunit")) === "1";
   document.documentElement.dataset.theme = booleanValue(effective("webuidarkmode")) === "1" ? "dark" : "light";
   document.documentElement.dataset.referenceNumbers = booleanValue(effective("webuishowreferencenumbers")) === "1" ? "shown" : "hidden";
   if (refreshMs !== priorRefresh && pollTimer) {
@@ -2515,13 +2522,17 @@ function satelliteSignalRating(cno) {
     : undefined;
 }
 
+function satelliteKey(satellite) {
+  return `${satellite.constellation}:${satellite.id}`;
+}
+
 function normalizeSatelliteRecords(satellites) {
   const seen = new Set();
   return satellites.filter((satellite) => satellite && typeof satellite === "object" &&
     Number.isSafeInteger(satellite.constellation) && satellite.constellation >= 0 && satellite.constellation <= 255 &&
     Number.isSafeInteger(satellite.id) && satellite.id >= 0 && satellite.id <= 65535)
     .map((satellite) => {
-      const key = `${satellite.constellation}:${satellite.id}`;
+      const key = satelliteKey(satellite);
       if (seen.has(key)) return undefined;
       seen.add(key);
       return {
@@ -2539,42 +2550,58 @@ function normalizeSatelliteRecords(satellites) {
       left.constellation - right.constellation || left.id - right.id);
 }
 
-function renderSatelliteTable(satellites) {
-  const body = $("satellite-rows");
-  const fragment = document.createDocumentFragment();
-  for (const satellite of satellites) {
-    const row = make("tr");
-    row.append(make("td", constellationName(satellite.constellation)));
-    row.append(make("td", String(satellite.id)));
+function renderSatelliteSignal(cno) {
+  const content = make("span", undefined, "satellite-signal");
+  const rating = satelliteSignalRating(cno);
+  const bars = svgElement("svg", {
+    class: `signal-bars${rating ? ` quality-${rating.key}` : ""}`,
+    viewBox: "0 0 34 20", role: "img",
+    "aria-label": rating ? `Signal ${rating.name}, ${cno} dB-Hz` : "Signal unavailable"
+  });
+  bars.append(svgElement("title", {}, rating ? `Signal ${rating.name}` : "Signal unavailable"));
+  const heights = [4, 7, 10, 13, 16];
+  for (let index = 0; index < heights.length; index += 1) {
+    const bar = svgElement("rect", { x: 2 + index * 6, y: 18 - heights[index], width: 4, height: heights[index], rx: 1 });
+    if (rating && index < rating.bars) bar.setAttribute("class", "active");
+    bars.append(bar);
+  }
+  content.append(bars, make("span", rating ? `${cno} dB-Hz` : "Signal unavailable"));
+  return content;
+}
 
+function renderSatelliteTable(satellites) {
+  const rows = $("satellite-rows");
+  const focusKey = rows.contains(document.activeElement) ? document.activeElement.dataset.satelliteRow : undefined;
+  const selectedKey = selectedSatellite && satelliteKey(selectedSatellite);
+  const fragment = document.createDocumentFragment();
+  let focusedRow;
+  for (const satellite of satellites) {
+    const key = satelliteKey(satellite);
+    const row = make("tr", undefined, "satellite-row");
+    row.dataset.satelliteRow = key;
+    row.tabIndex = 0;
+    row.title = "Inspect this satellite";
+    if (key === selectedKey) row.classList.add("satellite-row-selected");
+    if (key === focusKey) focusedRow = row;
     const signal = make("td");
-    const content = make("span", undefined, "satellite-signal");
-    const rating = satelliteSignalRating(satellite.cno);
-    const bars = document.createElementNS(svgNamespace, "svg");
-    bars.setAttribute("class", `signal-bars${rating ? ` quality-${rating.key}` : ""}`);
-    bars.setAttribute("viewBox", "0 0 34 20");
-    bars.setAttribute("role", "img");
-    bars.setAttribute("aria-label", rating ? `Signal ${rating.name}, ${satellite.cno} dB-Hz` : "Signal unavailable");
-    const title = document.createElementNS(svgNamespace, "title");
-    title.textContent = rating ? `Signal ${rating.name}` : "Signal unavailable";
-    bars.append(title);
-    const heights = [4, 7, 10, 13, 16];
-    for (let index = 0; index < heights.length; index += 1) {
-      const bar = document.createElementNS(svgNamespace, "rect");
-      bar.setAttribute("x", String(2 + index * 6));
-      bar.setAttribute("y", String(18 - heights[index]));
-      bar.setAttribute("width", "4");
-      bar.setAttribute("height", String(heights[index]));
-      bar.setAttribute("rx", "1");
-      if (rating && index < rating.bars) bar.setAttribute("class", "active");
-      bars.append(bar);
-    }
-    content.append(bars, make("span", rating ? `${satellite.cno} dB-Hz` : "Signal unavailable"));
-    signal.append(content);
-    row.append(signal);
+    signal.append(renderSatelliteSignal(satellite.cno));
+    row.append(make("td", constellationName(satellite.constellation)), make("td", String(satellite.id)), signal);
     fragment.append(row);
   }
-  body.replaceChildren(fragment);
+  rows.replaceChildren(fragment);
+  focusedRow?.focus({ preventScroll: true });
+}
+
+function markSelectedSatelliteRow(key) {
+  for (const row of $("satellite-rows").querySelectorAll("tr")) {
+    const selected = row.dataset.satelliteRow === key;
+    if (row.classList.contains("satellite-row-selected") !== selected) row.classList.toggle("satellite-row-selected", selected);
+  }
+}
+
+function compareSatelliteOptions(a, b) {
+  return constellationName(a.constellation).localeCompare(constellationName(b.constellation), "en") ||
+    a.constellation - b.constellation || a.id - b.id;
 }
 
 function svgElement(name, attributes = {}, text) {
@@ -2584,78 +2611,298 @@ function svgElement(name, attributes = {}, text) {
   return element;
 }
 
-function renderSatelliteSkyChart(satellites) {
-  const container = $("satellite-chart-content");
-  container.replaceChildren();
-  const plotted = satellites.filter((satellite) => satellite.elevation !== undefined &&
-    satellite.elevation >= 0 && satellite.azimuth !== undefined);
-
-  const center = 160;
-  const horizon = 124;
-  const svg = svgElement("svg", {
-    class: "sky-plot",
-    viewBox: "0 0 320 320",
-    role: "img",
-    "aria-label": "Sky chart with north at the top and the horizon at the outer ring"
+function syncSatelliteOptions(satellites) {
+  const select = $("satellite-select");
+  const entries = new Map(satellites.map((satellite) => [satelliteKey(satellite), satellite]));
+  if (!selectedSatellite) selectedSatellite = satellites[0];
+  if (selectedSatellite) entries.set(satelliteKey(selectedSatellite), selectedSatellite);
+  for (const [key, { option }] of satelliteOptions) {
+    if (!entries.has(key)) {
+      option.remove();
+      satelliteOptions.delete(key);
+    }
+  }
+  // Sort by constellation name, then satellite number, independent of signal strength so updates do not
+  // disturb the native control.
+  const ordered = [...entries.values()].sort(compareSatelliteOptions);
+  ordered.forEach((satellite, index) => {
+    const key = satelliteKey(satellite);
+    if (satelliteOptions.has(key)) return;
+    const option = make("option", `${constellationName(satellite.constellation)} ${satellite.id}`);
+    option.value = key;
+    select.insertBefore(option, select.options[index + 1] || null);
+    satelliteOptions.set(key, { option, satellite });
   });
-  for (const elevation of [0, 30, 60]) {
-    const radius = horizon * (90 - elevation) / 90;
-    svg.append(svgElement("circle", {
-      class: "sky-ring",
-      cx: center,
-      cy: center,
-      r: radius
-    }));
-    if (elevation !== 0)
-      svg.append(svgElement("text", {
-        class: "sky-elevation",
-        x: center + radius - 2,
-        y: center + 12
-      }, `${elevation}°`));
-  }
-  svg.append(svgElement("line", { class: "sky-axis", x1: center, y1: center - horizon, x2: center, y2: center + horizon }));
-  svg.append(svgElement("line", { class: "sky-axis", x1: center - horizon, y1: center, x2: center + horizon, y2: center }));
-  svg.append(svgElement("text", { class: "sky-direction", x: center, y: 20, "text-anchor": "middle" }, "N"));
-  svg.append(svgElement("text", { class: "sky-direction", x: 300, y: center + 4, "text-anchor": "middle" }, "E"));
-  svg.append(svgElement("text", { class: "sky-direction", x: center, y: 310, "text-anchor": "middle" }, "S"));
-  svg.append(svgElement("text", { class: "sky-direction", x: 20, y: center + 4, "text-anchor": "middle" }, "W"));
+  const hasOptions = entries.size > 0;
+  if (select.options[0].hidden !== hasOptions) select.options[0].hidden = hasOptions;
+  if (select.disabled !== !hasOptions) select.disabled = !hasOptions;
+  const key = selectedSatellite ? satelliteKey(selectedSatellite) : "";
+  if (select.value !== key) select.value = key;
+}
 
-  const constellations = new Set();
-  for (const satellite of plotted) {
-    const radius = horizon * (90 - satellite.elevation) / 90;
-    const radians = satellite.azimuth * Math.PI / 180;
-    const x = center + radius * Math.sin(radians);
-    const y = center - radius * Math.cos(radians);
-    const point = svgElement("circle", {
-      class: `sky-point constellation-${satellite.constellation}`,
-      cx: x.toFixed(2),
-      cy: y.toFixed(2),
-      r: 4
-    });
-    point.append(svgElement("title", {}, `${constellationName(satellite.constellation)} ${satellite.id}`));
-    svg.append(point);
-    svg.append(svgElement("text", {
-      class: "sky-satellite-id",
-      x: x.toFixed(2),
-      y: (y - 6).toFixed(2),
-      "text-anchor": "middle"
-    }, String(satellite.id)));
-    constellations.add(satellite.constellation);
-  }
-  container.append(svg);
-  if (!plotted.length) {
-    container.append(make("p", "Sky position unavailable."));
-    return;
-  }
-  container.append(make("h4", "Constellation legend"));
-  const legend = make("ul", undefined, "sky-legend");
-  for (const id of [...constellations].sort((a, b) => a - b)) {
+function satelliteHasSkyPosition(satellite) {
+  return satellite.elevation !== undefined && satellite.elevation >= 0 && satellite.azimuth !== undefined;
+}
+
+function satelliteDomeGlyph(constellation) {
+  return svgElement("use", {
+    href: `#sky-shape-${["circle", "diamond", "square", "triangle"][constellation % 4]}`,
+    class: `sky-glyph constellation-${constellation}`
+  });
+}
+
+function renderSatelliteLegend(satellites) {
+  const constellations = [...new Set(satellites.map((satellite) => satellite.constellation))].sort((a, b) => a - b);
+  const key = constellations.join(",");
+  if (key === satelliteLegendKey) return;
+  satelliteLegendKey = key;
+  $("satellite-legend").hidden = !constellations.length;
+  $("satellite-legend-items").replaceChildren(...constellations.map((id) => {
     const item = make("li");
-    item.append(make("span", undefined, `sky-legend-swatch constellation-${id}`));
-    item.append(make("span", constellationName(id)));
-    legend.append(item);
+    const icon = svgElement("svg", { viewBox: "-10 -10 20 20", "aria-hidden": "true" });
+    icon.append(satelliteDomeGlyph(id));
+    item.append(icon, make("span", constellationName(id)));
+    return item;
+  }));
+}
+
+function satelliteRadians(degrees) {
+  return degrees * Math.PI / 180;
+}
+
+function approximateSatelliteDistance(satellite) {
+  if (satellite?.elevation === undefined || satellite.elevation < 0) return unavailable;
+  const altitudes = {
+    0: [20200], 1: [35786], 2: [23222], 3: [21500, 35786],
+    5: [35786], 6: [19100], 7: [35786]
+  }[satellite.constellation];
+  if (!altitudes) return unavailable;
+  // Intersect the sightline with a spherical orbit at each nominal altitude.
+  const earthRadius = 6371;
+  const kmPerMile = 1.609344;
+  const vertical = earthRadius * Math.sin(satelliteRadians(satellite.elevation));
+  const distances = altitudes.map((altitude) => {
+    const km = Math.sqrt(altitude * (2 * earthRadius + altitude) + vertical ** 2) - vertical;
+    const distance = satelliteDistanceMiles ? km / kmPerMile : km;
+    return (Math.round(distance / 100) * 100).toLocaleString("en-US");
+  });
+  return `${distances.join("–")} ${satelliteDistanceMiles ? "miles" : "km"}`;
+}
+
+function satelliteDomeXY({ x, y }) {
+  return `${x.toFixed(1)} ${y.toFixed(1)}`;
+}
+
+function satelliteDomeCurves(project, start, end, step) {
+  const paths = { near: "", far: "" };
+  let previous;
+  for (let angle = start; angle <= end; angle += step) {
+    const point = project(angle);
+    const side = point.depth < 0 ? "far" : "near";
+    if (!previous) paths[side] += `M${satelliteDomeXY(point)}`;
+    else if ((previous.depth < 0) !== (point.depth < 0)) {
+      const fraction = previous.depth / (previous.depth - point.depth);
+      const cross = satelliteDomeXY({ x: previous.x + fraction * (point.x - previous.x),
+        y: previous.y + fraction * (point.y - previous.y) });
+      paths[side === "far" ? "near" : "far"] += `L${cross}`;
+      paths[side] += `M${cross}L${satelliteDomeXY(point)}`;
+    } else paths[side] += `L${satelliteDomeXY(point)}`;
+    previous = point;
   }
-  container.append(legend);
+  return paths;
+}
+
+function drawSatelliteDomeGrid() {
+  const orbit = $("satellite-orbit");
+  const tilt = $("satellite-tilt");
+  for (const input of [orbit, tilt]) {
+    $(`${input.id}-value`).value = `${input.value}°`;
+    input.setAttribute("aria-valuetext", `${input.value} degrees`);
+  }
+  const bearing = Number(orbit.value);
+  const sinTilt = Math.sin(satelliteRadians(Number(tilt.value)));
+  const cosTilt = Math.cos(satelliteRadians(Number(tilt.value)));
+  // Leave space for the zenith label even at the steepest tilt.
+  const radius = Math.min(195, 343 / (1 + sinTilt));
+  const radiusY = radius * sinTilt;
+  const cx = 320, cy = Math.min(276, 390 - radiusY);
+  // The camera rotates about the receiver; depth separates the front and back of the dome.
+  const project = (azimuth, elevation, length = 1) => {
+    const az = satelliteRadians(azimuth - bearing), el = satelliteRadians(elevation);
+    const horizontal = length * Math.cos(el);
+    const near = horizontal * Math.cos(az), up = length * Math.sin(el);
+    return {
+      x: cx - radius * horizontal * Math.sin(az),
+      y: cy + radius * (near * sinTilt - up * cosTilt),
+      depth: near * cosTilt + up * sinTilt
+    };
+  };
+  const path = (d, className) => svgElement("path", { d, class: className });
+  const text = (x, y, label, anchor = "middle") =>
+    svgElement("text", { x, y, "text-anchor": anchor, class: "sky-label" }, label);
+  const upper = `M${cx - radius} ${cy}a${radius} ${radius} 0 0 1 ${2 * radius} 0`;
+  const horizon = satelliteDomeCurves((azimuth) => project(azimuth, 0), 0, 360, 5);
+  const curves = [15, 30, 45, 60, 75].map((elevation) =>
+    satelliteDomeCurves((azimuth) => project(azimuth, elevation), 0, 360, 6));
+  const ground = [];
+  for (let azimuth = 0; azimuth < 360; azimuth += 45) {
+    curves.push(satelliteDomeCurves((elevation) => project(azimuth, elevation), 0, 90, 5));
+    ground.push(`M${cx} ${cy}L${satelliteDomeXY(project(azimuth, 0))}`);
+  }
+  const zenith = project(0, 90);
+  const domeTop = cy - radius;
+  const nodes = [
+    path(`${upper}a${radius} ${radiusY} 0 0 1 ${-2 * radius} 0Z`, "sky-dome-fill"),
+    svgElement("ellipse", { cx, cy, rx: radius, ry: radiusY, class: "sky-horizon-fill" }),
+    path(curves.map(({ far }) => far).join(""), "sky-grid sky-far"),
+    path(ground.join(""), "sky-ground"),
+    path(curves.map(({ near }) => near).join(""), "sky-grid"),
+    path(upper, "sky-outline"),
+    path(horizon.far, "sky-rim sky-far"),
+    path(horizon.near, "sky-rim"),
+    svgElement("circle", { cx, cy, r: 4.5, class: "sky-landmark" }),
+    svgElement("circle", { cx: zenith.x, cy: zenith.y, r: 4.5, class: "sky-landmark" }),
+    path(`M${satelliteDomeXY(zenith)}V${domeTop - 5}`, "sky-grid sky-far"),
+    path(`M88 372h26L${satelliteDomeXY(project(bearing + 75, 0))}`, "sky-outline")
+  ];
+  const labels = [
+    text(zenith.x, domeTop - 14, "90° Zenith"),
+    text(16, 400, "0° Horizon", "start")
+  ];
+  for (const [azimuth, label] of [[0, "N"], [90, "E"], [180, "S"], [270, "W"]]) {
+    const point = project(azimuth, 0);
+    const edge = project(azimuth, 0, 1.13);
+    nodes.push(path(`M${satelliteDomeXY(point)}L${satelliteDomeXY(edge)}`, "sky-outline"));
+    labels.push(text(edge.x, edge.y + (point.y < cy ? -7 : 12), label));
+  }
+  $("satellite-plot-grid").replaceChildren(...nodes);
+  $("satellite-plot-labels").replaceChildren(...labels);
+  satelliteDomeProjection = project;
+}
+
+function drawSatelliteDomeMarkers(plotted) {
+  if (!satelliteDomeProjection) drawSatelliteDomeGrid();
+  const project = satelliteDomeProjection;
+  const key = selectedSatellite && satelliteKey(selectedSatellite);
+  const guide = $("satellite-plot-guide");
+  const markers = $("satellite-plot-markers");
+  const focusKey = document.activeElement?.getAttribute("data-satellite-key");
+  const nodes = document.createDocumentFragment();
+  let focusedMarker;
+  let selectedMarker;
+  for (const satellite of plotted) {
+    const markerKey = satelliteKey(satellite);
+    const selected = markerKey === key;
+    const point = project(satellite.azimuth, satellite.elevation);
+    const name = `${constellationName(satellite.constellation)} ${satellite.id}`;
+    const marker = svgElement("g", {
+      class: `sky-point${selected ? " sky-selected" : ""}`,
+      "data-satellite-key": markerKey,
+      role: "button", tabindex: 0, "aria-label": name, "aria-pressed": selected,
+      transform: `translate(${satelliteDomeXY(point)})`
+    });
+    if (markerKey === focusKey) focusedMarker = marker;
+    marker.append(svgElement("title", {}, name));
+    if (selected) marker.append(svgElement("circle", { class: "sky-halo", r: 11 }));
+    marker.append(satelliteDomeGlyph(satellite.constellation));
+    if (selected) {
+      const foot = project(satellite.azimuth, 0, Math.cos(satelliteRadians(satellite.elevation)));
+      const [line, dot] = guide.children;
+      for (const [attribute, value] of Object.entries({ x1: point.x, y1: point.y, x2: foot.x, y2: foot.y })) {
+        line.setAttribute(attribute, value.toFixed(1));
+      }
+      dot.setAttribute("cx", foot.x.toFixed(1));
+      dot.setAttribute("cy", foot.y.toFixed(1));
+      selectedMarker = marker;
+    } else nodes.append(marker);
+  }
+  if (selectedMarker) nodes.append(selectedMarker);
+  guide.toggleAttribute("hidden", !selectedMarker);
+  markers.replaceChildren(nodes);
+  if (focusKey) (focusedMarker ?? $("satellite-select")).focus({ preventScroll: true });
+}
+
+function renderSatelliteDistance(selected) {
+  const text = approximateSatelliteDistance(selected);
+  const distance = $("satellite-distance");
+  if (distance.textContent !== text) distance.textContent = text;
+}
+
+function renderSatelliteSkyChart(snapshot) {
+  const satellites = snapshot?.satellites ?? [];
+  if (snapshot) syncSatelliteOptions(satellites);
+  const key = selectedSatellite && satelliteKey(selectedSatellite);
+  const selected = key && satellites.find((satellite) => satelliteKey(satellite) === key);
+  let status = "";
+  if (selected) {
+    if (selected.azimuth === undefined || selected.elevation === undefined) status = "Sky position unavailable.";
+    else if (selected.elevation < 0) status = "Below the horizon.";
+  } else if (key) {
+    if (!snapshot) status = "Satellite report unavailable.";
+    else status = snapshot.truncated ? "Not included in this report" : "No longer in view";
+  }
+  $("satellite-azimuth").textContent = selected?.azimuth === undefined ? unavailable : `${selected.azimuth}°`;
+  $("satellite-elevation").textContent = selected?.elevation === undefined ? unavailable : `${selected.elevation}°`;
+  renderSatelliteDistance(selected);
+  const signal = $("satellite-inspector-signal");
+  const cno = selected?.cno ?? "";
+  if (signal.dataset.cno !== String(cno)) {
+    signal.dataset.cno = String(cno);
+    signal.replaceChildren(renderSatelliteSignal(selected?.cno));
+  }
+  setStatus("satellite-selection-status", status);
+  const plotted = satellites.filter(satelliteHasSkyPosition);
+  $("satellite-position-state").hidden = plotted.length > 0;
+  renderSatelliteLegend(satellites);
+  markSelectedSatelliteRow(key);
+  drawSatelliteDomeMarkers(plotted);
+}
+
+function initializeSatelliteSkyChart() {
+  const orbit = $("satellite-orbit");
+  const tilt = $("satellite-tilt");
+  const drawView = () => {
+    drawSatelliteDomeGrid();
+    drawSatelliteDomeMarkers(displayedSatelliteSnapshot?.satellites.filter(satelliteHasSkyPosition) ?? []);
+  };
+  orbit.addEventListener("input", drawView);
+  tilt.addEventListener("input", drawView);
+  $("satellite-view-reset").addEventListener("click", () => {
+    orbit.value = orbit.defaultValue;
+    tilt.value = tilt.defaultValue;
+    drawView();
+  });
+  const select = $("satellite-select");
+  const inspect = (key) => {
+    const entry = satelliteOptions.get(key);
+    if (!entry) return;
+    selectedSatellite = entry.satellite;
+    renderSatelliteSkyChart(displayedSatelliteSnapshot);
+  };
+  select.addEventListener("change", () => inspect(select.value));
+  const markers = $("satellite-plot-markers");
+  const inspectMarker = (event) => {
+    const marker = event.target.closest("[data-satellite-key]");
+    if (marker) inspect(marker.getAttribute("data-satellite-key"));
+  };
+  markers.addEventListener("click", inspectMarker);
+  markers.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    inspectMarker(event);
+  });
+  const rows = $("satellite-rows");
+  const inspectRow = (event) => {
+    const row = event.target.closest("[data-satellite-row]");
+    if (row) inspect(row.dataset.satelliteRow);
+  };
+  rows.addEventListener("click", inspectRow);
+  rows.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    inspectRow(event);
+  });
+  renderSatelliteSkyChart();
 }
 
 function satelliteAgeAllowed() {
@@ -2690,13 +2937,13 @@ function renderSatelliteDetails(data) {
   if (!available || details.reported !== true || !Number.isSafeInteger(details.generation) ||
     details.generation < 1 || !Number.isSafeInteger(details.ageUs) || details.ageUs < 0 ||
     !Array.isArray(details.satellites)) {
-    if (displayedSatelliteSnapshot || !$("satellite-chart-content").firstElementChild)
-      renderSatelliteSkyChart([]);
+    if (displayedSatelliteSnapshot) renderSatelliteSkyChart();
     displayedSatelliteSnapshot = undefined;
     satelliteRefreshCount = 0;
     clearTimeout(satelliteAgeTimer);
     satelliteAgeTimer = undefined;
     $("satellite-rows").replaceChildren();
+    $("satellites").textContent = Number.isSafeInteger(data.satellites) && data.satellites >= 0 ? data.satellites : unavailable;
     const message = available ? "Waiting for the first satellite report." : "Satellite details unavailable on this device.";
     $("satellite-summary").textContent = message;
     setStatus("satellite-state", message);
@@ -2721,11 +2968,16 @@ function renderSatelliteDetails(data) {
     satelliteAgeBaseUs = details.ageUs;
     satelliteAgeBaseAt = performance.now();
     renderSatelliteTable(incoming.satellites);
-    renderSatelliteSkyChart(incoming.satellites);
+    renderSatelliteSkyChart(incoming);
   } else if (incoming.generation === displayedSatelliteSnapshot.generation) {
     satelliteAgeBaseUs = details.ageUs;
     satelliteAgeBaseAt = performance.now();
   }
+  const { satellites, truncated } = displayedSatelliteSnapshot;
+  $("satellites").textContent = truncated ? `At least ${satellites.length}` : satellites.length;
+  // The unit of distance is a live setting, so apply it on every poll rather than only on new reports.
+  const key = selectedSatellite && satelliteKey(selectedSatellite);
+  renderSatelliteDistance(key && satellites.find((satellite) => satelliteKey(satellite) === key));
   renderSatelliteAge();
   scheduleSatelliteAgeUpdate();
 }
@@ -2733,7 +2985,6 @@ function renderSatelliteDetails(data) {
 function renderLive(data) {
   renderDeviceTime(data);
   $("pps-state").textContent = scalar(data.ppsState);
-  $("satellites").textContent = Number.isSafeInteger(data.satellites) && data.satellites >= 0 ? data.satellites : unavailable;
   $("sample").textContent = uptime(data.sampleUs);
   renderSatelliteDetails(data);
   const ntp = make("dl");
@@ -2837,7 +3088,10 @@ function clearLive() {
   $("history").hidden = true;
   for (const id of ["ntp-readings", "ntp-activity", "ptpL2-readings", "ptpL2-activity",
     "ptpL3-readings", "ptpL3-activity", "mqtt-readings", "history-data"]) $(id).replaceChildren();
+  selectedSatellite = undefined;
+  syncSatelliteOptions([]);
   renderSatelliteDetails({});
+  setStatus("satellite-selection-status", "");
   $("pps-label").textContent = "PPS state";
   $("ntp-health-tests").textContent = "";
   for (const id of ["sync", "date-time", "pps-state", "satellites", "sample"]) $(id).textContent = "";
@@ -2918,6 +3172,7 @@ function resumeLive() {
 }
 
 $("retry-live").addEventListener("click", resumeLive);
+initializeSatelliteSkyChart();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     void saveDrafts(true);

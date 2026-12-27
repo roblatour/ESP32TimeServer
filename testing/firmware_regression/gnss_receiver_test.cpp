@@ -479,9 +479,9 @@ namespace
         gnss::Receiver receiver;
         assert(receiver.enable_automatic_pvt(100) == gnss::Status::ok);
 
-        Bytes satellites(8 + 2 * 12, 0);
+        Bytes satellites(8 + 3 * 12, 0);
         satellites[4] = 1;
-        satellites[5] = 2;
+        satellites[5] = 3;
         satellites[8] = 0;
         satellites[9] = 5;
         satellites[10] = 41;
@@ -492,6 +492,11 @@ namespace
         satellites[22] = 0;
         satellites[23] = 0x7f;
         set_u16(satellites, 24, 0x7fff);
+        satellites[32] = 1;
+        satellites[33] = 133;
+        satellites[34] = 35;
+        satellites[35] = 15;
+        set_u16(satellites, 36, 230);
         queue(frame(1, 0x35, satellites));
         queue(frame(1, 7, pvt_payload()));
 
@@ -499,12 +504,14 @@ namespace
         assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
         gnss::SatelliteSnapshot snapshot{};
         assert(receiver.satellite_snapshot(snapshot));
-        assert(snapshot.generation == 1 && snapshot.count == 2);
+        assert(snapshot.generation == 1 && snapshot.count == 3);
         assert(snapshot.satellites[0].constellation == 0 && snapshot.satellites[0].satellite_id == 5);
         assert(snapshot.satellites[0].cno_dbhz == 41 && snapshot.satellites[0].elevation_deg == 30);
         assert(snapshot.satellites[0].azimuth_deg == 90);
         assert(snapshot.satellites[1].cno_dbhz == 0 && snapshot.satellites[1].elevation_deg == INT8_MAX);
         assert(snapshot.satellites[1].azimuth_deg == INT16_MAX);
+        assert(snapshot.satellites[2].constellation == 1 && snapshot.satellites[2].satellite_id == 133);
+        assert(snapshot.satellites[2].cno_dbhz == 35 && snapshot.satellites[2].azimuth_deg == 230);
 
         const auto preserve_report = [&]
         {

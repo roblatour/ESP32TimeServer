@@ -87,9 +87,11 @@ timing/configuration frames, reject oversized identity-version numbers, validate
 bounded NAV-SAT snapshots and complete NMEA GSV sequences, and check that
 unrelated payloads and excluded PVT fields are not retained. They also check
 pre-PPS UART draining with a full queue, at the deadline, and on zero progress.
-The WebUI host tests also cover satellite signal ratings, row ordering, and the
-always-visible sky chart. Board
-tests cover both target pin maps, S31 PHY failure propagation, its LCD wrapper,
+The WebUI host tests also cover satellite signal ratings and row ordering, live
+sky chart updates, count and signal parity with the table, marker selection,
+distance estimates, and selection persistence across missing and returning
+satellite reports. Board tests cover both target
+pin maps, S31 PHY failure propagation, its LCD wrapper,
 and optional SPI TF pins with the other accessories enabled. TF tests extract
 the production setup function and cover P4 SDMMC and enabled/disabled S31 SPI,
 QoS 0/1/2, both debug modes, driver/mount/FAT32/directory/probe failures,

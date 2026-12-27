@@ -30,6 +30,6 @@
 
 
 >Note:
->In timekeeping terminology, holdover is the state where a time server continues providing time from its 
+>In timekeeping terminology, holdover is the state where a time server continues providing time from its
 >own clock after losing its external reference. While in this mode ESP32TimeServer is no longer actively 
 >synchronized but is advertising root dispersion over elapsed time to reflect decreasing confidence. 
