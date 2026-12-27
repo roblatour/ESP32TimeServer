@@ -81,7 +81,7 @@ Multicast** as well.
 | 1   | **GNSS module:** Recommended [SparkFun GNSS Receiver Breakout - MAX-M10S (Qwiic)](https://www.sparkfun.com/sparkfun-gnss-receiver-breakout-max-m10s-qwiic.html?affiliate_code=dW1O7LlPwh&referring_service=link) or the [MAX-M10N board](https://canada.newark.com/mikroelektronika/mikroe-6786/add-on-brd-microbus-compatible/dp/09AN2199). Also supported is the [GT-U16](https://www.aliexpress.com/item/1005008288311771.html) which offers superior reception when coupled with the right antenna (see notes below) but does not support stationary mode (which provides for improved time accuracy). Additionally, while some lower-cost generic UBlox-compliant receivers are supported, those without a PPS pin are not. |
 | 1   | **GNSS antenna with SMA connector:** Recommended [SparkFun GPS/GNSS Magnetic Mount Antenna - 3m (SMA)](https://www.sparkfun.com/products/14986?affiliate_code=dW1O7LlPwh&referring_service=link). Alternatively the GT-U16 with an L1/L5 antenna offers superior reception; the [3M SMA W70C](https://s.click.aliexpress.com/e/_c4C3ftJb) L1/L2/L5 antenna and [IPEX to SMA adapter](https://s.click.aliexpress.com/e/_c31hthKJ) provides very good results, and the antenna bundled with the GT-U16 (or sold separately) provides good results.                                                                                                                                                                                 |
 | 1   | _(Optional)_ **Ground plain:** Use a piece of metal (galvanized steel / mild steel / stainless steel / aluminum / copper / brass) (minimum size: 10cm x 10cm / 4" x 4") (a small upside-down baking tray works fine) under the antenna for improved reception.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 1   | _(Optional)_ **RGB LED:** Recommeded WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html)) or the KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex))                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 1   | _(Optional)_ **RGB LED:** Recommended WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html)) or the KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex))                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | 1   | _(Optional)_ **2x20 or 4×20 3.3v LCD display with I²C adapter board** ([BuyDisplay.com](https://www.buydisplay.com/character-display/arduino-character-display)) - if ordering from buydisplay.com ensure to select 3.3v as the power supply type and the I²C adapter board option. Pick any available colour, but be sure its a 2 or 4 line 20 character model (don't get a 2 or 4 line 16 character model by mistake).                                                                                                                                                                                                                                                                                                         |
 | 1   | _(Optional)_ **Momentary push button** for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 1   | _(Optional)_ **Toggle switch** for enabling/disabling the web interface ([AliExpress](https://s.click.aliexpress.com/e/_c3ZLbxbb))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -97,7 +97,7 @@ Multicast** as well.
 > PoE switch, or device providing USB power. Either power-supply alone is
 > generally sufficient to power the board, GNSS module, LCD screen, etc.
 > However, if after flashing the firmware and a power recycle the LCD screen
-> blinks on and off for several minutes before coming online its a good
+> blinks on and off for several minutes before coming online it's a good
 > indication a power-supply (USB charger or PoE injector) issue. In this case
 > try a different USB charger or PoE injector, being careful to always use only
 > one power-supply at a time.
@@ -110,8 +110,8 @@ in that folder for more information.
 ## 3D Printed Case
 
 Various downloadable 3D printable enclosures, designed for use with either  
-WaveShare's ESP32-P4 series of boards (with our without a POE hat) or
-Espressif's ESP32-S31 Functional CoreBoard-1, are included in the
+WaveShare's ESP32-P4 series of boards (with or without a POE hat) or Espressif's
+ESP32-S31 Functional CoreBoard-1, are included in the
 [`3D printable case/`](./3D%20printable%20case/) folder. Different models are
 designed to work with different hardware combinations. Additional user
 contributions are welcome.
@@ -186,7 +186,7 @@ Keep the connecting wires to the TF Card reader short.
 
 **Power sharing:** If you are designing a setup with an LCD and external TF card
 reader and only one 3V3 header pin is available, after using the first for the
-GNSS receiver, then you can used a connecting wire from the remaining 3v3 header
+GNSS receiver, then you can use a connecting wire from the remaining 3v3 header
 pin that splits and goes to the power in for both the LCD and TF card reader.
 
 ### Wiring for both the ESP32-P4-ETH Series and ESP32-S31 Function CoreBoard 1
@@ -290,7 +290,7 @@ mkdir c:\temp\ESP32TimeServerProject
 ```
 
 ```cmd
-cd \temp\ESP32TimeserverProject
+cd \temp\ESP32TimeServerProject
 ```
 
 ```cmd
@@ -339,7 +339,7 @@ python -m esptool -p COMx chip-id
 
 Replace `COMx` with the actual port. Select the model first; an S31 revision
 number must not be interpreted as a P4 revision. For ESP32-P4, choose the
-matching profile:v
+matching profile:
 
 | Chip revision                  | Profile  | Build directory |
 | ------------------------------ | -------- | --------------- |
@@ -452,7 +452,8 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, click [here](#top) to be brought to the top of this page where you can give it a star!
+To help boost its visibility and show your support, click [here](#top) to be
+brought to the top of this page where you can give it a star!
 
 Here's another way as well ...
 
