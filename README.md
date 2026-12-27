@@ -33,12 +33,12 @@ Multicast** as well.
 - IPv4, IPv6, dual stack, a DHCP-assigned or static IP address, and a default or
   customized MAC address are all supported
 - Viewing of [Live Action operations](./misc/screenshot_live_action.jpg) and
-  [Settings updates](./misc/screenshot_settings.jpg) are provide through a local
-  web user interface
+  [Settings updates](./misc/screenshot_settings.jpg) are provided through a
+  local web user interface
 - **MQTT reporting** is provided along with the queuing of messages when the
   broker is down
-- **Home Assistant** [integration instructions](./HomeAssistant/README.md) also
-  available
+- **Home Assistant** [integration instructions](./HomeAssistant/README.md) are
+  also available
 - Firmware updates may be managed over your network so the hardware can be
   deployed in hard to get at places and updated remotely
 - It has been fully tested on **Espressif's ESP32-S31 Function CoreBoard-1**
@@ -65,7 +65,7 @@ Multicast** as well.
   as MIT. The source for this project is written in C++ on ESP-IDF using
   FreeRTOS tasks (with no Arduino dependencies) and fully included in this
   repository
-- **3D-printable files** for a variety of cases configurations also included in
+- **3D-printable files** for a variety of case configurations also included in
   this repository and/or linked to at
   [printables.com](https://www.printables.com/@RobLatour_54648/models)
 
@@ -82,13 +82,13 @@ Multicast** as well.
 | 1   | **GNSS antenna with SMA connector:** Recommended [SparkFun GPS/GNSS Magnetic Mount Antenna - 3m (SMA)](https://www.sparkfun.com/products/14986?affiliate_code=dW1O7LlPwh&referring_service=link). Alternatively the GT-U16 with an L1/L5 antenna offers superior reception; the [3M SMA W70C](https://s.click.aliexpress.com/e/_c4C3ftJb) L1/L2/L5 antenna and [IPEX to SMA adapter](https://s.click.aliexpress.com/e/_c31hthKJ) provides very good results, and the antenna bundled with the GT-U16 (or sold separately) provides good results.                                                                                                                                                                                 |
 | 1   | _(Optional)_ **Ground plain:** Use a piece of metal (galvanized steel / mild steel / stainless steel / aluminum / copper / brass) (minimum size: 10cm x 10cm / 4" x 4") (a small upside-down baking tray works fine) under the antenna for improved reception.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 1   | _(Optional)_ **RGB LED:** Recommended WS2812 ([AliExpress](https://s.click.aliexpress.com/e/_c3rjPVub)) with a 470&Omega; resistor and optional lens cap ([AliExpress](https://www.aliexpress.com/item/1005003854908953.html)) or the KY-016 ([AliExpress](https://s.click.aliexpress.com/e/_c3Jceyex))                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 1   | _(Optional)_ **2x20 or 4×20 3.3v LCD display with I²C adapter board** ([BuyDisplay.com](https://www.buydisplay.com/character-display/arduino-character-display)) - if ordering from buydisplay.com ensure to select 3.3v as the power supply type and the I²C adapter board option. Pick any available colour, but be sure its a 2 or 4 line 20 character model (don't get a 2 or 4 line 16 character model by mistake).                                                                                                                                                                                                                                                                                                         |
+| 1   | _(Optional)_ **2x20 or 4×20 3.3v LCD display with I²C adapter board** ([BuyDisplay.com](https://www.buydisplay.com/character-display/arduino-character-display)) - if ordering from buydisplay.com ensure to select 3.3v as the power-supply type and the I²C adapter board option. Pick any available colour, but be sure it's a 2 or 4 line 20 character model (don't get a 2 or 4 line 16 character model by mistake).                                                                                                                                                                                                                                                                                                        |
 | 1   | _(Optional)_ **Momentary push button** for displaying up time and triggering a reset ([AliExpress](https://s.click.aliexpress.com/e/_c4UbVuTN))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 1   | _(Optional)_ **Toggle switch** for enabling/disabling the web interface ([AliExpress](https://s.click.aliexpress.com/e/_c3ZLbxbb))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 1   | _(Optional)_ **TF Card Reader** (only needed for the ESP32-S31 Functional Coreboard-1; the WaveShare ESP32-P4-ETH series boards have a built in TF Card Reader) ([AliExpress](https://s.click.aliexpress.com/e/_c34w6E9D))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 1   | _(Optional)_ **TF Card**, formatted as FAT32, if you're using MQTT and want a larger queue, kept through power loss, should broker communications be down                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 1   | _(Optional)_ **USB C extension cable (with right angle end)** ([AliExpress](https://s.click.aliexpress.com/e/_c3C5c6Kx)) + two M3\*8 for some 3D printed cases                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| —   | A PoE-capable switch, PoE injector, **or** USB-C power supply and USB-C cable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| —   | A PoE-capable switch, PoE injector, **or** USB-C power-supply and USB-C cable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | —   | Miscellaneous: Ethernet cable, [female Dupont connection wires](https://s.click.aliexpress.com/e/_c3UwFX2R), small 4" .1" zip ties, solder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 > ⚠️ **WARNING — Do NOT power the ESP32-P4-POE-ETH or the ESP32-P4-WIFI6-POE-ETH
@@ -104,8 +104,8 @@ Multicast** as well.
 
 _(Optional)_ To cut down on wiring a PCB can be used. One designed to work
 within this project's 3D printed enclosure is available in the [`PCB`](./PCB)
-folder. If your interested, please review the [Readme.md](./PCB/Readme.md) file
-in that folder for more information.
+folder. If you're interested, please review the [Readme.md](./PCB/Readme.md)
+file in that folder for more information.
 
 ## 3D Printed Case
 
@@ -221,7 +221,7 @@ pin that splits and goes to the power in for both the LCD and TF card reader.
 
 6. **Pro Tip:** (Optionally) Adding a capacitor between the GNSS module's 3.3v
    and GND power pins, placed as close as possible to those pins, can improve
-   GNSS power supply stability. Use a 100nf (aka 0.1μf, aka 104) ceramic
+   GNSS power-supply stability. Use a 100nf (aka 0.1μf, aka 104) ceramic
    capacitor, rated at least 50v, such as
    [this one](https://www.aliexpress.com/item/1005004469852680.html).
 
