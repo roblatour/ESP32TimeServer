@@ -452,7 +452,7 @@ file for details.
 
 ## Like This Project?
 
-To help boost its visibility and show your support, you can click [here](#top) to be brought to the top of this page where you can give it a star!
+To help boost its visibility and show your support, click [here](#top) to be brought to the top of this page where you can give it a star!
 
 Here's another way as well ...
 
