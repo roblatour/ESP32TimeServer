@@ -1,7 +1,7 @@
 # ESP32 Time Server MQTT JSON Reporting
 
 The ESP32 Time Server's settings file ( `main/ESP32TimeServerSettings.h` ) is
-use to enable and configure MQTT reporting.
+used to enable and configure MQTT reporting.
 
 When MQTT is enabled a JSON message will be published to `<MQTT_TOPIC>/report`
 every `MQTT_Reporting_Period` seconds. Other configuration settings determine
@@ -123,23 +123,23 @@ created.
 - **`time`**: Local device time in ISO 8601 basic-offset format
   (`YYYY-MM-DDTHH:MM:SS±HHMM`).
 - **`uptime`**: Seconds since the ESP32 Time Server booted.
-- **`ethernet_up`**: If the ethernet link is currently connected.
+- **`ethernet_up`**: If the Ethernet link is currently connected.
 
-  Note: If the Ethernet isn't currently connected this message may be queued for
-  later publication depending on the MQTT QOS setting.
+  Note: If the Ethernet isn't currently connected, this message may be queued 
+  for later publication depending on the MQTT QOS setting.
 
 - **`pps_active`**: If the PPS-based time discipline is currently working as
   expected.
 - **`gnss_synchronized`**: An indicator reporting if the GNSS receiver is
   synchronized.
-- **`gnss_synchronized_indicators`** a series of indicators to help identify
+- **`gnss_synchronized_indicators`** is a series of indicators to help identify
   issues should the gnss receiver become unsynchronized.
 
   Note: While the `gnss_synchronized_indicators` are shown in the example above,
   in practice they will only be present when `gnss_synchronized` is `false`.
 
 - **`pps_disciplined`**: An indicator reporting if the PPS is disciplined.
-- **`pps_disciplined_indicators`** a series of indicators to help identify
+- **`pps_disciplined_indicators`** is a series of indicators to help identify
   issues should the PPS become undisciplined.
 
   Note: While the `pps_disciplined_indicators` are shown in the example above,
@@ -169,7 +169,7 @@ Counters in this object are reset after they are included in a report.
   reporting period.
 - **`load_shedding`**: If the server is being overwhelmed with NTP requests (in
   the magnitude of several thousand per second) it may need to actively ignore
-  some of them, if this happened this value will be true, otherwise it will be
+  some of them, if this happened, this value will be true, otherwise it will be
   false.
 - **`telemetry_dropped`**: Number of valid NTP requests whose optional MQTT
   client telemetry event could not be queued, usually because the event queue
@@ -318,7 +318,7 @@ Included when `mqttHistoricalReportingEnabled` is `true` (Enabled).
 
 under `gnss_receiver_last`:
 
-- **`synchronized_and_disciplined`**: Local timestamp of the when the receiver
+- **`synchronized_and_disciplined`**: Local timestamp of when the receiver
   was both synchronized and disciplined.
 - **`gnss_unsynchronized`**: Local timestamp of when the GNSS last became
   unsynchronized.
@@ -326,13 +326,13 @@ under `gnss_receiver_last`:
   undisciplined.
 
 Historical timestamps use the same format as `current - time` (above). A
-timestamp is published as an empty string when no corresponding event time is
-available.
+timestamp is published as an empty string when no corresponding event time 
+is available.
 
 ### `Symmetric key authentication details`
 
 When both ntpAuthenticationEnabled **and**
-mqttDistinguishAuthenticatedReportingEnabled are enabled then use:
+mqttDistinguishAuthenticatedReportingEnabled are enabled, use:
 
 ```json
  "ntp": {
