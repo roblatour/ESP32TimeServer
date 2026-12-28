@@ -16,7 +16,7 @@ Policy and source data checked on **23 October 2026**.
   leap seconds.
 - The [IANA leap-second list][iana] is a machine-readable, public-domain
   publication derived from IERS announcements. The copy checked for this
-  implementation has update timestamp `3992312697` and expiration timestamp
+  implementation has update an timestamp `3992312697` and expiration timestamp
   `4023129600`, both in NTP seconds since 1900. It expires on **28 June 2027**.
   Its last offset change is **1 January 2017**, establishing **TAI minus UTC =
   37 seconds**, and it lists no later change.
@@ -38,8 +38,8 @@ The implementation is in [leap_seconds.h](../main/custom/leap_seconds.h) and
    NAV-PVT UTC label and coherent GPS time of week.
 2. If a poll is unavailable or incomplete, retain compatible validated GNSS
    information for up to 300 seconds.
-3. Otherwise use the embedded IANA-derived policy for its supported UTC range.
-   It records the 37-second offset from 1 January 2017 and no pending change.
+3. Otherwise, use the embedded IANA-derived policy for its supported UTC range.
+   It records the 37-second offset from 1 January 2017 and no pending changes.
    Its bulletin validity is bounded by the published 28 June 2027 expiration,
    not by the 300-second GNSS-message cache limit.
 4. Do not silently discard a known pending event or a changed receiver offset
@@ -101,7 +101,7 @@ All supported rows require receiver-provided UTC and PPS.
   contradiction is not treated as ordinary missing metadata.
 - Recent valid GNSS and PPS, model validity, and protocol-specific readiness
   remain necessary. An offset policy is not a replacement for a working clock.
-- Without PPS there is no new qualified startup service. After PPS loss, NTP
+- Without PPS, there is no new qualified startup service. After PPS loss, NTP
   retains only its learned-rate holdover, for at most `ntpHoldoverDurationUs`
   (default 180 seconds) after holdover begins, with increasing
   dispersion. PTP L2 and PTP L3 UDP Multicast continue on the learned PHC 
