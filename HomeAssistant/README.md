@@ -2,7 +2,7 @@
 
 This guide covers how to integrate the ESP32 Time Server with Home Assistant and
 display a status dashboard card. It is **not** an exhaustive write-up; it is
-intended to get things up and running within an already existing Home Assistant
+intended to get things up and running within an existing Home Assistant
 implementation.
 
 The steps covered are:
@@ -15,7 +15,7 @@ The steps covered are:
 
 When complete, your dashboard will include a card like this:
 
-![ESP32 Time Server Dashboard Card](./DashboardEnityCard.jpg)
+![ESP32 Time Server Dashboard Card](./DashboardEntityCard.jpg)
 
 ---
 
@@ -51,15 +51,15 @@ The PTP sensors below combine
 [Layer 2 and multicast UDP PTP](../misc/PTP_transports.md). They require
 firmware with both MQTT reporting and at least one PTP service enabled. Host
 checks validate generated reports; physical broker delivery and on-device
-synchronization remain pending validation. They count distinct recently active
+synchronization remain pending validation. They count distinct, recently active
 E2E requesters observed through accepted `Delay_Req`, not selected/servo-locked
 followers or passive multicast listeners. Identities use transport, domain,
 `clockIdentity`, and `portNumber`; defaults are 32 identities per enabled
 transport and 30 seconds of inactivity. The same requester over IPv4 and IPv6
 counts twice; its source MAC is listed once. A full table ignores new
-identities; `this_period.ptp.follower_overflow_drops` reports undercount risk.
-See the [JSON contract](../misc/esp32timeserver_json_doc.md) for lifecycle,
-extrema, and frozen queued-report semantics.
+identities; `this_period.ptp.follower_overflow_drops` reports an undercount
+risk. See the [JSON contract](../misc/esp32timeserver_json_doc.md) for 
+lifecycle, extrema, and frozen queued-report semantics.
 
 NTP client details now live at `this_period.ntp.clients` and
 `this_period.ntp.clients_overflown`; update existing templates that used
@@ -1102,7 +1102,7 @@ become available once the reload completes.
    the card picker).
 3. Replace any placeholder text in the editor with the YAML below.
 
-![Entities card configuration editor](./DashboardEnityCard_Edit.jpg)
+![Entities card configuration editor](./DashboardEntityCard_Edit.jpg)
 
 ```yaml
 type: entities
