@@ -569,6 +569,33 @@ namespace
         assert(receiver.satellite_snapshot(empty));
         assert(empty.generation == bounded.generation + 1 && empty.count == 0 && !empty.truncated);
 
+        Bytes acquisition = satellites;
+        acquisition[5] = 4;
+        acquisition[23] = static_cast<uint8_t>(-91);
+        set_u16(acquisition, 24, 180);
+        set_u16(acquisition, 36, 361);
+        acquisition.insert(acquisition.begin() + 32, satellites.begin() + 8, satellites.begin() + 20);
+        acquisition[34] = 10;
+        queue(frame(1, 0x35, acquisition));
+        queue(frame(1, 7, pvt_payload()));
+        assert(receiver.next_pvt(solution, 100) == gnss::Status::ok);
+        gnss::SatelliteSnapshot normalized{};
+        assert(receiver.satellite_snapshot(normalized));
+        assert(normalized.generation == empty.generation + 1 && normalized.count == snapshot.count);
+        assert(normalized.satellites[0].satellite_id == 5 && normalized.satellites[0].cno_dbhz == 41);
+        assert(normalized.satellites[1].satellite_id == 12 && normalized.satellites[1].elevation_deg == INT8_MAX);
+        assert(normalized.satellites[1].azimuth_deg == INT16_MAX);
+        assert(normalized.satellites[2].satellite_id == 133 && normalized.satellites[2].elevation_deg == 15);
+        assert(normalized.satellites[2].azimuth_deg == INT16_MAX);
+
+        queue(frame(1, 7, pvt_payload()));
+        queue(frame(1, 0x35, satellites));
+        assert(receiver.discard_pending_pvt() == gnss::Status::ok);
+        assert(receiver.next_pvt(solution, 5) == gnss::Status::timeout);
+        gnss::SatelliteSnapshot drained{};
+        assert(receiver.satellite_snapshot(drained));
+        assert(drained.generation == normalized.generation + 1 && drained.count == snapshot.count);
+
         for (const bool preserve_gsv : {false, true})
         {
             reset_fixture();

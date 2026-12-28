@@ -9,6 +9,7 @@
 
 #include "gnss_receiver.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 
@@ -209,7 +210,7 @@ namespace gnss
 
     void Receiver::accept_satellites()
     {
-        if (skip_satellite_frame_ || pvt_pending_ || frame_.length < NAV_SAT_HEADER_SIZE || frame_.payload[4] != 1 ||
+        if (frame_.length < NAV_SAT_HEADER_SIZE || frame_.payload[4] != 1 ||
             frame_.payload[6] != 0 || frame_.payload[7] != 0)
             return;
 
@@ -222,26 +223,30 @@ namespace gnss
         const uint8_t *record = frame_.payload + NAV_SAT_HEADER_SIZE;
         for (uint8_t i = 0; i < count && i < MAX_NAV_SAT_RECORDS; ++i, record += NAV_SAT_RECORD_SIZE)
         {
-            SatelliteRecord satellite{};
-            satellite.constellation = record[0];
-            satellite.satellite_id = record[1];
-            satellite.cno_dbhz = record[2];
-            satellite.elevation_deg = get_i8(record[3]);
-            satellite.azimuth_deg = static_cast<int16_t>(get_u16(record + 4));
-            if ((satellite.elevation_deg != INT8_MAX &&
-                 (satellite.elevation_deg < -90 || satellite.elevation_deg > 90)) ||
-                (satellite.azimuth_deg != INT16_MAX &&
-                 (satellite.azimuth_deg < 0 || satellite.azimuth_deg > 360)))
-                return;
+            const uint8_t constellation = record[0];
+            const uint8_t satellite_id = record[1];
+            const bool duplicate = std::any_of(parsed.satellites, parsed.satellites + parsed.count,
+                                               [constellation, satellite_id](const SatelliteRecord &existing)
+                                               {
+                                                   return existing.constellation == constellation &&
+                                                          existing.satellite_id == satellite_id;
+                                               });
+            if (duplicate)
+                continue;
 
-            for (uint8_t previous = 0; previous < parsed.count; ++previous)
+            SatelliteRecord &satellite = parsed.satellites[parsed.count++];
+            satellite.constellation = constellation;
+            satellite.satellite_id = satellite_id;
+            satellite.cno_dbhz = record[2];
+            const int8_t elevation = get_i8(record[3]);
+            // UBX also declares azimuth unknown when elevation is out of range.
+            if (elevation >= -90 && elevation <= 90)
             {
-                const auto &existing = parsed.satellites[previous];
-                if (existing.constellation == satellite.constellation &&
-                    existing.satellite_id == satellite.satellite_id)
-                    return;
+                satellite.elevation_deg = elevation;
+                const uint16_t azimuth = get_u16(record + 4);
+                if (azimuth <= 360)
+                    satellite.azimuth_deg = static_cast<int16_t>(azimuth);
             }
-            parsed.satellites[parsed.count++] = satellite;
         }
 
         parsed.generation = satellite_generation_ + 1;
@@ -288,7 +293,6 @@ namespace gnss
             frame_.length |= static_cast<uint16_t>(byte) << 8;
             checksum(byte);
             offset_ = 0;
-            skip_satellite_frame_ = pvt_pending_ && frame_.message_class == CLASS_NAV && frame_.message_id == NAV_SAT;
             if (frame_.length > MAX_PAYLOAD &&
                 (frame_.message_class != CLASS_NAV || frame_.message_id != NAV_SAT ||
                  frame_.length > MAX_NAV_SAT_FRAME_SIZE - 8 ||
@@ -298,7 +302,7 @@ namespace gnss
                 state_ = frame_.length == 0 ? ParseState::checksum_a : ParseState::payload;
             break;
         case ParseState::payload:
-            if (!skip_satellite_frame_ && retain_payload_byte(frame_.message_class, frame_.message_id, offset_))
+            if (retain_payload_byte(frame_.message_class, frame_.message_id, offset_))
                 frame_.payload[offset_] = byte;
             ++offset_;
             checksum(byte);

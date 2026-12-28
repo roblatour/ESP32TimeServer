@@ -155,6 +155,5 @@ namespace gnss
         uint32_t satellite_generation_ = 0;
         bool pvt_pending_ = false;
         bool automatic_pvt_ = false;
-        bool skip_satellite_frame_ = false;
     };
 }

@@ -62,10 +62,11 @@ reports up to 32 satellites at a time, and the page indicates when a report is
 limited. The chart shows the sky above the receiver, from the 0° horizon to
 the 90° zenith. Use the orbit and tilt controls to change the view without
 changing the reported positions. The chart plots only satellites with a valid
-azimuth and elevation at or above the horizon. The legend lists all
-constellations in the table, even if some have no plottable position. When
-satellite details are available, **GNSS satellites** shows the number in the
-table, prefixed with **At least** if the report is limited.
+azimuth and elevation at or above the horizon. Satellites with unknown angles
+remain in the table without hiding the other satellites in the report. The
+legend lists all constellations in the table, even if some have no plottable
+position. When satellite details are available, **GNSS satellites** shows the
+number in the table, prefixed with **At least** if the report is limited.
 
 **Inspect a satellite** initially selects the strongest reported signal.
 Choose another satellite from the list (sorted by constellation name, then
