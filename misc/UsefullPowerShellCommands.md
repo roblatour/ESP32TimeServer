@@ -52,8 +52,8 @@ the running device's OTE password.
 | P4 v3.1 or later               | `v3_1`   | `build_v3_1`    |
 | ESP32-S31 Function CoreBoard 1 | `s31`    | `build_s31`     |
 
-5. The OTE will appear to completed from the command line sooner than 
-will be actually the case (despite the message that says
+5. The OTE will appear to complete from the command line sooner than 
+it is actually the case (despite the message that says
 'restarting in 5 seconds'). If you have an LCD on the ESP32TimeServer you will
 be able to see its progress as it continues the update process, if not the 
 update should complete within the next 30 seconds after which time the
@@ -65,7 +65,7 @@ legacy migration command and IPv6 examples.
 
 ## 2. NTP Test Request (ntpdate) - Linux or Windows (with Meinberg)
 
-Here is a command which may be used for sending a NTP test request on Linux or
+Here is a command which may be used for sending an NTP test request on Linux or
 Windows (with the Meinberg Network Time Protocol Daemon service for Windows
 installed and running):
 
@@ -133,10 +133,10 @@ The first number above is the current time. The second number above is the clock
 offset between the machine issuing the command and the `ESP32TimeServer.local`
 device (in the case above approximately 2/1000's of a second).
 
-## 4. NTP Test Request (sntp) - MacOS
+## 4. NTP Test Request (sntp) - macOS
 
-If you are using MacOS, here is a command which may be used for sending an NTP
-test request (the `sntp` utility is included with MacOS by default):
+If you are using macOS, here is a command which may be used for sending an NTP
+test request (the `sntp` utility is included with macOS by default):
 
 ```cmd
 sntp -d ESP32TimeServer.local
