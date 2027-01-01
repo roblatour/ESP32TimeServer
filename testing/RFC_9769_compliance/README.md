@@ -2,28 +2,31 @@
 
 ## Install Python: (if not already installed)
 
-  Windows:
-  ```cmd
-     winget install --id Python.Python.3.14 -e
-   ```
+Windows:
 
-  Linux:
-     look up the command for your distribution, but for example:
+```cmd
+   winget install --id Python.Python.3.14 -e
+```
 
-   ```bash
-     sudo apt install python3
-   ```
+Linux: look up the command for your distribution, but for example:
+
+```bash
+  sudo apt install python3
+```
 
 ## Run the python script from the command line:
 
 ```cmd
 py rfc9769_test.py --target x.x.x.x
 ```
-( where x.x.x.x is the IP address for your esp32TimeServer, for example 192.168.1.24 )
+
+( where x.x.x.x is the IP address for your esp32TimeServer, for example
+192.168.1.24 )
 
 Additional CLI options include: --timeout, --retries, --verbose
 
-Here is a sample report run with `py rfc9769_test.py --target 192.168.1.24 --verbose`
+Here is a sample report run with
+`py rfc9769_test.py --target 192.168.1.24 --verbose`
 
 ```
 ==============================================================================
@@ -70,7 +73,7 @@ Here is a sample report run with `py rfc9769_test.py --target 192.168.1.24 --ver
 
                 NTP RFC 9769 Protocol Validation Test Complete
 
-                          Copyright Rob Latour, 2026
+                          Copyright Rob Latour, 2027
                                 License: MIT
               Website: https://github.com/roblatour/ESP32TimeServer
 

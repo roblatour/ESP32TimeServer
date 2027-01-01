@@ -12,17 +12,18 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
-#include "gnss_receiver.h"
-#include "gnss_uart.h"
+#include "nvs.h"
 #include "soc/soc_caps.h"
+#include "custom/gnss_receiver.h"
+#include "custom/gnss_uart.h"
+// The NMEA parser and the probe/begin helpers are static functions of these modules.
+#include "custom/gnss/nmea.cpp"
+#include "custom/gnss/gnss_service.cpp"
+#include "custom/ui/status_display.h"
 
-#define debugEnabled 0
-#define MQTT_ENABLED 1
+// Defined next to the static status-display button handler in gnss_uart_status_display_test.cpp.
+bool check_uptime_request_for_test();
 
-static constexpr const char *TAG = "gnss-test";
-static constexpr int TXPin = 16, RXPin = 17;
-static constexpr int upTimeRestartPin = 3;
-static constexpr unsigned long holdUpTimeRestartButtonForThisManySecondsToTriggerAReset = 2;
 static int64_t s_now_us = 0;
 static bool s_driver_installed = false, s_foreign_driver = false;
 static bool s_fail_config = false, s_fail_pin = false, s_fail_install = false;
@@ -34,7 +35,7 @@ static uint32_t s_receiver_baud = 0, s_receiver_max_baud = 0, s_blocked_probe_ba
 static std::vector<uint32_t> s_requested_bauds;
 static bool s_fail_pullup = false, s_fail_floating = false, s_fail_timeout = false, s_fail_fifo = false;
 static unsigned s_installs = 0, s_deletes = 0, s_config_calls = 0, s_log_count = 0;
-static unsigned s_restart_count = 0, s_clear_count = 0, s_satellite_count = 0;
+static unsigned s_restart_count = 0, s_clear_count = 0, s_reported_satellite_count = 0;
 static bool s_button_pressed = false;
 static int s_tx_pin = -1, s_rx_pin = -1;
 static int s_fifo_threshold = 0;
@@ -47,35 +48,31 @@ static std::deque<uint8_t> s_rx;
 static std::deque<std::vector<uint8_t>> s_open_data;
 static std::vector<uint8_t> s_tx;
 static unsigned s_probe_requests = 0;
-static gnss::Receiver s_gnss;
-static gnss::TimeSolution s_gnss_time_solution{};
-static uint32_t s_detected_gnss_baud = 0;
-static bool s_gnss_required_assume_success = false;
-static constexpr size_t lcdColumns = 20;
-struct gnss_identity_t
-{
-    bool valid = false;
-};
-static gnss_identity_t query_gnss_identity() { return {true}; }
-static void display_line(uint8_t, const char *) {}
 
 int64_t esp_timer_get_time() { return s_now_us; }
-void vTaskDelay(uint32_t ticks) { s_now_us += static_cast<int64_t>(ticks) * 1000; }
-static int gpio_get_level(gpio_num_t) { return s_button_pressed ? 0 : 1; }
-static void clear_gnss_nvs_data() { ++s_clear_count; }
-static void controlled_restart(const char *reason)
+void vTaskDelay(TickType_t ticks) { s_now_us += static_cast<int64_t>(ticks) * 1000; }
+int gpio_get_level(gpio_num_t) { return s_button_pressed ? 0 : 1; }
+esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_handle_t *out_handle)
+{
+    assert(std::strcmp(namespace_name, "gnss_state") == 0 && open_mode == NVS_READWRITE);
+    *out_handle = 1;
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t)
+{
+    ++s_clear_count;
+    return ESP_OK;
+}
+void controlled_restart(const char *reason)
 {
     assert(std::strcmp(reason, "manual_restart") == 0);
     ++s_restart_count;
 }
-static void mqtt_note_satellite_count(uint8_t count) { s_satellite_count = count; }
-namespace webui
-{
-    static bool is_enabled() { return true; }
-}
+void mqtt_note_satellite_count(uint8_t count) { s_reported_satellite_count = count; }
+bool webui::is_enabled() { return true; }
 
 const char *esp_err_to_name(esp_err_t) { return "mock error"; }
-void fixture_gnss_log(const char *, const char *, ...) { ++s_log_count; }
+void esp_log_write(esp_log_level_t, const char *, const char *, ...) { ++s_log_count; }
 
 bool uart_is_driver_installed(uart_port_t port)
 {
@@ -112,7 +109,7 @@ esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t mode)
     return ESP_OK;
 }
 
-esp_err_t uart_set_rx_timeout(uart_port_t port, uint8_t timeout)
+esp_err_t uart_set_rx_timeout(uart_port_t port, const uint8_t timeout)
 {
     assert(port == UART_NUM_1 && s_driver_installed);
     if (s_fail_timeout)
@@ -131,7 +128,7 @@ esp_err_t uart_set_rx_full_threshold(uart_port_t port, int threshold)
 }
 
 esp_err_t uart_driver_install(uart_port_t port, int rx_size, int tx_size,
-                              int queue_size, void *queue, int flags)
+                              int queue_size, QueueHandle_t *queue, int flags)
 {
     assert(port == UART_NUM_1 && rx_size >= static_cast<int>(gnss::Receiver::MAX_NAV_SAT_FRAME_SIZE) && tx_size == 0);
     assert(queue_size == 0 && queue == nullptr && flags == 0 && !s_driver_installed);
@@ -242,8 +239,6 @@ esp_err_t uart_wait_tx_done(uart_port_t port, TickType_t timeout)
     s_last_flush_timeout = timeout;
     return s_fail_flush ? ESP_FAIL : ESP_OK;
 }
-
-#include "gnss_app_under_test.h"
 
 static void queue_rx(const std::string &text)
 {
@@ -466,7 +461,7 @@ static void test_application_paths()
                              [](const nmea_gsv_group_t &group)
                              { return group.published; });
     };
-    assert(s_satellite_count == (ubloxCompliantGnssReceiverEnabled ? 0U : 1U) && published() == 1);
+    assert(s_reported_satellite_count == (ubloxCompliantGnssReceiverEnabled ? 0U : 1U) && published() == 1);
     gnss::SatelliteSnapshot snapshot{};
     assert(s_nmea_satellite_snapshots.read(snapshot) && snapshot.generation != 0 && snapshot.count == 1);
     assert(snapshot.satellites[0].satellite_id == 1 && snapshot.satellites[0].cno_dbhz == 0);
@@ -476,16 +471,16 @@ static void test_application_paths()
     expire_nmea_gsv_groups(received_ms + 10001U);
     assert(published() == 0);
 
-    webuiButtonRestartHoldSeconds.store(holdUpTimeRestartButtonForThisManySecondsToTriggerAReset, std::memory_order_release);
+    webuiButtonRestartHoldSeconds.store(2, std::memory_order_release);
     s_now_us = (static_cast<int64_t>(UINT32_MAX) - 1000) * 1000;
     s_button_pressed = true;
-    assert(check_uptime_request());
+    assert(check_uptime_request_for_test());
     s_now_us += 1989000;
-    assert(check_uptime_request() && s_restart_count == 0);
+    assert(check_uptime_request_for_test() && s_restart_count == 0);
     s_now_us += 1000;
-    assert(check_uptime_request() && s_restart_count == 1 && s_clear_count == 1);
+    assert(check_uptime_request_for_test() && s_restart_count == 1 && s_clear_count == 1);
     s_button_pressed = false;
-    assert(!check_uptime_request());
+    assert(!check_uptime_request_for_test());
     s_now_us = (static_cast<int64_t>(UINT32_MAX) + 1) * 1000 + 123456;
     assert(uptime_ms() == 123);
     std::puts("PASS: native application probe, NMEA fallback, transport errors and wraparound deadlines");

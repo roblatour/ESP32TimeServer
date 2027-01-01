@@ -1,6 +1,8 @@
 // ESP32 Time Server
-// Copyright Rob Latour, 2026
+// Copyright Rob Latour, 2027
 // License: MIT
+// Website: https://github.com/roblatour/ESP32TimeServer
+//
 
 #include "ptp_l2_auth.h"
 #include "ESP32TimeServerSettings.h"
@@ -15,65 +17,65 @@
 
 namespace
 {
-static const char *TAG = "ptp_l2_auth";
-static constexpr psa_algorithm_t MAC_ALGORITHM = PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), PTP_L2_AUTH_ICV_SIZE);
-struct ptp_l2_auth_key_t
-{
-    uint32_t id;
-    psa_key_id_t handle;
-};
-static ptp_l2_auth_key_t s_keys[PTP_L2_AUTH_MAX_KEYS]{};
-static ptp_l2_auth_key_t s_staged_keys[PTP_L2_AUTH_MAX_KEYS]{};
-static size_t s_key_count = 0;
-static size_t s_staged_count = 0;
-static bool s_initialized = false;
-static bool s_policy_ready = false;
-static bool s_available = false;
-static bool s_crypto_ready = false;
-static bool s_staged_ready = false;
-static std::mutex s_key_mutex;
-
-static uint16_t read_u16(const uint8_t *data)
-{
-    return static_cast<uint16_t>((static_cast<uint16_t>(data[0]) << 8) | data[1]);
-}
-
-static const ptp_l2_auth_key_t *find_key(uint32_t id)
-{
-    for (size_t i = 0; i < s_key_count; ++i)
-        if (s_keys[i].id == id)
-            return &s_keys[i];
-    return nullptr;
-}
-
-static size_t body_size(uint8_t type)
-{
-    switch (type & 0x0f)
+    static const char *TAG = "ptp_l2_auth";
+    static constexpr psa_algorithm_t MAC_ALGORITHM = PSA_ALG_TRUNCATED_MAC(PSA_ALG_HMAC(PSA_ALG_SHA_256), PTP_L2_AUTH_ICV_SIZE);
+    struct ptp_l2_auth_key_t
     {
-    case 0:
-    case 1:
-    case 8:
-        return 44;
-    case 9:
-        return 54;
-    case 11:
-        return 64;
-    default:
-        return 0;
-    }
-}
+        uint32_t id;
+        psa_key_id_t handle;
+    };
+    static ptp_l2_auth_key_t s_keys[PTP_L2_AUTH_MAX_KEYS]{};
+    static ptp_l2_auth_key_t s_staged_keys[PTP_L2_AUTH_MAX_KEYS]{};
+    static size_t s_key_count = 0;
+    static size_t s_staged_count = 0;
+    static bool s_initialized = false;
+    static bool s_policy_ready = false;
+    static bool s_available = false;
+    static bool s_crypto_ready = false;
+    static bool s_staged_ready = false;
+    static std::mutex s_key_mutex;
 
-static void release_keys(ptp_l2_auth_key_t *keys, size_t &count)
-{
-    for (size_t i = 0; i < count; ++i)
+    static uint16_t read_u16(const uint8_t *data)
     {
-        const psa_status_t status = psa_destroy_key(keys[i].handle);
-        if (status != PSA_SUCCESS)
-            ESP_LOGE(TAG, "PTP key cleanup failed: %ld", static_cast<long>(status));
-        keys[i] = {};
+        return static_cast<uint16_t>((static_cast<uint16_t>(data[0]) << 8) | data[1]);
     }
-    count = 0;
-}
+
+    static const ptp_l2_auth_key_t *find_key(uint32_t id)
+    {
+        for (size_t i = 0; i < s_key_count; ++i)
+            if (s_keys[i].id == id)
+                return &s_keys[i];
+        return nullptr;
+    }
+
+    static size_t body_size(uint8_t type)
+    {
+        switch (type & 0x0f)
+        {
+        case 0:
+        case 1:
+        case 8:
+            return 44;
+        case 9:
+            return 54;
+        case 11:
+            return 64;
+        default:
+            return 0;
+        }
+    }
+
+    static void release_keys(ptp_l2_auth_key_t *keys, size_t &count)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            const psa_status_t status = psa_destroy_key(keys[i].handle);
+            if (status != PSA_SUCCESS)
+                ESP_LOGE(TAG, "PTP key cleanup failed: %ld", static_cast<long>(status));
+            keys[i] = {};
+        }
+        count = 0;
+    }
 }
 
 bool ptp_l2_auth_initialize()

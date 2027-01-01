@@ -8,6 +8,39 @@ set(MAIN_SOURCES
         "custom/ntp_cache.c"
         "custom/ntp_auth.cpp"
         "custom/ptp_l2_auth.cpp"
+        "custom/core/time_base.cpp"
+        "custom/core/sync_state.cpp"
+        "custom/core/system.cpp"
+        "custom/core/board.cpp"
+        "custom/timing/clock_model.cpp"
+        "custom/timing/pps_capture.cpp"
+        "custom/timing/pps_discipline.cpp"
+        "custom/net/network_addresses.cpp"
+        "custom/net/ethernet.cpp"
+        "custom/net/ethernet_recovery.cpp"
+        "custom/ntp/ntp_engine.cpp"
+        "custom/ntp/ntp_socket_server.cpp"
+        "custom/ptp/ptp_common.cpp"
+        "custom/ptp/ptp_clock.cpp"
+        "custom/ptp/ptp_servo.cpp"
+        "custom/ptp/ptp_latency_calibration.cpp"
+        "custom/ptp/ptp_l2_service.cpp"
+        "custom/ptp/ptp_l3_udp_service.cpp"
+        "custom/gnss/gnss_service.cpp"
+        "custom/gnss/gnss_nvs.cpp"
+        "custom/gnss/nmea.cpp"
+        "custom/gnss/gnss_startup.cpp"
+        "custom/gnss/gnss_time_sync.cpp"
+        "custom/mqtt/mqtt_service.cpp"
+        "custom/mqtt/mqtt_storage.cpp"
+        "custom/mqtt/mqtt_report.cpp"
+        "custom/ui/lcd.cpp"
+        "custom/ui/status_display.cpp"
+        "custom/app/startup.cpp"
+        "custom/app/ote_service.cpp"
+        "custom/app/health.cpp"
+        "custom/app/runtime_config.cpp"
+        "custom/app/webui_bridge.cpp"
 )
 
 set(MAIN_REQUIRES
@@ -34,7 +67,10 @@ set(MAIN_REQUIRES
         mqtt
 )
 
-list(APPEND MAIN_SOURCES "custom/webui/webui.cpp" "custom/webui/identity.cpp")
+list(APPEND MAIN_SOURCES "custom/webui/webui.cpp" "custom/webui/identity.cpp"
+    "custom/webui/state.cpp" "custom/webui/validation.cpp" "custom/webui/auth.cpp" "custom/webui/storage.cpp"
+    "custom/webui/http.cpp" "custom/webui/certificate.cpp" "custom/webui/settings_response.cpp"
+    "custom/webui/settings_update.cpp" "custom/webui/live.cpp" "custom/webui/server.cpp" "custom/webui/serial_console.cpp")
 set(MAIN_ASSETS "custom/webui/index.html" "custom/webui/style.css" "custom/webui/app.js"
     "custom/webui/favicon.svg"
     "${CMAKE_CURRENT_LIST_DIR}/../misc/WebUI.md")
@@ -75,7 +111,7 @@ execute_process(
 target_compile_definitions(${COMPONENT_TARGET} PRIVATE
     APP_PROJECT_NAME="${CMAKE_PROJECT_NAME}"
     APP_VERSION="${PROJECT_VER}"
-    APP_COPYRIGHT="Copyright Rob Latour, 2026"
+    APP_COPYRIGHT="Copyright Rob Latour, 2027"
     APP_LICENSE="MIT"
     APP_HOMEPAGE="https://github.com/roblatour/ESP32TimeServer"
     APP_BUILD_DATE="${BUILD_DATE}"

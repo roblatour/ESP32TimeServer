@@ -1,5 +1,5 @@
 // ESP32 Time Server
-// Copyright Rob Latour, 2026
+// Copyright Rob Latour, 2027
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
 //
@@ -11,7 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-    static const char *TAG = "main_cpp";
+static const char *TAG = "main_cpp";
 
 static size_t Highest_Ethernet_Transport_Recovery_Task_Stack_Size = 0;
 static size_t Highest_GNSS_Recovery_Task_Stack_Size = 0;

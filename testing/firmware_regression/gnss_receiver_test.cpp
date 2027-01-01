@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -9,10 +10,29 @@
 #include <utility>
 #include <vector>
 
-#include "gnss_receiver.h"
-#include "gnss_uart.h"
+#include "custom/gnss_receiver.h"
+#include "custom/gnss_uart.h"
+// The stationary-mode step after the first synchronisation is a static function of this module.
+#include "custom/gnss/gnss_time_sync.cpp"
 
 static_assert(sizeof(gnss::Receiver) <= 1232, "GNSS parser state must remain bounded");
+
+gnss::Receiver s_gnss;
+static std::vector<std::string> info_logs, warning_logs;
+
+void esp_log_write(esp_log_level_t level, const char *, const char *format, ...)
+{
+    assert(level == ESP_LOG_INFO || level == ESP_LOG_WARN);
+    char message[192];
+    va_list args;
+    va_start(args, format);
+    const int length = std::vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    assert(length >= 0 && static_cast<size_t>(length) < sizeof(message));
+    (level == ESP_LOG_WARN ? warning_logs : info_logs).emplace_back(message);
+}
+
+void enable_webui_satellite_diagnostics() {}
 
 namespace
 {
@@ -44,20 +64,6 @@ namespace
     Bytes unique_payload = {2, 0, 0, 0, 0x01, 0xab, 0x23, 0xcd, 0x45, 0xef};
     Bytes module_payload;
     Bytes leap_payload(24, 0);
-
-    const char *TAG = "gnss-test";
-    std::vector<std::string> info_logs, warning_logs;
-
-    template <typename... Args>
-    void record_log(bool warning, const char *, const char *format, Args... args)
-    {
-        char message[192];
-        const int length = std::snprintf(message, sizeof(message), format, args...);
-        assert(length >= 0 && static_cast<size_t>(length) < sizeof(message));
-        (warning ? warning_logs : info_logs).emplace_back(message);
-    }
-#define ESP_LOGI(...) record_log(false, __VA_ARGS__)
-#define ESP_LOGW(...) record_log(true, __VA_ARGS__)
 
     uint32_t read_u32(const uint8_t *bytes)
     {
@@ -254,16 +260,15 @@ namespace
         return Bytes(command.begin() + 6, command.end() - 2);
     }
 
-    void configure_stationary_mode(gnss::Receiver &s_gnss, bool &first_sync)
+    void configure_stationary_mode(gnss::Receiver &, bool &first_sync)
     {
-        (void)s_gnss;
-#include "stationary_mode_under_test.h"
+        configure_stationary_mode_after_first_sync(first_sync);
     }
 
     void test_stationary_application()
     {
         reset_fixture();
-        gnss::Receiver receiver;
+        gnss::Receiver &receiver = s_gnss;
         bool first_sync = false;
         configure_stationary_mode(receiver, first_sync);
         assert(commands.empty() && !first_sync);

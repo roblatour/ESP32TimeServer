@@ -1,15 +1,104 @@
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-#include "auth_settings.h"
+#include <span>
+#include "ESP32TimeServerSettings.h"
 #include "auth_vectors.h"
 #include "auth_crypto_fixture.h"
-#include "esp_log.h"
-#include "ntp_auth.h"
-#include "ptp_l2_auth.h"
-#include "ptp_l2_protocol.h"
-#include "webui_key_settings_stub.h"
+#include "custom/ntp_auth.h"
+#include "custom/ptp_l2_auth.h"
+#include "custom/ptp_l2_protocol.h"
+#include "custom/webui/key_settings.h"
+#include "auth_case.h" // Generated per case by specs/ptp.js.
+
+#ifndef TEST_INVALID_PTP_KEYS
+#define TEST_INVALID_PTP_KEYS 0
+#endif
+#ifndef TEST_EMPTY_PTP_KEYS
+#define TEST_EMPTY_PTP_KEYS 0
+#endif
+#ifndef TEST_PTP_INIT_FAILURE
+#define TEST_PTP_INIT_FAILURE 0
+#endif
+#ifndef TEST_PTP_IMPORT_FAILURE
+#define TEST_PTP_IMPORT_FAILURE 0
+#endif
+
+// With no saved WebUI keys, the effective keys are the key tables selected by this test variant.
+static constexpr symmetric_key_t test_ntp_keys[] = {{1, "abcdefghijklmnopqrstuvwxyz123456"}};
+static constexpr symmetric_key_t test_ptp_keys[] = {
+#if TEST_INVALID_PTP_KEYS == 1
+    {1, ""},
+#elif TEST_INVALID_PTP_KEYS == 2
+    {1, "abcdefghijklmnopqrstuvwxyz123456"}, {1, "123456abcdefghijklmnopqrstuvwxyz"},
+#elif TEST_INVALID_PTP_KEYS == 3
+    {2, "abcdefghijklmnopqrstuvwxyz123456"},
+#elif TEST_INVALID_PTP_KEYS == 4
+    {0, "abcdefghijklmnopqrstuvwxyz123456"},
+#elif TEST_INVALID_PTP_KEYS == 5
+    {1, "abcdefghijklmnopqrstuvwxyz12345!"},
+#elif TEST_INVALID_PTP_KEYS == 6
+    {1, "abcdefghijklmnopqrstuvwxyz123456"}, {2, "123456abcdefghijklmnopqrstuvwxyz"},
+    {3, "abcdefghijklmnopqrstuvwxyz123456"}, {4, "abcdefghijklmnopqrstuvwxyz123456"},
+    {5, "abcdefghijklmnopqrstuvwxyz123456"},
+#elif TEST_INVALID_PTP_KEYS == 7
+    {1, "abcdefghijklmnopqrstuvwxyz12345"},
+#elif TEST_INVALID_PTP_KEYS == 8
+    {1, {'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a',
+         'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a'}},
+#elif TEST_INVALID_PTP_KEYS == 9
+    {1, "abcdefghijklmnopqrstuvwxyz12345\x80"},
+#else
+    {1, "abcdefghijklmnopqrstuvwxyz123456"}, {2, "123456abcdefghijklmnopqrstuvwxyz"},
+#endif
+};
+static constexpr size_t test_ptp_key_count = TEST_EMPTY_PTP_KEYS ? 0 : std::size(test_ptp_keys);
+
+static webui::KeyRing key_ring(std::span<const symmetric_key_t> keys)
+{
+    webui::KeyRing ring{};
+    for (const auto &key : keys.first(std::min(keys.size(), ring.keys.size())))
+        ring.keys[ring.count++] = key;
+    return ring;
+}
+
+namespace webui
+{
+const KeySettings &effective_keys()
+{
+    static const KeySettings keys{key_ring(test_ntp_keys),
+                                  key_ring({test_ptp_keys, test_ptp_key_count}), 1};
+    return keys;
+}
+// Stand-in for the live WebUI active-key value; tests store a new ID to rotate signing.
+std::atomic<uint32_t> host_ptp_active_key{1};
+uint32_t effective_ptp_active_key() { return host_ptp_active_key.load(); }
+void publish_ptp_active_key(uint32_t id) { host_ptp_active_key.store(id); }
+}
+
+#if TEST_INVALID_PTP_KEYS == 6
+// A KeyRing holds at most four keys; present the oversized table to reach the firmware's key count check.
+namespace webui
+{
+struct OversizedKeySettings
+{
+    struct
+    {
+        std::span<const symmetric_key_t> entries() const { return test_ptp_keys; }
+    } ptp;
+};
+static const OversizedKeySettings &oversized_effective_keys()
+{
+    static const OversizedKeySettings keys{};
+    return keys;
+}
+}
+#define effective_keys oversized_effective_keys
+#include "custom/ptp_l2_auth.cpp"
+#undef effective_keys
+#endif
 
 [[maybe_unused]] static std::array<uint8_t, 128> message(uint8_t type, size_t length)
 {
@@ -29,7 +118,7 @@ int main()
 #if TEST_INVALID_PTP_KEYS || TEST_EMPTY_PTP_KEYS || TEST_PTP_INIT_FAILURE || TEST_PTP_IMPORT_FAILURE
     s_fixture_init_failure = TEST_PTP_INIT_FAILURE != 0;
     s_fixture_import_failure_at = TEST_PTP_IMPORT_FAILURE;
-    const bool ready = TEST_EMPTY_PTP_KEYS && !PTP_L2_AUTHENTICATION_REQUIRED;
+    const bool ready = TEST_EMPTY_PTP_KEYS && !ptpL2AuthenticationRequired;
     assert(ptp_l2_auth_initialize() == ready && !ptp_l2_auth_available());
     const unsigned init_calls = s_fixture_init_calls;
     const unsigned import_calls = s_fixture_import_calls;
@@ -72,7 +161,7 @@ int main()
     assert(!ptp_l2_auth_append(packet.data(), packet.size(), &length) && length == 44);
     packet = message(1, 70);
     packet[44] = 0x80; packet[45] = 9; packet[47] = 22;
-    packet[48] = PTP_L2_AUTHENTICATION_SPP; packet[53] = 1;
+    packet[48] = ptpL2AuthenticationSpp; packet[53] = 1;
     assert(ptp_l2_auth_verify(packet.data(), 70) == ptp_l2_auth_result_t::unavailable);
     packet[48] ^= 1;
     assert(ptp_l2_auth_verify(packet.data(), 70) == ptp_l2_auth_result_t::malformed);
@@ -80,7 +169,7 @@ int main()
 #else
     auto packet = message(1, 44);
     assert(ptp_l2_auth_verify(nullptr, 44) == ptp_l2_auth_result_t::malformed);
-    assert(ptp_l2_auth_verify(packet.data(), 44) == (PTP_L2_AUTHENTICATION_REQUIRED ?
+    assert(ptp_l2_auth_verify(packet.data(), 44) == (ptpL2AuthenticationRequired ?
            ptp_l2_auth_result_t::authentication_required : ptp_l2_auth_result_t::unauthenticated));
     assert(ptp_l2_auth_initialize() && ptp_l2_auth_initialize() && ptp_l2_auth_available());
     assert(s_fixture_init_calls == 1 && s_fixture_import_calls == 2);
@@ -91,7 +180,7 @@ int main()
     assert(ptp_l2_auth_append(packet.data(), packet.size(), &length));
     assert(length == 70 && packet[3] == 70);
     assert(packet[44] == 0x80 && packet[45] == 9 && packet[47] == 22);
-    assert(packet[48] == PTP_L2_AUTHENTICATION_SPP && packet[49] == 0 && packet[53] == 1);
+    assert(packet[48] == ptpL2AuthenticationSpp && packet[49] == 0 && packet[53] == 1);
     assert(std::memcmp(packet.data() + 54, EXPECTED_PTP_ICV, 16) == 0);
     assert(ptp_l2_auth_verify(packet.data(), length) == ptp_l2_auth_result_t::valid);
     for (size_t i = 0; i < length; ++i)
@@ -159,9 +248,9 @@ int main()
     std::array<uint8_t, 72> ntp{};
     ntp[0] = 0x23;
     assert(ntp_auth_verify_request(ntp.data(), 48, 4, nullptr) ==
-           (NTP_AUTHENTICATION_REQUIRED ? ntp_auth_result_t::authentication_required : ntp_auth_result_t::unauthenticated));
+           (ntpAuthenticationRequired ? ntp_auth_result_t::authentication_required : ntp_auth_result_t::unauthenticated));
     assert(ntp_auth_verify_request(ntp.data(), 48, 3, nullptr) ==
-           (NTP_AUTHENTICATION_REQUIRED ? ntp_auth_result_t::authentication_required : ntp_auth_result_t::unauthenticated));
+           (ntpAuthenticationRequired ? ntp_auth_result_t::authentication_required : ntp_auth_result_t::unauthenticated));
     size_t ntp_length = 48;
     assert(ntp_auth_append_response(ntp.data(), ntp.size(), &ntp_length, 1));
     assert(std::memcmp(ntp.data() + 52, EXPECTED_NTP_DIGEST, 20) == 0);
@@ -198,6 +287,6 @@ int main()
         assert(ntp_auth_verify_request(ntp.data(), ntp_length, 4, &key_id) == ntp_auth_result_t::valid && key_id == id);
     }
     std::printf("PASS: independent NTP required=%d / PTP required=%d, HMAC vectors, all message types, key rotation, tampering and bounds\n",
-                NTP_AUTHENTICATION_REQUIRED, PTP_L2_AUTHENTICATION_REQUIRED);
+                ntpAuthenticationRequired ? 1 : 0, ptpL2AuthenticationRequired ? 1 : 0);
 #endif
 }

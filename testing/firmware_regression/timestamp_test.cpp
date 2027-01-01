@@ -5,45 +5,18 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
-#include "freertos/FreeRTOS.h"
-#include "leap_fixture.h"
+#include "custom/ntp/ntp_engine.cpp"
 
-static int64_t esp_timer_get_time() { return 1000000; }
+extern "C" int64_t esp_timer_get_time(void) { return 1000000; }
 
-#define NTP_HW_TX_TIMESTAMPS 1
-using esp_err_t = int;
-using esp_eth_handle_t = void *;
-struct eth_mac_time_t
-{
-    uint32_t seconds;
-    uint32_t nanoseconds;
-};
-static constexpr int ESP_OK = 0, ESP_ERR_NO_MEM = 1, ESP_ERR_INVALID_STATE = 2, ESP_ERR_TIMEOUT = 3;
-static constexpr int CLOCK_PTP_SYSTEM = 42;
-static constexpr uint64_t NTP_EPOCH_OFFSET = 2208988800ULL;
-static constexpr const char *TAG = "test";
-static portMUX_TYPE s_clock_publish_mux = portMUX_INITIALIZER_UNLOCKED;
-static std::atomic<bool> s_ptp_clock_ready{true}, s_ptp_comp_valid{true};
-static std::atomic<int32_t> s_clock_ppb{0};
-static std::atomic<uint32_t> s_ptp_comp_seq{0}, s_ptpmap_seq{0};
-static std::atomic<int64_t> s_ptp_anchor_ns{0}, s_ptp_offset_ns{0};
-static std::atomic<int64_t> s_ptpmap_ref_raw_ns{0}, s_ptpmap_ref_offset_ns{0};
-static std::atomic<int64_t> s_ptpmap_rate_old_mppb{0}, s_ptpmap_rate_new_mppb{0};
-static constexpr int64_t ptpmap_max_age_ns = 3600000000000LL, ptpmap_max_rate_mppb = 500000000LL;
-static std::atomic<uint32_t> s_hw_tx_timestamp_failures{0};
-static std::atomic<bool> s_hw_tx_timestamp_recovery_requested{false};
 static unsigned s_logs = 0, s_hw_transmits = 0, s_plain_transmits = 0;
-template <typename... Args>
-static void test_log(const char *, const char *, Args...) { ++s_logs; }
-#define ESP_LOGI(...) test_log(__VA_ARGS__)
-#define ESP_LOGW(...) test_log(__VA_ARGS__)
-#define ESP_LOGE(...) test_log(__VA_ARGS__)
+void esp_log_write(esp_log_level_t, const char *, const char *, ...) { ++s_logs; }
 
 static eth_mac_time_t s_timestamp{1700000000U, 500000000U};
 static int s_read_error = 0;
 static int64_t s_timestamp_age_ns = 10000;
 static esp_err_t s_transmit_result = ESP_OK;
-static int test_clock_gettime(int clock, timespec *now)
+int clock_gettime(clockid_t clock, timespec *now)
 {
     assert(clock == CLOCK_PTP_SYSTEM);
     const int64_t ns = static_cast<int64_t>(s_timestamp.seconds) * 1000000000LL +
@@ -52,30 +25,45 @@ static int test_clock_gettime(int clock, timespec *now)
     now->tv_nsec = static_cast<long>(ns % 1000000000LL);
     return s_read_error;
 }
-#define clock_gettime test_clock_gettime
-static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, void *ctrl, uint32_t argc, ...)
+esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, void *ctrl, uint32_t argc, ...)
 {
     assert(argc == 2);
     ++s_hw_transmits;
     *static_cast<eth_mac_time_t *>(ctrl) = s_timestamp;
     return s_transmit_result;
 }
-[[maybe_unused]] static esp_err_t esp_eth_transmit(esp_eth_handle_t, uint8_t *, size_t)
+esp_err_t esp_eth_transmit(esp_eth_handle_t, void *, size_t)
 {
     ++s_plain_transmits;
     return ESP_OK;
 }
 
-#include "timestamp_under_test.h"
+#if PTP_FREE_RUNNING
+static void publish_ptp_mapping(int64_t anchor_ns, int64_t offset_ns)
+{
+    ptp_map_publish(anchor_ns, offset_ns, 0, 0);
+}
+static void set_ptp_mapping_sequence(uint32_t sequence) { s_ptpmap_seq = sequence; }
+#else
+static void publish_ptp_mapping(int64_t anchor_ns, int64_t offset_ns) { ptp_comp_publish(anchor_ns, offset_ns); }
+static void set_ptp_mapping_sequence(uint32_t sequence) { s_ptp_comp_seq = sequence; }
+#endif
 
 int main()
 {
-    set_test_leap(esp_timer_get_time());
-    ptp_comp_publish(1700000000000000000LL, 1000);
-    ptp_map_publish(1700000000500000000LL, 1000, 0, 0);
-    int64_t anchor = 0, offset = 0;
-    assert(ptp_comp_read(anchor, offset) && offset == 1000);
+    s_timescale_requalification_required = false;
+    s_ptp_clock_ready = true;
+    s_ptp_comp_valid = true;
+    s_leap_state.publish({true, 37, 0, 0, esp_timer_get_time()});
+    int64_t offset = 0;
+#if PTP_FREE_RUNNING
+    publish_ptp_mapping(1700000000500000000LL, 1000);
     assert(ptp_map_offset_at(1700000000500000000LL, offset) && offset == 1000);
+#else
+    publish_ptp_mapping(1700000000000000000LL, 1000);
+    int64_t anchor = 0;
+    assert(ptp_comp_read(anchor, offset) && offset == 1000);
+#endif
     const uint64_t expected = ntp64_from_unix_ns(1699999963499999000LL);
     assert(ntp64_from_hardware_timestamp(s_timestamp) == expected);
     uint8_t ptp[10]{};
@@ -91,12 +79,10 @@ int main()
     assert(ntp64_from_hardware_timestamp(s_timestamp) == 0);
     assert(!ptp_write_timestamp(ptp, s_timestamp));
     s_ptp_comp_valid = true;
-    s_ptpmap_seq = 1;
-    s_ptp_comp_seq = 1;
+    set_ptp_mapping_sequence(1);
     assert(ntp64_from_hardware_timestamp(s_timestamp) == 0);
     assert(!ptp_write_timestamp(ptp, s_timestamp));
-    s_ptpmap_seq = 2;
-    s_ptp_comp_seq = 2;
+    set_ptp_mapping_sequence(2);
     assert(!timestamp_is_valid(nullptr));
     const eth_mac_time_t empty{};
     assert(!timestamp_is_valid(&empty));
@@ -154,8 +140,7 @@ int main()
         const timescale::LeapSeconds leap{true, 37, change, 1893456000, esp_timer_get_time()};
         s_leap_state.publish(leap);
         const int64_t boundary_ns = leap.event_tai() * 1000000000LL;
-        ptp_comp_publish(boundary_ns - 3000000000LL, 0);
-        ptp_map_publish(boundary_ns - 3000000000LL, 0, 0, 0);
+        publish_ptp_mapping(boundary_ns - 3000000000LL, 0);
         for (const int64_t delta : {-2000000000LL, -1000000000LL, -1LL, 0LL, 1LL, 1000000000LL})
         {
             const int64_t tai_ns = boundary_ns + delta;

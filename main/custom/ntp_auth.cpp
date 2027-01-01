@@ -1,5 +1,5 @@
 // ESP32 Time Server
-// Copyright Rob Latour, 2026
+// Copyright Rob Latour, 2027
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
 //
@@ -181,8 +181,7 @@ void ntp_auth_set_keys(const symmetric_key_t *keys, size_t count)
     std::memset(s_keys, 0, sizeof(s_keys));
     for (size_t i = 0; i < count; ++i)
     {
-        s_keys[i] = {keys[i].key_id, NTP_AUTH_ALGORITHM_SHA256_160,
-                     static_cast<uint8_t>(SYMMETRIC_KEY_LENGTH), NTP_AUTH_KEY_ACTIVE, {}};
+        s_keys[i] = {keys[i].key_id, NTP_AUTH_ALGORITHM_SHA256_160, static_cast<uint8_t>(SYMMETRIC_KEY_LENGTH), NTP_AUTH_KEY_ACTIVE, {}};
         std::memcpy(s_keys[i].key, keys[i].key_value, SYMMETRIC_KEY_LENGTH);
     }
     s_available = s_crypto_ready && count != 0;

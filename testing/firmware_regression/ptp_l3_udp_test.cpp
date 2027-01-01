@@ -2,69 +2,78 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <vector>
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "leap_fixture.h"
-#include "../../main/custom/ptp_l3_udp.h"
-#include "../../main/custom/ptp_followers.h"
+#include "custom/core/sync_state.h"
+#include "custom/core/time_base.h"
+#include "custom/net/ethernet.h"
+#include "custom/net/network_addresses.h"
+#include "custom/ntp/ntp_engine.h"
+#include "custom/ptp/ptp_common.h"
+#include "custom/ptp/ptp_l2_service.h"
+#include "custom/ptp_l3_udp.h"
+#include "custom/timing/clock_model.h"
+#include "custom/webui/webui.h"
+#include "esp_eth.h"
+#include "esp_netif.h"
+#include "lwip/sockets.h"
 
+timescale::LeapState s_leap_state;
+std::atomic<bool> s_timescale_requalification_required{false};
+static void set_test_leap(int64_t now_us)
+{
+    s_leap_state.publish({true, 37, 0, 0, now_us});
+}
 
-using QueueHandle_t = void *;
-using esp_eth_handle_t = void *;
-using esp_err_t = int;
-struct eth_mac_time_t { uint32_t seconds, nanoseconds; };
-static constexpr int ESP_OK = 0, ESP_ERR_INVALID_STATE = 1, pdPASS = 1;
-static constexpr int ETH_CMD_G_MAC_ADDR = 1, CLOCK_PTP_SYSTEM = 123;
-static constexpr size_t PTP_L3_UDP_Service_Task_Stack_Size = 6144;
-static constexpr bool IPV4_ENABLED = true, IPV6_ENABLED = true;
-static const char *TAG = "test";
-static SemaphoreHandle_t s_time_mutex = reinterpret_cast<void *>(1);
-static SemaphoreHandle_t s_hardware_ntp_transmit_mutex = reinterpret_cast<void *>(1);
-static esp_eth_handle_t s_eth_handle = reinterpret_cast<void *>(1);
-static void *s_eth_netif = reinterpret_cast<void *>(1);
+SemaphoreHandle_t s_time_mutex = reinterpret_cast<SemaphoreHandle_t>(1);
+SemaphoreHandle_t s_hardware_ntp_transmit_mutex = reinterpret_cast<SemaphoreHandle_t>(1);
+BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
+esp_eth_handle_t s_eth_handle = reinterpret_cast<esp_eth_handle_t>(1);
+esp_netif_t *s_eth_netif = reinterpret_cast<esp_netif_t *>(1);
+bool IPV4_ENABLED = true, IPV6_ENABLED = true;
 static int64_t s_now_us = 1000000;
-static int64_t esp_timer_get_time() { return s_now_us; }
-static unsigned pdMS_TO_TICKS(unsigned value) { return value; }
-static std::atomic<bool> s_ethernet_connected{true}, s_ptp_clock_ready{true}, s_ethernet_recovery_in_progress{false};
-static std::atomic<bool> s_model_valid{true}, s_model_rate_valid{true}, s_ptp_comp_valid{true};
-static std::atomic<uint32_t> s_ptp_clock_generation{2};
-static std::atomic<uint8_t> s_ptp_service_active{0};
-static std::atomic<bool> s_ptp_l2_worker_ready{false};
-static std::atomic<uint32_t> s_own_ipv4_address_be{0x0100000a};
-static ptp::FollowerTable<96, 100> s_ptp_followers{30000000};
-static portMUX_TYPE s_ptp_followers_mux = portMUX_INITIALIZER_UNLOCKED;
-struct ntp_reply_status_t { uint8_t stratum = 1; bool holdover = false; };
-static ntp_reply_status_t s_status;
+int64_t esp_timer_get_time() { return s_now_us; }
+std::atomic<bool> s_ethernet_connected{true}, s_ethernet_recovery_in_progress{false};
+std::atomic<bool> s_model_valid{true}, s_model_rate_valid{true}, s_ptp_comp_valid{true};
+std::atomic<bool> s_ptp_l2_worker_ready{false};
+std::atomic<uint32_t> s_own_ipv4_address_be{0x0100000a};
+struct test_status_t { uint8_t stratum = 1; bool holdover = false; };
+static test_status_t s_status;
 static constexpr uint8_t domain_under_test = 12;
 static int64_t s_requested_holdover_us = -1;
-static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us)
+ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us, const char **, bool)
 {
     s_requested_holdover_us = holdover_duration_us;
-    return s_status.holdover && holdover_duration_us <= 0 ? ntp_reply_status_t{16, false} : s_status;
+    const test_status_t status = s_status.holdover && holdover_duration_us <= 0 ? test_status_t{16, false} : s_status;
+    ntp_reply_status_t result{};
+    result.stratum = status.stratum;
+    result.holdover = status.holdover;
+    return result;
 }
-static bool timestamp_is_valid(const eth_mac_time_t *value)
+bool timestamp_is_valid(const eth_mac_time_t *value)
 {
     return value != nullptr && value->seconds != 0 && value->nanoseconds < 1000000000;
 }
-static bool ptp_write_timestamp(uint8_t *output, const eth_mac_time_t &value)
+int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &value)
 {
-    if (!timestamp_is_valid(&value))
-        return false;
-    output[5] = static_cast<uint8_t>(value.seconds);
-    output[9] = static_cast<uint8_t>(value.nanoseconds);
-    return true;
+    return static_cast<int64_t>(value.seconds) * 1000000000LL + value.nanoseconds;
 }
 static bool s_bad_tx_timestamp = false, s_tx_failure = false;
 static std::vector<std::vector<uint8_t>> s_frames;
 static void (*s_on_transmit)() = nullptr;
-static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *timestamp, unsigned,
-                                            uint8_t *frame, uint32_t length)
+esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, void *ctrl, uint32_t argc, ...)
 {
+    va_list args;
+    va_start(args, argc);
+    uint8_t *frame = va_arg(args, uint8_t *);
+    const uint32_t length = va_arg(args, uint32_t);
+    va_end(args);
+    auto *timestamp = static_cast<eth_mac_time_t *>(ctrl);
     if (s_tx_failure)
         return ESP_ERR_INVALID_STATE;
     s_frames.emplace_back(frame, frame + length);
@@ -74,36 +83,21 @@ static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *t
         *timestamp = s_bad_tx_timestamp ? eth_mac_time_t{} : eth_mac_time_t{1700000000, 1234};
     return ESP_OK;
 }
-static int test_clock_gettime(int, timespec *value) { *value = {1700000000, 10000}; return 0; }
-#define clock_gettime test_clock_gettime
-#define ESP_LOGE(...) ((void)TAG)
-#define ESP_LOGI(...) ((void)TAG)
-#define TIMING_LOGW(...) ((void)TAG)
-#include "ptp_shared_under_test.h"
+int clock_gettime(clockid_t, timespec *value) { *value = {1700000000, 10000}; return 0; }
 
 // Socket stubs check independent ports, IPv6-only binding and Ethernet-scoped membership.
-static constexpr int AF_INET = 2, AF_INET6 = 10, SOCK_DGRAM = 2, IPPROTO_UDP = 17;
-static constexpr int IPPROTO_IP = 0, IPPROTO_IPV6 = 41;
-static constexpr int IP_ADD_MEMBERSHIP = 1, IPV6_V6ONLY = 2, IPV6_JOIN_GROUP = 3;
-struct sockaddr { uint16_t family; };
-struct sockaddr_in { uint16_t sin_family, sin_port; uint32_t sin_addr = 0; };
-struct sockaddr_in6 { uint16_t sin6_family, sin6_port; uint32_t sin6_scope_id; };
-struct ip_mreq { uint32_t imr_multiaddr, imr_interface; };
-struct ipv6_mreq { uint8_t ipv6mr_multiaddr[16]; unsigned ipv6mr_interface; };
-struct esp_ip6_addr_t { uint32_t addr[4]; };
 static constexpr uint8_t LOCAL_MAC[6] = {2, 1, 2, 3, 4, 5};
 static constexpr uint8_t LOCAL_IP6[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 static unsigned s_socket_calls = 0, s_close_calls = 0, s_joins = 0, s_v6only = 0;
 static int s_fail_option = 0;
-static uint16_t htons(uint16_t value) { return static_cast<uint16_t>((value << 8) | (value >> 8)); }
-static int socket(int family, int, int) { assert(family == AF_INET || family == AF_INET6); return static_cast<int>(++s_socket_calls); }
-static int bind(int, sockaddr *local, size_t)
+int socket(int family, int, int) { assert(family == AF_INET || family == AF_INET6); return static_cast<int>(++s_socket_calls); }
+int bind(int, const sockaddr *local, socklen_t)
 {
-    const auto *v4 = reinterpret_cast<sockaddr_in *>(local);
+    const auto *v4 = reinterpret_cast<const sockaddr_in *>(local);
     assert(htons(v4->sin_port) == 319 || htons(v4->sin_port) == 320);
     return 0;
 }
-static int setsockopt(int, int, int option, const void *value, size_t)
+int setsockopt(int, int, int option, const void *value, socklen_t)
 {
     if (option == s_fail_option)
         return -1;
@@ -120,15 +114,14 @@ static int setsockopt(int, int, int option, const void *value, size_t)
     }
     return 0;
 }
-static int close(int) { ++s_close_calls; return 0; }
-static int esp_netif_get_netif_impl_index(void *) { return 3; }
-static esp_err_t esp_netif_get_ip6_linklocal(void *, esp_ip6_addr_t *address)
+int close(int) { ++s_close_calls; return 0; }
+int esp_netif_get_netif_impl_index(esp_netif_t *) { return 3; }
+esp_err_t esp_netif_get_ip6_linklocal(esp_netif_t *, esp_ip6_addr_t *address)
 {
     memcpy(address->addr, LOCAL_IP6, 16);
     return ESP_OK;
 }
-static esp_err_t esp_eth_ioctl(esp_eth_handle_t, int, uint8_t *mac) { memcpy(mac, LOCAL_MAC, 6); return ESP_OK; }
-struct esp_eth_mac_t { esp_err_t (*add_mac_filter)(esp_eth_mac_t *, uint8_t *); };
+esp_err_t esp_eth_ioctl(esp_eth_handle_t, esp_eth_io_cmd_t, void *mac) { memcpy(mac, LOCAL_MAC, 6); return ESP_OK; }
 static unsigned s_filter_adds = 0;
 static uint8_t s_added_filter[6];
 static esp_err_t s_filter_result = ESP_OK;
@@ -139,17 +132,21 @@ static esp_err_t test_add_mac_filter(esp_eth_mac_t *, uint8_t *mac)
     return s_filter_result;
 }
 static esp_eth_mac_t s_eth_mac{test_add_mac_filter};
-static esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac) { *mac = &s_eth_mac; return ESP_OK; }
-static QueueHandle_t xQueueCreate(unsigned, size_t) { return reinterpret_cast<void *>(1); }
-static void vQueueDelete(QueueHandle_t) {}
-static int xTaskCreatePinnedToCore(void (*)(void *), const char *, size_t, void *, int, void *, int) { return pdPASS; }
-static int xQueueReceive(QueueHandle_t, void *, unsigned);
-static int xQueueSend(QueueHandle_t, const void *, unsigned);
-#include "webui_host_stub.h"
-static constexpr bool calculateStackSizesEnabled = false;
-enum TaskToPinToCore_t { PTP_L3_UDP_Service };
-static void report_current_task_stack_usage(TaskToPinToCore_t) {}
-#include "../../main/custom/ptp_l3_udp_service.h"
+esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac) { *mac = &s_eth_mac; return ESP_OK; }
+QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) { return reinterpret_cast<QueueHandle_t>(1); }
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t, const char *, uint32_t, void *, UBaseType_t, TaskHandle_t *, BaseType_t)
+{
+    return pdPASS;
+}
+namespace webui
+{
+uint32_t stub_service_generations[3]{};
+bool stub_ptp_policy_updates[3]{};
+static size_t stub_index(Service service) { return service == ntp_service ? 0 : service == ptp_l2_service ? 1 : 2; }
+uint32_t service_generation(Service service) { return stub_service_generations[stub_index(service)]; }
+bool ptp_policy_update_in_progress(Service service) { return stub_ptp_policy_updates[stub_index(service)]; }
+}
+#include "custom/ptp/ptp_l3_udp_service.cpp"
 
 struct Event
 {
@@ -167,13 +164,13 @@ static std::vector<Event> s_events;
 static size_t s_event_index = 0;
 static ptp_l3_udp_received_t s_queued{};
 static bool s_queue_full = false;
-static int xQueueSend(QueueHandle_t, const void *value, unsigned)
+BaseType_t xQueueSend(QueueHandle_t, const void *value, TickType_t)
 {
     if (s_queue_full) return 0;
     memcpy(&s_queued, value, sizeof(s_queued));
     return pdTRUE;
 }
-static int xQueueReceive(QueueHandle_t, void *output, unsigned)
+BaseType_t xQueueReceive(QueueHandle_t, void *output, TickType_t)
 {
     if (s_event_index == s_events.size()) throw Complete{};
     const auto &event = s_events[s_event_index++];
@@ -296,6 +293,8 @@ static void test_live_protocol_settings()
 
 int main()
 {
+    s_ptp_clock_ready = true;
+    s_ptp_clock_generation = 2;
     ptpL3ServerEnabled = true;
     ptpL3UdpHoldoverDurationUs = 0;
     // app_main copies the boot-effective WebUI values into these runtime settings before services start.

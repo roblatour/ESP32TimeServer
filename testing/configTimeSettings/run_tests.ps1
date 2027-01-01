@@ -78,7 +78,7 @@ function Assert-Case([string]$Name, [string[]]$Arguments, [int]$ExpectedCode, [s
 try {
     Assert-Case 'no arguments show help' @() 0 'configTimeSettings v1'
     Assert-Case 'help alias' @('-?') 0 'Website: https://github.com/roblatour/ESP32TimeServer'
-    Assert-Case 'case-insensitive help' @('-HELP') 0 'Copyright Rob Latour, 2026'
+    Assert-Case 'case-insensitive help' @('-HELP') 0 'Copyright Rob Latour, 2027'
     Assert-Case 'help states the fixed NTP port' @('-help') 0 'Native W32Time NTP always uses UDP port 123'
     Assert-Case 'help states the virtual machine limitation' @('-help') 0 'This script is unable to work on a Virtual Machine'
     Assert-Case 'duplicate equal operation' @('-backup','-BACKUP') 1 'command line argument was duplicated'
@@ -144,7 +144,7 @@ try {
     $footer = @($helpLines[($helpLines.Length - 4)..($helpLines.Length - 1)]) -join "`n"
     $expectedFooter = @(
         'configTimeSettings v1.1',
-        'Copyright Rob Latour, 2026',
+        'Copyright Rob Latour, 2027',
         'License: MIT',
         'Website: https://github.com/roblatour/ESP32TimeServer'
     ) -join "`n"

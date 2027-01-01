@@ -1,5 +1,5 @@
-// ESP32 Time Server v4.2.6.1
-// Copyright Rob Latour, 2026
+// ESP32 Time Server v4.2.7
+// Copyright Rob Latour, 2027
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
 //

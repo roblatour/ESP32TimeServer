@@ -1,4 +1,4 @@
-# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.6.1)
+# ESP32 NTP and PTP Stratum 1 Time Server (version 4.2.7)
 
 An ESP32 NTP and PTP Stratum 1 Time Server for home networks
 
@@ -463,4 +463,4 @@ Thanks!
 
 ---
 
-Copyright © 2026 Rob Latour
+Copyright © 2027 Rob Latour

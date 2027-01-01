@@ -4,7 +4,7 @@
 #include <deque>
 #include <random>
 #include <string>
-#include "mqtt_report_queue.h"
+#include "custom/mqtt_report_queue.h"
 
 template <size_t Capacity>
 static std::string front_text(const mqtt_queue::ReportQueue<Capacity> &queue)

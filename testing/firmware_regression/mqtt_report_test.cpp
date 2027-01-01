@@ -1,47 +1,23 @@
+// Exercises the real MQTT report snapshot and JSON rendering in main/custom/mqtt/mqtt_report.cpp.
+// Arguments: <ntp> <ptp L2> <ptp L3> <details>; the spec checks the printed report snapshots.
 #include <algorithm>
-#include <atomic>
 #include <cassert>
-#include <cstdarg>
-#include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <ctime>
-#include <inttypes.h>
-#include <new>
 #include <vector>
-#include "ptp_followers.h"
-#include "mqtt_report_queue.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 
-static constexpr int MQTT_QOS = 1;
-#include "mqtt_runtime_fixture.h"
-#include "mqtt_report_settings_under_test.h"
-// Every PTP transport can be enabled at runtime, so the firmware sizes the follower table for all of them.
-static constexpr size_t PTP_FOLLOWER_CAPACITY = ptpL2FollowerCapacity + ptpL3UdpFollowerCapacity * 2;
-#include "mqtt_report_limits_under_test.h"
+#include "custom/mqtt/mqtt_report.cpp"
 
-using sa_family_t = uint16_t;
-static constexpr sa_family_t AF_UNSPEC = 0, AF_INET = 2, AF_INET6 = 10;
-struct in_addr { uint8_t bytes[4]; };
-struct in6_addr { uint8_t bytes[16]; };
-struct sockaddr_in { sa_family_t sin_family; in_addr sin_addr; };
-struct sockaddr_in6 { sa_family_t sin6_family; in6_addr sin6_addr; };
-struct sockaddr_storage { sa_family_t ss_family; uint8_t bytes[16]; };
-static constexpr size_t IP_ADDRESS_TEXT_SIZE = 46;
-static constexpr int MALLOC_CAP_DMA = 0, MALLOC_CAP_8BIT = 1;
-static constexpr const char *TAG = "mqtt";
 static int64_t s_now_us = 1000000;
-static int64_t esp_timer_get_time() { return s_now_us; }
-static time_t utc_now() { return 1792598400; }
-static uint32_t gnss_locked_seconds_this_period() { return 1; }
-static uint32_t heap_caps_get_free_size(int) { return UINT32_MAX; }
-static uint32_t heap_caps_get_largest_free_block(int) { return UINT32_MAX; }
-static uint32_t esp_get_free_heap_size() { return UINT32_MAX; }
-static uint32_t esp_get_minimum_free_heap_size() { return UINT32_MAX; }
+int64_t esp_timer_get_time() { return s_now_us; }
+time_t utc_now() { return 1792598400; }
+size_t heap_caps_get_free_size(uint32_t) { return UINT32_MAX; }
+size_t heap_caps_get_largest_free_block(uint32_t) { return UINT32_MAX; }
+uint32_t esp_get_free_heap_size() { return UINT32_MAX; }
+uint32_t esp_get_minimum_free_heap_size() { return UINT32_MAX; }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
 static unsigned allocations = 0, live_allocations = 0, fail_allocation_at = 0;
-static void *mqtt_allocate_queue_storage(size_t size)
+void *mqtt_allocate_queue_storage(size_t size)
 {
     if (++allocations == fail_allocation_at)
         return nullptr;
@@ -50,37 +26,36 @@ static void *mqtt_allocate_queue_storage(size_t size)
     ++live_allocations;
     return memory;
 }
-static void heap_caps_free(void *memory)
+void heap_caps_free(void *memory)
 {
     assert(memory != nullptr && live_allocations > 0);
     --live_allocations;
     std::free(memory);
 }
-static void format_time_to_ISO8601(time_t, char *out, size_t capacity)
+void format_time_to_ISO8601(time_t, char *out, size_t capacity)
 {
     std::snprintf(out, capacity, "2026-10-21T12:00:00+0000");
 }
 // Longest possible text for each family.
-static bool format_socket_address(const sockaddr_storage &address, char *out, size_t capacity)
+bool format_socket_address(const struct sockaddr_storage &address, char *out, size_t capacity)
 {
     std::snprintf(out, capacity, "%s", address.ss_family == AF_INET ? "255.255.255.255" : "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255");
     return true;
 }
 static bool s_qualified = true;
-static bool ptp_any_transport_time_qualified() { return s_qualified; }
-static ptp::FollowerTable<PTP_FOLLOWER_CAPACITY, MQTT_PTP_CLIENT_REPORT_LIMIT> s_ptp_followers(30000000);
-static portMUX_TYPE s_ptp_followers_mux = portMUX_INITIALIZER_UNLOCKED;
-static SemaphoreHandle_t s_mqtt_stats_mutex = reinterpret_cast<void *>(1);
-static uint32_t s_mqtt_queued_messages_discarded = 0;
-static int64_t s_mqtt_last_link_up_us = 0;
-struct mqtt_client_request_t { sa_family_t address_family; uint8_t address[16]; uint32_t requests; };
-static mqtt_client_request_t s_mqtt_clients[MQTT_NTP_CLIENT_LIMIT]{};
-static size_t s_mqtt_client_count = 0;
-#define ESP_LOGI(...) ((void)0)
-#define ESP_LOGE(...) ((void)0)
-#define TIMING_LOGW(...) ((void)0)
-#include "mqtt_metrics_under_test.h"
-#include "mqtt_report_under_test.h"
+bool ptp_any_transport_time_qualified() { return s_qualified; }
+ptp::FollowerTable<PTP_FOLLOWER_CAPACITY, MQTT_PTP_CLIENT_REPORT_LIMIT> s_ptp_followers(ptpL2FollowerTimeoutSeconds * 1000000LL);
+
+static void metrics_set_maximum()
+{
+    for (std::atomic<uint32_t> *counter :
+         {&s_ntp_most_requests_per_second, &s_pps_pulses, &s_ntp_authenticated_valid_requests,
+          &s_ntp_authenticated_invalid_requests, &s_ntp_unauthenticated_valid_requests,
+          &s_ntp_unauthenticated_invalid_requests, &s_ntp_valid_requests, &s_ntp_invalid_requests,
+          &s_ntp_telemetry_events_dropped, &s_ntp_responses_synchronized_and_disciplined,
+          &s_ntp_responses_gnss_unsynchronized, &s_ntp_responses_pps_undisciplined})
+        counter->store(UINT32_MAX);
+}
 
 static size_t report(size_t capacity, bool expected, bool print = true)
 {
@@ -119,7 +94,7 @@ static void fill_clients(size_t count, sa_family_t family, uint32_t requests)
 // Every counter at its maximum and every optional block present, so the measured size bounds real reports.
 static void set_worst_case_state()
 {
-    mqtt_metrics_set_maximum();
+    metrics_set_maximum();
     s_ethernet_connected = false;
     s_gnss_locked = false;
     s_ntp_gnss_timing_valid = false;
@@ -131,13 +106,28 @@ static void set_worst_case_state()
     s_eth_link_up_total_us = 4294967295LL * 1000000LL;
     s_mqtt_last_link_up_us = 0;
     s_now_us = 4294967295LL * 1000000LL;
-#if NTP_SERVER_ENABLED && MQTT_CLIENT_REPORTING_ENABLED
-    s_mqtt_client_table_overflown = true;
-#endif
+    if (ntpServerEnabled && s_mqtt_settings.clients)
+        s_mqtt_client_table_overflown = true;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    assert(argc == 5);
+    const bool ntp = std::atoi(argv[1]) != 0, l2 = std::atoi(argv[2]) != 0, l3 = std::atoi(argv[3]) != 0;
+    const bool details = std::atoi(argv[4]) != 0;
+    const bool ptp_enabled = l2 || l3;
+    ntpServerEnabled = ntp;
+    ptpL2ServerEnabled = l2;
+    ptpL3ServerEnabled = l3;
+    ntpAuthenticationEnabled = true;
+    s_mqtt_settings.enabled = true;
+    s_mqtt_settings.clients = details;
+    s_mqtt_settings.memory = details;
+    s_mqtt_settings.historical = details;
+    s_mqtt_settings.distinguish_authenticated = true;
+    s_mqtt_settings.qos = 1;
+    s_mqtt_settings.ntp_client_limit = 4096;
+
     // The owner snapshot is independent of later edits to an input proposal.
     mqtt_runtime::Settings proposal = s_mqtt_settings;
     proposal.memory = !proposal.memory;
@@ -145,7 +135,7 @@ int main()
     assert(s_mqtt_settings.connection_differs(proposal));
     assert(s_mqtt_settings.topic[0] == '\0');
     s_ethernet_connected = true;
-    s_ptp_service_active = true;
+    s_ptp_service_active = 1;
     s_gnss_locked = true;
     s_ntp_gnss_timing_valid = true;
     s_ntp_pps_active = true;
@@ -175,7 +165,7 @@ int main()
     observe_report_limit_followers();
     fill_clients(10, AF_INET, 1000);
     const size_t typical = report(MQTT_REPORT_BUFFER_SIZE, true);
-    if (!PTP_ENABLED)
+    if (!ptp_enabled)
         assert(typical < 2048);
 
     // Full client lists of the longest addresses.
@@ -187,14 +177,14 @@ int main()
     fill_clients(0, AF_INET6, 0);
     s_ptp_followers.clear();
     const size_t base = report(MQTT_REPORT_BUFFER_SIZE, true, false);
-    assert(base + 1 <= MQTT_REPORT_BASE_BYTES + (PTP_ENABLED ? ptp::FOLLOWER_REPORT_HEADER_BYTES : 0));
+    assert(base + 1 <= MQTT_REPORT_BASE_BYTES + (ptp_enabled ? ptp::FOLLOWER_REPORT_HEADER_BYTES : 0));
 
     set_worst_case_state();
     observe_report_limit_followers();
     fill_clients(MQTT_NTP_CLIENT_LIMIT, AF_INET6, UINT32_MAX);
     const size_t worst = report(MQTT_REPORT_BUFFER_SIZE, true, false);
     assert(worst - base <= (MQTT_NTP_CLIENTS_REPORTED ? MQTT_NTP_CLIENT_REPORT_LIMIT * MQTT_NTP_CLIENT_RECORD_BYTES : 0) +
-                               (PTP_ENABLED ? MQTT_PTP_CLIENT_REPORT_LIMIT * ptp::FOLLOWER_REPORT_RECORD_BYTES : 0));
+                               (ptp_enabled ? MQTT_PTP_CLIENT_REPORT_LIMIT * ptp::FOLLOWER_REPORT_RECORD_BYTES : 0));
     assert(mqtt_queue::ReportQueue<MQTT_RAM_QUEUE_BYTES>::record_bytes(worst) <= MQTT_RAM_QUEUE_BYTES);
     std::fprintf(stderr, "worst-case report %zu bytes (base %zu) in a %zu-byte buffer\n", worst, base, MQTT_REPORT_BUFFER_SIZE);
 
@@ -229,7 +219,7 @@ int main()
     s_mqtt_settings.historical = true;
     s_mqtt_settings.qos = 1;
     ntpServerEnabled = true;
-    s_ptp_service_active = true;
+    s_ptp_service_active = 1;
     fill_clients(3, AF_INET6, 1234);
     observe_report_limit_followers();
     auto *snapshot = mqtt_capture_report_snapshot();

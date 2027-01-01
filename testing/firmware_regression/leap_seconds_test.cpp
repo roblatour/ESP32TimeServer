@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
-#include "../../main/custom/leap_seconds.h"
+#include "custom/leap_seconds.h"
 
 static constexpr int64_t MIDNIGHT = 1893456000LL; // 2030-01-01; synthetic, not a real announcement.
 static constexpr int64_t NS = timescale::SECOND_NS;

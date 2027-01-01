@@ -1447,8 +1447,10 @@ function testInventoryOrder() {
       positions.get(id).add(group);
     }
   }
+  const editable = [...read("internal.h").matchAll(/\{"(\w+)", "[^"]*",\s*"([^"]+)", Field::/g)].map(([, id, group]) => [id, group]);
+  assert.ok(editable.length > 0, "The editable field table was found in internal.h");
   const placed = [
-    ...[...read("webui.cpp").matchAll(/\{"(\w+)", "[^"]*",\s*"([^"]+)", Field::/g)].map(([, id, group]) => [id, group]),
+    ...editable,
     ...[...read("timing_settings.h").matchAll(/TimingField\{"(\w+)", "[^"]*", "([^"]+)"/g)].map(([, id, group]) => [id, group]),
     ["ntp_symmetric_keys", "NTP"], ["ptp_l2_symmetric_keys", "PTP L2"],
     ["PTP_L2_AUTHENTICATION_ACTIVE_KEY_ID", "PTP L2"], ["assignedAddresses", "Network/Ethernet"]

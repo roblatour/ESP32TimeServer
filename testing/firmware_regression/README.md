@@ -69,18 +69,24 @@ cleanup, and preservation of counters when snapshot allocation fails. Host tests
 do not detect an ESP32 task-stack overflow: validate compiler stack usage and
 exercise periodic reports and controlled-restart reports on the device.
 
-Runtime time-service settings (for example `ntpServerEnabled` or
-`ptpL2HoldoverDurationUs`) come from a generated `runtime_settings_fixture.h`
-that `run.js` force-includes in every C++ host test. Its initial values follow
-the legacy `/D` macro of the same setting (for example `/DNTP_SERVER_ENABLED=0`)
-when one is supplied; tests can also assign the variables directly. Optional
-features (MQTT and its reporting options, OTE, the LCD, the RGB LED modules and
-the restart button) are runtime variables in the same fixture, with the firmware
-header defaults. A test selects one with the former macro name, either as a `/D`
-option or as a `#define` in the test source; `run.js` forwards such a `#define`
-to the compiler so the fixture sees it.
-The MQTT report tests extract the client and RAM queue limits from the settings
-template and use the shared fixture for runtime flags such as `mqttUseTFCard`.
+The C++ host tests compile the real firmware sources from `main/custom`; nothing
+is copied or extracted from them. `host_tests.js` runs the tests declared in
+`specs/*.js`. Each entry lists its test sources, the firmware modules it links
+and its settings variants. A test that needs file-local functions includes the
+module's `.cpp` file directly. `host/build.js` compiles each variant against a
+settings header generated from the public settings template:
+
+- `debugEnabled` is a compile-time value.
+- Other lowercase names set a setting's initial value.
+- Uppercase names set the value of a `#define`.
+
+ESP-IDF, FreeRTOS, lwIP and mbedtls are represented by declaration-only headers
+in `host/include`. Pure utilities such as byte order and address text have real
+implementations in `host/src`. Any firmware or platform function a test leaves
+undefined receives a generated do-nothing default (zero, false or empty) at link
+time. A test therefore defines only the boundary functions whose behaviour it
+observes. Compiled objects are cached per configuration under
+`<output-directory>\host`.
 
 The GNSS tests drive the production UART and native UBX parser with synthetic
 timing/configuration frames, reject oversized identity-version numbers, validate
@@ -90,24 +96,24 @@ pre-PPS UART draining with a full queue, at the deadline, and on zero progress.
 The WebUI host tests also cover satellite signal ratings and row ordering, live
 sky chart updates, count and signal parity with the table, marker selection,
 distance estimates, and selection persistence across missing and returning
-satellite reports. Board tests cover both target
-pin maps, S31 PHY failure propagation, its LCD wrapper,
-and optional SPI TF pins with the other accessories enabled. TF tests extract
-the production setup function and cover P4 SDMMC and enabled/disabled S31 SPI,
-QoS 0/1/2, both debug modes, driver/mount/FAT32/directory/probe failures,
-resource cleanup, RAM fallback, and persistent backlog restoration. These host
-checks do not validate physical readers, power capacity, or timing during I/O.
-MQTT storage tests also cover `mqttUseTFCard`, dynamic allocation only when
-needed, runtime read/write/directory failures, bounded full-card eviction,
-allocation failure and heap-reserve thresholds. Fallback allocation is attempted
-once per boot and never uses PSRAM: it must leave at least 64 KB of internal
-8-bit heap and a 16 KB contiguous block. If those guards fail, or heap
-allocation is configured to abort on failure, MQTT queuing is disabled without
-disabling publishing or time services. Failed-card backlog remains on the card
-for a subsequent boot; Q/q status persists until restart, below existing
-timekeeping and network faults but above MQTT backlog/broker status. A card
-unavailable at startup, or intentionally disabled or unsupported TF storage,
-uses RAM without a TF-failure indicator. Native OTE tests are separate; see
+satellite reports. Board tests cover both target pin maps, S31 PHY failure
+propagation, its LCD wrapper, and optional SPI TF pins with the other
+accessories enabled. TF tests run the production setup function and cover P4
+SDMMC and enabled/disabled S31 SPI, QoS 0/1/2, both debug modes,
+driver/mount/FAT32/directory/probe failures, resource cleanup, RAM fallback, and
+persistent backlog restoration. These host checks do not validate physical
+readers, power capacity, or timing during I/O. MQTT storage tests also cover
+`mqttUseTFCard`, dynamic allocation only when needed, runtime
+read/write/directory failures, bounded full-card eviction, allocation failure
+and heap-reserve thresholds. Fallback allocation is attempted once per boot and
+never uses PSRAM: it must leave at least 64 KB of internal 8-bit heap and a 16
+KB contiguous block. If those guards fail, or heap allocation is configured to
+abort on failure, MQTT queuing is disabled without disabling publishing or time
+services. Failed-card backlog remains on the card for a subsequent boot; Q/q
+status persists until restart, below existing timekeeping and network faults but
+above MQTT backlog/broker status. A card unavailable at startup, or
+intentionally disabled or unsupported TF storage, uses RAM without a TF-failure
+indicator. Native OTE tests are separate; see
 `testing/ote/run_native_ote_tests.ps1` for the host harness covering wrong-chip,
 incompatible-revision, and truncated-image rejection. It discovers Visual Studio
 with `vswhere`, or uses `VSROOT` if explicitly set.
@@ -115,7 +121,7 @@ with `vswhere`, or uses `VSROOT` if explicitly set.
 The MAC regression verifies that `MACAddress` configures the Ethernet interface
 MAC directly, rejects malformed, multicast and all-zero addresses, and that
 reporting uses the six-byte Ethernet-driver readback. A guarded buffer checks
-the six-byte read boundary, while source extraction rejects use of the expanded
+the six-byte read boundary, while a source scan rejects use of the expanded
 eFuse MAC API in this path.
 
 Startup logging checks the full lowercase WebUI hostname URL, including
@@ -153,41 +159,40 @@ untouched. Pressing Ctrl+C can leave a partial `results.txt`.
 For focused WebUI settings, access and bounded snapshot tests, run
 `node .\run.js C:\Temp\ESP32TimeServer-webui --webui-only` from the same Visual
 Studio environment. These tests exercise the production record parser and the
-settings, logout, key and certificate handlers, with host substitutes for
-storage, authentication and certificate verification where needed. They do not
-verify physical flash power-loss recovery or the on-device HTTPS server.
+settings, logout, key and certificate handlers and the real storage,
+authentication and certificate code, with NVS, PSA and mbedtls faked. They do
+not verify physical flash power-loss recovery or the on-device HTTPS server.
 Static-asset checks cover both clock favicon URLs before login, their SVG
 content type, the page's icon link and the existing page, CSS, script and help.
 Live-setting tests cover commit failure isolation, PTP policy generations,
 authentication constraints, MQTT snapshots, local display publication and POSIX
 time-zone validation, including applying the saved time zone at boot. OTE checks
 cover live enable/disable, password replacement and removal, readiness failures,
-and failed-save isolation. GNSS refresh bounds
-accept 1 and 60 minutes and reject 0 and 61. JavaScript checks retain both
-themes after sign-out and share password reveal/mask and recap behavior with
-OTE. Load-shedding proposals are tested at 99, 100, the firmware ceiling and one
-above it; they remain staged while mixed MQTT changes apply live. Boot tests
-verify that thresholds saved above the firmware limits are lowered and persisted
-once, while in-range values are unchanged. Schema 1
-records round-trip with fixed field numbers, require every schema 1 field, skip
-unknown field numbers, reject duplicates, and retain records of any other schema
-unchanged. They also cover assigned IPv4 and all IPv6 scopes (including missing
-and multiple addresses), live 0/5..60-minute session timeouts with stored 1..4
-and 61 rejected, controlled WebUI restart with session invalidation and RGB
-module selection. The external switch tests cover fail-closed GPIO setup,
-interrupt-driven debounce, and session invalidation after listener shutdown. The
-JavaScript action regression checks that unavailable apply/restart/cancel
-buttons cannot open confirmations, while stored restart changes and valid
-proposals remain actionable. It also checks that the renamed Web User Interface
-group retains its settings, HTTPS entries and expanded state across refreshes.
-Board/peripheral tests check disabled, WS2812 and KY-016 cathode/anode output,
-including inverted anode off duty. JavaScript checks also cover the timeout
-helper text and bounds, idle logout on Settings, zero-timeout behavior, bounded
-user activity and the Logon transition after an accepted restart. Receiver-mode
-checks reject changes to the build-only setting without saving other proposed
-changes. The NMEA baud setting remains editable and is staged until restart.
-GNSS tests compile both receiver modes to check stationary-command and NMEA GSV
-filtering behavior.
+and failed-save isolation. GNSS refresh bounds accept 1 and 60 minutes and
+reject 0 and 61. JavaScript checks retain both themes after sign-out and share
+password reveal/mask and recap behavior with OTE. Load-shedding proposals are
+tested at 99, 100, the firmware ceiling and one above it; they remain staged
+while mixed MQTT changes apply live. Boot tests verify that thresholds saved
+above the firmware limits are lowered and persisted once, while in-range values
+are unchanged. Schema 1 records round-trip with fixed field numbers, require
+every schema 1 field, skip unknown field numbers, reject duplicates, and retain
+records of any other schema unchanged. They also cover assigned IPv4 and all
+IPv6 scopes (including missing and multiple addresses), live 0/5..60-minute
+session timeouts with stored 1..4 and 61 rejected, controlled WebUI restart with
+session invalidation and RGB module selection. The external switch tests cover
+fail-closed GPIO setup, interrupt-driven debounce, and session invalidation
+after listener shutdown. The JavaScript action regression checks that
+unavailable apply/restart/cancel buttons cannot open confirmations, while stored
+restart changes and valid proposals remain actionable. It also checks that the
+renamed Web User Interface group retains its settings, HTTPS entries and
+expanded state across refreshes. Board/peripheral tests check disabled, WS2812
+and KY-016 cathode/anode output, including inverted anode off duty. JavaScript
+checks also cover the timeout helper text and bounds, idle logout on Settings,
+zero-timeout behavior, bounded user activity and the Logon transition after an
+accepted restart. Receiver-mode checks reject changes to the build-only setting
+without saving other proposed changes. The NMEA baud setting remains editable
+and is staged until restart. GNSS tests compile both receiver modes to check
+stationary-command and NMEA GSV filtering behavior.
 
 Service-selection checks cover live NTP/L2/UDP enable and disable, all-off
 operation, failed-save isolation and initialization readiness. PTP task tests
@@ -215,16 +220,15 @@ save. Authentication vectors verify that new keys work immediately and removed
 or replaced keys stop verifying. NTP holdover dispersion growth is checked for
 build-only rejection and is never stored. History checks cover sample-time
 satellite capture, serialization of zero/unavailable counts, and the six-column
-display order.
-Live response checks also verify UTC request-age mapping against the displayed
-device-time snapshot, requests arriving during a slow response, unavailable time,
-and preservation of the original 60-second history sample timestamps.
-Device-time checks cover the first GNSS fix before the system clock is set,
-startup PPS discipline, continued time in holdover/free run, and color precedence
-for every combination of enabled NTP, PTP L2 and PTP L3 UDP Multicast states.
-NTP row checks retain event timestamps across different polling phases and
-exercise separate repeated-IP requests, newest-first IP/time pairing, oldest-row
-eviction and ring wrap using the production request recorder.
+display order. Live response checks also verify UTC request-age mapping against
+the displayed device-time snapshot, requests arriving during a slow response,
+unavailable time, and preservation of the original 60-second history sample
+timestamps. Device-time checks cover the first GNSS fix before the system clock
+is set, startup PPS discipline, continued time in holdover/free run, and color
+precedence for every combination of enabled NTP, PTP L2 and PTP L3 UDP Multicast
+states. NTP row checks retain event timestamps across different polling phases
+and exercise separate repeated-IP requests, newest-first IP/time pairing,
+oldest-row eviction and ring wrap using the production request recorder.
 
 ## Results and exit status
 
@@ -233,8 +237,8 @@ counts as one pass; the legacy `PTP host tests passed` line also counts as one
 pass. These are grouped results, not counts of individual C++ assertions or
 Python tests. Each `FAIL:` line counts as one failure. If a suite exits nonzero,
 reports an error, or produces no pass result without already emitting a failure
-marker, the runner adds one `FAIL:` line for that unsuccessful suite. A zero exit
-code with failure markers is also treated as a failure.
+marker, the runner adds one `FAIL:` line for that unsuccessful suite. A zero
+exit code with failure markers is also treated as a failure.
 
 An incomplete suite stops internally, but the runner proceeds to the next suite.
 A low pass count after a failure usually means later checks in the failed suite

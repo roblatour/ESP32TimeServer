@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
@@ -6,33 +7,44 @@
 #include <string>
 #include <vector>
 
+#include "custom/app/runtime_config.h"
+#include "custom/app/startup.h"
+#include "custom/app_metadata.h"
+#include "custom/core/board.h"
+#include "custom/core/system.h"
+#include "custom/mqtt/mqtt_service.h"
+#include "custom/mqtt/mqtt_storage.h"
+#include "custom/net/network_addresses.h"
+#include "custom/timing/pps_capture.h"
+#include "custom/webui/network_settings.h"
+#include "custom/webui/timing_settings.h"
+#include "custom/webui/webui.h"
 #include "driver/uart.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "../../main/custom/app_metadata.h"
-#include "../../main/custom/mqtt_runtime_settings.h"
+#include "esp_ota_ops.h"
+#include "esp_private/esp_psram_extram.h"
+#include "esp_psram.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
 
-#define debugEnabled 0
-#define PTP_FREE_RUNNING 1
-#define CONFIG_ESP_CONSOLE_UART_NUM 0
-#define CONFIG_IDF_TARGET_ESP32P4 1
-#define TIME_SERVER_BOARD_HAS_TF_CARD 1
-#define pdTRUE 1
-#define pdFALSE 0
+// Console setup failures must stop startup, as they do on the device.
+#undef ESP_ERROR_CHECK
 #define ESP_ERROR_CHECK(expression) assert((expression) == ESP_OK)
 
-enum esp_log_level_t
-{
-    ESP_LOG_NONE,
-};
+#define TAG startup_TAG
+#include "custom/app/startup.cpp"
+#undef TAG
+#include "../../main/main.cpp"
+
 static std::vector<std::string> s_silenced_log_tags;
-static void esp_log_level_set(const char *tag, esp_log_level_t level)
+void esp_log_level_set(const char *tag, esp_log_level_t level)
 {
     if (level == ESP_LOG_NONE)
         s_silenced_log_tags.emplace_back(tag);
 }
 
-static constexpr const char *TAG = "startup-test";
-static constexpr int serialMonitorSpeed = 57600;
 static std::vector<std::string> s_events;
 static std::vector<std::string> s_console_messages;
 static esp_err_t s_nvs_error = ESP_OK, s_ota_error = ESP_OK, s_mark_error = ESP_OK, s_console_error = ESP_OK;
@@ -43,20 +55,12 @@ static bool s_nvs_passed = false, s_null_running = false;
 static bool s_psram_initialized = false, s_psram_test_ok = true;
 static uart_port_t s_console_port = UART_NUM_1;
 static uint32_t s_console_baud = 0;
-
-struct esp_partition_t
-{
-};
-enum esp_ota_img_states_t
-{
-    ESP_OTA_IMG_VALID,
-    ESP_OTA_IMG_PENDING_VERIFY,
-};
 static esp_partition_t s_running;
 static esp_ota_img_states_t s_ota_state = ESP_OTA_IMG_VALID;
+static int s_current_task;
 
 const char *esp_err_to_name(esp_err_t) { return "mock error"; }
-void fixture_gnss_log(const char *, const char *format, ...)
+void esp_log_write(esp_log_level_t, const char *, const char *format, ...)
 {
     ++s_logs;
     char message[256];
@@ -72,7 +76,7 @@ const app_metadata_t *get_app_metadata()
     s_events.emplace_back("console");
     return &meta;
 }
-static void vTaskDelay(TickType_t) {}
+void vTaskDelay(TickType_t) {}
 
 esp_err_t nvs_flash_init()
 {
@@ -108,11 +112,13 @@ esp_err_t esp_psram_extram_add_to_heap_allocator()
     ++s_psram_adds;
     return s_psram_heap_error;
 }
+#if CONFIG_SPIRAM
 void heap_caps_malloc_extmem_enable(size_t threshold)
 {
     assert(threshold == CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
     ++s_psram_malloc_enables;
 }
+#endif
 const esp_partition_t *esp_ota_get_running_partition()
 {
     s_events.emplace_back("ota");
@@ -130,71 +136,64 @@ esp_err_t esp_ota_mark_app_valid_cancel_rollback()
     return s_mark_error;
 }
 
-static constexpr int PreferIPvX = 4;
-static bool L2_ONLY = true, IPV4_ENABLED = false, IPV6_ENABLED = false;
+bool L2_ONLY = true, IPV4_ENABLED = false, IPV6_ENABLED = false;
+mqtt_runtime::Settings s_mqtt_settings;
+std::atomic<bool> s_tf_queue_available{false};
+mqtt_ram_queue_t *s_mqtt_ram_queue = nullptr;
 
-#include "webui_host_stub.h"
-
-namespace webui
-{
 static bool s_boot_access_enabled = true, s_external_switch_requested = false;
-static bool boot_access_enabled() { return s_boot_access_enabled; }
-static bool external_switch_requested() { return s_external_switch_requested; }
+static unsigned s_webui_starts = 0;
+static void (*s_ote_service_callback)() = nullptr;
+static int s_ptp_holdover_supported = -1;
+static webui::NetworkSettings s_network;
+static webui::TimingSettings s_timing;
+bool webui::boot_access_enabled() { return s_boot_access_enabled; }
+bool webui::external_switch_requested() { return s_external_switch_requested; }
+bool webui::load_boot_settings(bool) { return false; }
+uint8_t webui::effective_ip_mode() { return 0; }
+const webui::TimingSettings &webui::effective_timing() { return s_timing; }
+const webui::NetworkSettings &webui::effective_network() { return s_network; }
+void webui::set_ptp_holdover_supported(bool supported) { s_ptp_holdover_supported = supported ? 1 : 0; }
+void webui::set_ote_service_callback(void (*callback)()) { s_ote_service_callback = callback; }
+void webui::start(bool, int, esp_netif_obj *(*)(), Status (*)(), std::time_t (*)(),
+                  size_t (*)(int64_t &, ptp::ActiveFollower *, size_t), void (*)(std::time_t, char *, size_t, bool),
+                  uint32_t, void (*)(const char *))
+{
+    ++s_webui_starts;
 }
 
-static webui::TimingSettings s_webui_timing;
-static mqtt_runtime::Settings s_mqtt_settings;
-static std::atomic<bool> s_tf_queue_available{false};
-static int *s_mqtt_ram_queue = nullptr;
-static void apply_webui_time_service_settings() { s_events.emplace_back("webui-settings"); }
-static void apply_webui_feature_settings() { s_events.emplace_back("webui-features"); }
-static void webui_format_date_time(std::time_t, char *output, size_t size, bool) { std::snprintf(output, size, "%s", ""); }
-static esp_netif_obj *webui_ready_ethernet() { return nullptr; }
-static webui::Status webui_status() { return {}; }
-static std::time_t utc_now() { return 0; }
-static size_t webui_followers(int64_t &, ptp::ActiveFollower *, size_t) { return 0; }
-static void check_NTP_and_PTP_settings() { s_events.emplace_back("settings"); }
-static int check_feature_settings(bool)
+void apply_webui_time_service_settings() { s_events.emplace_back("webui-settings"); }
+void apply_webui_feature_settings() { s_events.emplace_back("webui-features"); }
+void check_NTP_and_PTP_settings() { s_events.emplace_back("settings"); }
+int check_feature_settings(bool)
 {
     s_events.emplace_back("features");
     return -1;
 }
-static uint32_t validate_board_configuration()
+uint32_t validate_board_configuration()
 {
     s_events.emplace_back("board");
     return 103;
 }
-static void controlled_restart(const char *) {}
-static void OTE_update_listener_callback() {}
-static void setup_pps_input() { s_events.emplace_back("pps"); }
-static void setup_mqtt_tf_queue() { s_events.emplace_back("tf"); }
-static void setup_NVS_storage(bool initialized)
+void setup_pps_input() { s_events.emplace_back("pps"); }
+void setup_mqtt_tf_queue() { s_events.emplace_back("tf"); }
+// The real setup_NVS_storage loads saved calibration only when NVS initialized.
+void load_pps_isr_latency_from_nvs()
 {
     s_events.emplace_back("nvs-storage");
-    s_nvs_passed = initialized;
+    s_nvs_passed = true;
 }
-static void setup_mutexes_and_semaphores() {}
-static void setup_the_RGB_LED() {}
-static void setup_the_LCD() {}
-static void setup_the_button() {}
-static void start_RGB_LED_LCD_and_Button_refresh() {}
-static void *xTaskGetCurrentTaskHandle() { return &s_running; }
-static bool start_ethernet_setup_task(void *task) { return task == &s_running; }
-static void setup_the_gnss() { s_events.emplace_back("gnss"); }
-static void ulTaskNotifyTake(int clear, TickType_t timeout)
+TaskHandle_t xTaskGetCurrentTaskHandle() { return reinterpret_cast<TaskHandle_t>(&s_current_task); }
+bool start_ethernet_setup_task(TaskHandle_t task) { return task == reinterpret_cast<TaskHandle_t>(&s_current_task); }
+void setup_the_gnss() { s_events.emplace_back("gnss"); }
+uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t timeout)
 {
     // The Ethernet setup task notifies twice, so each wait consumes one notification.
     assert(clear == pdFALSE && timeout == portMAX_DELAY);
     s_events.emplace_back("ethernet-wait");
+    return 1;
 }
-static void setup_for_ote_updates() { s_events.emplace_back("ote"); }
-static void setup_mqtt() {}
-static void setup_ntp_server() {}
-static void setup_recovery_task() {}
-static void perform_health_check() {}
-static void write_open_for_business_messages_to_the_console() {}
-
-#include "native_startup_under_test.h"
+void setup_for_ote_updates() { s_events.emplace_back("ote"); }
 
 static void test_nvs()
 {
@@ -241,18 +240,18 @@ static void test_opening_messages()
     mqttEnabled = true;
     s_mqtt_settings.enabled = true;
     mqttUseTFCard = true;
-    webui::s_boot_access_enabled = false;
+    s_boot_access_enabled = false;
     print_banner(true);
     expect_message("WebUI access mode: Disabled");
     expect_message("Debug: Disabled");
     expect_message("TF card MQTT queue: Disabled (MQTT QoS 0)");
 
-    webui::s_boot_access_enabled = true;
-    webui::s_external_switch_requested = true;
+    s_boot_access_enabled = true;
+    s_external_switch_requested = true;
     s_mqtt_settings.qos = 2;
     mqttUseTFCard = false;
     int ram_queue = 0;
-    s_mqtt_ram_queue = &ram_queue;
+    s_mqtt_ram_queue = reinterpret_cast<mqtt_ram_queue_t *>(&ram_queue);
     print_banner(true);
     expect_message("WebUI access mode: Controlled by external switch");
     expect_message("TF card MQTT queue: Disabled by configuration; using RAM queue");
@@ -263,7 +262,7 @@ static void test_opening_messages()
     expect_message("WebUI access mode: Disabled");
     expect_message("TF card MQTT queue: Unavailable or startup checks failed; RAM queue unavailable");
 
-    webui::s_external_switch_requested = false;
+    s_external_switch_requested = false;
     s_tf_queue_available = true;
     print_banner(true);
     expect_message("WebUI access mode: Enabled");
@@ -358,14 +357,14 @@ static void test_startup_order()
     s_ota_error = ESP_OK;
     s_ota_state = ESP_OTA_IMG_VALID;
     s_psram_initialized = false;
-    const unsigned webui_starts = webui::stub_starts;
+    const unsigned webui_starts = s_webui_starts;
     s_silenced_log_tags.clear();
     app_main();
-    assert(webui::stub_starts == webui_starts + 1);
-    assert(webui::stub_ote_service_callback == OTE_update_listener_callback);
+    assert(s_webui_starts == webui_starts + 1);
+    assert(s_ote_service_callback == OTE_update_listener_callback);
     // Without debugEnabled, startup silences the HTTPS server's transport logs before anything else runs.
     assert((s_silenced_log_tags == std::vector<std::string>{"esp_https_server", "esp-tls-mbedtls", "httpd"}));
-    assert(webui::stub_ptp_holdover_supported == 1);
+    assert(s_ptp_holdover_supported == 1);
     assert(!L2_ONLY && IPV4_ENABLED && IPV6_ENABLED);
     assert(s_events.size() >= 10 && s_events[0] == "pps");
     size_t index = 1;
@@ -394,8 +393,12 @@ static void test_startup_order()
     assert(s_events[index] == "ote");
 
     s_nvs_error = ESP_ERR_NVS_NO_FREE_PAGES;
+    s_nvs_passed = false;
+    s_console_messages.clear();
     app_main();
     assert(!s_nvs_passed);
+    assert(std::find(s_console_messages.begin(), s_console_messages.end(),
+                     "NVS initialization failed. GNSS module settings persistence is unavailable.") != s_console_messages.end());
     std::puts("PASS: early PPS registration and NVS-before-user startup ordering");
 }
 

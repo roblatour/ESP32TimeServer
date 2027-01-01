@@ -1,25 +1,24 @@
+// Exercises the real Ethernet MAC override, active MAC readback and reporting in main/custom/net/ethernet.cpp with the
+// real MAC text parser from main/custom/core/system.cpp.
 #include <cassert>
 #include <cstdarg>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
+#include "custom/net/ethernet.cpp"
 
-using esp_err_t = int;
-using esp_eth_handle_t = void *;
+static const esp_eth_handle_t s_driver_handle = reinterpret_cast<esp_eth_handle_t>(uintptr_t{1});
+static webui::NetworkSettings s_network{};
+namespace webui
+{
+const NetworkSettings &effective_network() { return s_network; }
+}
+static void set_mac_setting(const char *text)
+{
+    assert(webui::assign_network_value(s_network, static_cast<size_t>(webui::NetworkField::mac), text,
+                                       std::strlen(text)));
+}
 
-static constexpr esp_err_t ESP_OK = 0;
-static constexpr esp_err_t ESP_FAIL = -1;
-static constexpr esp_err_t ESP_ERR_INVALID_ARG = -2;
-static constexpr esp_err_t ESP_ERR_INVALID_STATE = -3;
-static constexpr int ETH_CMD_G_MAC_ADDR = 1;
-static constexpr int ESP_MAC_ETH = 2;
-static constexpr const char *TAG = "mac_test";
+// The generated default cannot name the glue handle's struct tag.
+esp_eth_netif_glue_handle_t esp_eth_new_netif_glue(esp_eth_handle_t) { return nullptr; }
 
-#define debugEnabled 1
-#define MACAddress s_mac_address_setting
-
-static const char *s_mac_address_setting = "";
-static esp_eth_handle_t s_eth_handle = reinterpret_cast<void *>(1);
 static uint8_t s_mock_active_mac[6] = {0x1e, 0x29, 0x04, 0xd0, 0x3e, 0x17};
 static uint8_t s_mock_configured_eth_mac[6]{};
 static esp_err_t s_ioctl_result = ESP_OK;
@@ -31,33 +30,32 @@ static unsigned int s_error_logs = 0;
 static char s_last_info[128]{};
 static char s_last_error[128]{};
 
-static void record_log(char level, const char *format, ...)
+void esp_log_write(esp_log_level_t level, const char *, const char *format, ...)
 {
-    char *destination = level == 'I' ? s_last_info : s_last_error;
-    const size_t capacity = level == 'I' ? sizeof(s_last_info) : sizeof(s_last_error);
+    if (level != ESP_LOG_INFO && level != ESP_LOG_ERROR)
+        return;
+    char *destination = level == ESP_LOG_INFO ? s_last_info : s_last_error;
+    const size_t capacity = level == ESP_LOG_INFO ? sizeof(s_last_info) : sizeof(s_last_error);
     va_list arguments;
     va_start(arguments, format);
     std::vsnprintf(destination, capacity, format, arguments);
     va_end(arguments);
 
-    if (level == 'I')
+    if (level == ESP_LOG_INFO)
         ++s_info_logs;
     else
         ++s_error_logs;
 }
 
-#define ESP_LOGI(tag, ...) record_log('I', __VA_ARGS__)
-#define ESP_LOGE(tag, ...) record_log('E', __VA_ARGS__)
-
-static const char *esp_err_to_name(esp_err_t result)
+const char *esp_err_to_name(esp_err_t result)
 {
     return result == ESP_FAIL ? "ESP_FAIL" : "ESP_ERR_TEST";
 }
 
-static esp_err_t esp_eth_ioctl(esp_eth_handle_t handle, int command, void *output)
+esp_err_t esp_eth_ioctl(esp_eth_handle_t handle, esp_eth_io_cmd_t command, void *output)
 {
     ++s_ioctl_calls;
-    if (handle != reinterpret_cast<void *>(1) || command != ETH_CMD_G_MAC_ADDR || output == nullptr)
+    if (handle != s_driver_handle || command != ETH_CMD_G_MAC_ADDR || output == nullptr)
         return ESP_ERR_INVALID_STATE;
     if (s_ioctl_result != ESP_OK)
         return s_ioctl_result;
@@ -65,7 +63,7 @@ static esp_err_t esp_eth_ioctl(esp_eth_handle_t handle, int command, void *outpu
     return ESP_OK;
 }
 
-static esp_err_t esp_iface_mac_addr_set(const uint8_t *mac, int type)
+esp_err_t esp_iface_mac_addr_set(const uint8_t *mac, esp_mac_type_t type)
 {
     ++s_eth_set_calls;
     if (type != ESP_MAC_ETH || mac == nullptr)
@@ -75,35 +73,6 @@ static esp_err_t esp_iface_mac_addr_set(const uint8_t *mac, int type)
     std::memcpy(s_mock_configured_eth_mac, mac, sizeof(s_mock_configured_eth_mac));
     return ESP_OK;
 }
-
-static int hex_digit(char value)
-{
-    if (value >= '0' && value <= '9')
-        return value - '0';
-    if (value >= 'a' && value <= 'f')
-        return value - 'a' + 10;
-    if (value >= 'A' && value <= 'F')
-        return value - 'A' + 10;
-    return -1;
-}
-
-static bool parse_mac_id_string(const char *text, uint8_t mac[6])
-{
-    if (text == nullptr || mac == nullptr)
-        return false;
-
-    for (size_t index = 0; index < 6; ++index)
-    {
-        const int high = hex_digit(text[index * 3]);
-        const int low = hex_digit(text[index * 3 + 1]);
-        if (high < 0 || low < 0 || (index < 5 && text[index * 3 + 2] != ':'))
-            return false;
-        mac[index] = static_cast<uint8_t>((high << 4) | low);
-    }
-    return text[17] == '\0';
-}
-
-#include "mac_address_under_test.h"
 
 static void clear_logs()
 {
@@ -115,11 +84,12 @@ static void clear_logs()
 
 int main()
 {
-    s_mac_address_setting = "";
+    s_eth_handle = s_driver_handle;
+    set_mac_setting("");
     assert(configure_mac_address() == ESP_OK);
     assert(s_eth_set_calls == 0);
 
-    s_mac_address_setting = "02:11:22:33:44:55";
+    set_mac_setting("02:11:22:33:44:55");
     assert(configure_mac_address() == ESP_OK);
     assert(s_eth_set_calls == 1);
     assert(std::memcmp(s_mock_configured_eth_mac, "\x02\x11\x22\x33\x44\x55", 6) == 0);
@@ -143,26 +113,26 @@ int main()
     assert(std::strstr(s_last_info, "1c:29:04:ff:fe:d0") == nullptr);
 
     clear_logs();
-    s_mac_address_setting = "invalid";
+    set_mac_setting("invalid");
     const unsigned int eth_calls_before_invalid = s_eth_set_calls;
     assert(configure_mac_address() == ESP_ERR_INVALID_ARG);
     assert(s_eth_set_calls == eth_calls_before_invalid);
     assert(s_error_logs == 1);
 
     clear_logs();
-    s_mac_address_setting = "01:11:22:33:44:55";
+    set_mac_setting("01:11:22:33:44:55");
     assert(configure_mac_address() == ESP_ERR_INVALID_ARG);
     assert(s_eth_set_calls == eth_calls_before_invalid);
     assert(s_error_logs == 1);
 
     clear_logs();
-    s_mac_address_setting = "00:00:00:00:00:00";
+    set_mac_setting("00:00:00:00:00:00");
     assert(configure_mac_address() == ESP_ERR_INVALID_ARG);
     assert(s_eth_set_calls == eth_calls_before_invalid);
     assert(s_error_logs == 1);
 
     clear_logs();
-    s_mac_address_setting = "02:11:22:33:44:55";
+    set_mac_setting("02:11:22:33:44:55");
     s_eth_set_result = ESP_FAIL;
     assert(configure_mac_address() == ESP_FAIL);
     assert(s_error_logs == 1);

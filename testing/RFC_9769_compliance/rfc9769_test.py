@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 #
-# Copyright Rob Latour, 2026
+# Copyright Rob Latour, 2027
 # License: MIT
 # Website: https://github.com/roblatour/ESP32TimeServer
 #
@@ -346,7 +346,7 @@ def main():
     print(" ")
     print("                NTP RFC 9769 Protocol Validation Test Complete")
     print(" ")
-    print("                          Copyright Rob Latour, 2026")
+    print("                          Copyright Rob Latour, 2027")
     print("                                License: MIT")
     print("              Website: https://github.com/roblatour/ESP32TimeServer")
     print(" ")

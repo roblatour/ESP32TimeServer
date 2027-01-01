@@ -12,7 +12,6 @@
 1. **Set the ESP32TimeServer up to publish via MQTT**
 
    In the `ESP32TimeServerSettings.h` file set:
-
    - `mqttEnabled` to `true` (Enabled)
    - `mqttMemoryReportingEnabled` to `true` (Enabled)
    - Set the values for:
@@ -75,7 +74,7 @@ Here too is a python script which may be used to create a comma separated values
 
 ```python
 #
-# Copyright Rob Latour, 2026
+# Copyright Rob Latour, 2027
 # License: MIT
 # Website: https://github.com/roblatour/ESP32TimeServer
 #

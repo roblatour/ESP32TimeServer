@@ -1,7 +1,8 @@
 // Syntax-check feature combinations using an existing ESP-IDF build's real compiler and flags.
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
+const os = require("node:os");
 const root = path.resolve(__dirname, "..", "..");
 if (!process.argv[2] || !process.argv[3])
   throw new Error("Usage: node check_build_variants.js <idf-build-directory> <output-directory>");
@@ -14,11 +15,63 @@ if (!entry) throw new Error("main.cpp compilation command not found");
 const oteEntry = entries.find(e => path.resolve(e.file) === path.join(root, "main", "custom", "native_ote.cpp"));
 if (!oteEntry) throw new Error("native_ote.cpp compilation command not found");
 const webuiEntry = entries.find(e => path.resolve(e.file) === path.join(root, "main", "custom", "webui", "webui.cpp"));
-const space = entry.command.indexOf(" ");
-const compiler = entry.command.slice(0, space);
-const options = entry.command.slice(space + 1).replace(/ -o .+$/, "") + ` -I${quoted(__dirname)}`;
+const webuiDirectory = path.join(root, "main", "custom", "webui");
+const webuiSources = webuiEntry ? fs.readdirSync(webuiDirectory).filter(name => /\.(?:h|cpp)$/.test(name)).sort()
+  .map(name => {
+    const file = path.join(webuiDirectory, name);
+    const unit = name.endsWith(".cpp") ? entries.find(e => path.resolve(e.file) === file) : undefined;
+    if (name.endsWith(".cpp") && !unit) throw new Error(`webui/${name} compilation command not found`);
+    return { name, text: fs.readFileSync(file, "utf8"), unit: unit && commandOf(unit) };
+  }) : [];
+function commandOf(compileEntry) {
+  const space = compileEntry.command.indexOf(" ");
+  return {
+    compiler: compileEntry.command.slice(0, space),
+    options: compileEntry.command.slice(space + 1).replace(/ -o .+$/, ""),
+    directory: compileEntry.directory,
+  };
+}
+const compiler = commandOf(entry).compiler;
+const options = commandOf(entry).options + ` -I${quoted(__dirname)}`;
 const copiedCustomIncludes = `-iquote ${quoted(path.join(root, "main", "custom"))}`;
-const source = fs.readFileSync(path.join(root, "main", "main.cpp"), "utf8");
+// The application is main.cpp plus the modules in main/custom/<area>/. Each variant compiles a configured mirror of
+// those files. The mirror root is searched first for quoted includes, so its "custom/..." headers and its
+// ESP32TimeServerSettings.h replace the originals; other headers resolve to the repository unchanged.
+const applicationAreas = ["core", "timing", "net", "ntp", "ptp", "gnss", "mqtt", "ui", "app"];
+const applicationFiles = ["main.cpp", ...applicationAreas.flatMap(area =>
+  fs.readdirSync(path.join(root, "main", "custom", area)).filter(name => /\.(?:h|cpp)$/.test(name)).sort()
+    .map(name => path.join("custom", area, name)))];
+const applicationSources = applicationFiles.map(relative => {
+  const file = path.join(root, "main", relative);
+  const unit = relative.endsWith(".cpp")
+    ? entries.find(e => path.resolve(e.file) === file) : undefined;
+  if (relative.endsWith(".cpp") && !unit) throw new Error(`${relative} compilation command not found`);
+  return { relative, text: fs.readFileSync(file, "utf8"), unit: unit && commandOf(unit) };
+});
+const jobLimit = Math.max(1, Math.min(os.cpus().length, 32));
+function compileAll(jobs) {
+  const results = new Array(jobs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const index = next++;
+      const job = jobs[index];
+      results[index] = await new Promise((resolve, reject) => {
+        const child = spawn(job.compiler, [`@${job.response}`], { cwd: job.directory });
+        let stderr = "";
+        child.stderr.on("data", chunk => { stderr += chunk; });
+        child.stdout.resume();
+        child.on("error", reject);
+        child.on("close", status => resolve({ name: job.name, status, stderr }));
+      });
+    }
+  };
+  return Promise.all(Array.from({ length: Math.min(jobLimit, jobs.length) }, worker)).then(() => results);
+}
+function failWith(result) {
+  process.stderr.write(`${result.name}:\n${result.stderr}`);
+  process.exit(result.status || 1);
+}
 const settingsTemplate = fs.readFileSync(path.join(root, "main", "DoNotPublish",
   "ESP32TimeServerSettings - Github.h"), "utf8");
 const expectedSecretsIncludes = [
@@ -305,7 +358,7 @@ function configure(text, flags) {
   return text;
 }
 function quoted(value) { return `"${value.replace(/\\/g, "\\\\")}"`; }
-for (const variant of variants) {
+async function checkVariant(variant) {
   const header = path.join(out, `${variant.name}_settings.h`);
   let headerText = configure(settings, { ptpL3ServerEnabled: false, ...variant.flags });
   for (const [name, value] of Object.entries(variant.flags))
@@ -333,22 +386,34 @@ for (const variant of variants) {
   for (const name of diagnosticNames)
     fs.writeFileSync(diagnosticHeaderPaths[name],
       diagnosticIncludes(configure(diagnosticHeaders[name], variant.flags)));
-  const file = path.join(out, `${variant.name}.cpp`);
-  fs.writeFileSync(file, diagnosticIncludes(configure(source, variant.flags)));
-  const response = path.join(out, `${variant.name}.rsp`);
+  const jobs = [];
   const sdkDefines = (variant.sdkDefines || []).map(definition => `-D${definition}`).join(" ");
-  fs.writeFileSync(response, `${options} ${sdkDefines} -fsyntax-only ${quoted(file)}`);
-  const result = spawnSync(compiler, [`@${response}`], { cwd: entry.directory, encoding: "utf8" });
-  if (result.error) throw result.error;
-  if (variant.rejected) {
-    if (result.status === 0 || !(variant.error || /At least one time service.*must be enabled/).test(result.stderr))
-      throw new Error(`Invalid configuration was not explicitly rejected: ${variant.name}`);
-    console.log(`PASS: ${variant.name} rejected`);
-    continue;
+  const mirror = path.join(out, variant.name, "main");
+  fs.rmSync(path.join(out, variant.name), { recursive: true, force: true });
+  fs.mkdirSync(path.join(mirror, "custom"), { recursive: true });
+  fs.writeFileSync(path.join(mirror, "ESP32TimeServerSettings.h"), headerText);
+  for (const name of diagnosticNames)
+    fs.writeFileSync(path.join(mirror, "custom", `${name}.h`), configure(diagnosticHeaders[name], variant.flags));
+  for (const { relative, text, unit } of applicationSources) {
+    const file = path.join(mirror, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, configure(text, variant.flags));
+    if (!unit) continue;
+    const response = path.join(mirror, `${relative.replace(/[\\/]/g, "_")}.rsp`);
+    fs.writeFileSync(response,
+      `${unit.options} -iquote ${quoted(mirror)} -I${quoted(__dirname)} ${sdkDefines} -fsyntax-only ${quoted(file)}`);
+    jobs.push({ name: relative, compiler: unit.compiler, directory: unit.directory, response });
   }
-  if (result.status !== 0) {
-    process.stderr.write(result.stderr);
-    process.exit(result.status || 1);
+  if (variant.rejected) {
+    const results = await compileAll(jobs);
+    const expected = variant.error || /At least one time service.*must be enabled/;
+    const failed = results.filter(result => result.status !== 0);
+    if (!failed.some(result => expected.test(result.stderr)))
+      throw new Error(`Invalid configuration was not explicitly rejected: ${variant.name}`);
+    const unexpected = failed.find(result => !expected.test(result.stderr));
+    if (unexpected) failWith(unexpected);
+    console.log(`PASS: ${variant.name} rejected`);
+    return;
   }
   // Both authentication modules are always built because services and authentication are selected at runtime.
   for (const protocol of ["ntp", "ptp_l2"]) {
@@ -358,12 +423,7 @@ for (const variant of variants) {
       .replace(`"${protocol}_auth.h"`, `"${path.join(root, "main", "custom", `${protocol}_auth.h`)}"`));
     const authResponse = path.join(out, `${variant.name}_${protocol}_auth.rsp`);
     fs.writeFileSync(authResponse, `${options} ${copiedCustomIncludes} -fsyntax-only ${quoted(authFile)}`);
-    const authResult = spawnSync(compiler, [`@${authResponse}`], { cwd: entry.directory, encoding: "utf8" });
-    if (authResult.error) throw authResult.error;
-    if (authResult.status !== 0) {
-      process.stderr.write(authResult.stderr);
-      process.exit(authResult.status || 1);
-    }
+    jobs.push({ name: `${protocol}_auth.cpp`, compiler, directory: entry.directory, response: authResponse });
   }
   for (const name of diagnosticNames) {
     const diagnosticFile = path.join(out, `${variant.name}_${name}.cpp`);
@@ -371,47 +431,40 @@ for (const variant of variants) {
       .replace('"ntp_auth.h"', `"${path.join(root, "main", "custom", "ntp_auth.h")}"`));
     const diagnosticResponse = path.join(out, `${variant.name}_${name}.rsp`);
     fs.writeFileSync(diagnosticResponse, `${options} -fsyntax-only ${quoted(diagnosticFile)}`);
-    const diagnosticResult = spawnSync(compiler, [`@${diagnosticResponse}`],
-      { cwd: entry.directory, encoding: "utf8" });
-    if (diagnosticResult.error) throw diagnosticResult.error;
-    if (diagnosticResult.status !== 0) {
-      process.stderr.write(diagnosticResult.stderr);
-      process.exit(diagnosticResult.status || 1);
-    }
+    jobs.push({ name: `${name}.cpp`, compiler, directory: entry.directory, response: diagnosticResponse });
   }
   const oteFile = path.join(out, `${variant.name}_ote.cpp`);
   fs.writeFileSync(oteFile, oteSource
     .replace('"ESP32TimeServerSettings.h"', `"${header}"`)
     .replace('"native_ote.h"', `"${path.join(root, "main", "custom", "native_ote.h")}"`));
-  const oteSpace = oteEntry.command.indexOf(" ");
-  const oteCompiler = oteEntry.command.slice(0, oteSpace);
-  const oteOptions = oteEntry.command.slice(oteSpace + 1).replace(/ -o .+$/, "") + ` -I${quoted(__dirname)}`;
+  const ote = commandOf(oteEntry);
   const oteResponse = path.join(out, `${variant.name}_ote.rsp`);
-  fs.writeFileSync(oteResponse, `${oteOptions} ${copiedCustomIncludes} -fsyntax-only ${quoted(oteFile)}`);
-  const oteResult = spawnSync(oteCompiler, [`@${oteResponse}`], { cwd: oteEntry.directory, encoding: "utf8" });
-  if (oteResult.error) throw oteResult.error;
-  if (oteResult.status !== 0) {
-    process.stderr.write(oteResult.stderr);
-    process.exit(oteResult.status || 1);
-  }
+  fs.writeFileSync(oteResponse,
+    `${ote.options} -I${quoted(__dirname)} ${copiedCustomIncludes} -fsyntax-only ${quoted(oteFile)}`);
+  jobs.push({ name: "native_ote.cpp", compiler: ote.compiler, directory: ote.directory, response: oteResponse });
   if (variant.webui) {
-    const webuiDir = path.dirname(webuiEntry.file);
-    const inventory = path.join(out, `${variant.name}_inventory.h`);
-    fs.writeFileSync(inventory, diagnosticIncludes(fs.readFileSync(path.join(webuiDir, "inventory.h"), "utf8")));
-    const webuiFile = path.join(out, `${variant.name}_webui.cpp`);
-    fs.writeFileSync(webuiFile, fs.readFileSync(webuiEntry.file, "utf8").replace('"inventory.h"', `"${inventory}"`));
-    const webuiSpace = webuiEntry.command.indexOf(" ");
-    const webuiCompiler = webuiEntry.command.slice(0, webuiSpace);
-    const webuiOptions = webuiEntry.command.slice(webuiSpace + 1).replace(/ -o .+$/, "");
-    const webuiResponse = path.join(out, `${variant.name}_webui.rsp`);
-    fs.writeFileSync(webuiResponse,
-      `${webuiOptions} -I${quoted(webuiDir)} -I${quoted(__dirname)} -fsyntax-only ${quoted(webuiFile)}`);
-    const webuiResult = spawnSync(webuiCompiler, [`@${webuiResponse}`], { cwd: webuiEntry.directory, encoding: "utf8" });
-    if (webuiResult.error) throw webuiResult.error;
-    if (webuiResult.status !== 0) {
-      process.stderr.write(webuiResult.stderr);
-      process.exit(webuiResult.status || 1);
+    // Every WebUI translation unit compiles from the variant mirror, where "ESP32TimeServerSettings.h" and the
+    // "custom/..." diagnostic headers resolve to the configured copies.
+    const webuiMirror = path.join(mirror, "custom", "webui");
+    fs.mkdirSync(webuiMirror, { recursive: true });
+    for (const { name, text } of webuiSources)
+      fs.writeFileSync(path.join(webuiMirror, name), text.replace(/#include "\.\.\/([^"]+)"/g,
+        (_, include) => `#include "${path.join(root, "main", "custom", include)}"`));
+    for (const { name, unit } of webuiSources.filter(source => source.unit)) {
+      const file = path.join(webuiMirror, name);
+      const response = path.join(mirror, `custom_webui_${name}.rsp`);
+      fs.writeFileSync(response,
+        `${unit.options} -iquote ${quoted(mirror)} -I${quoted(__dirname)} -fsyntax-only ${quoted(file)}`);
+      jobs.push({ name: `webui/${name}`, compiler: unit.compiler, directory: unit.directory, response });
     }
   }
+  const failed = (await compileAll(jobs)).find(result => result.status !== 0);
+  if (failed) failWith(failed);
   console.log(`PASS: ${variant.name}`);
 }
+(async () => {
+  for (const variant of variants) await checkVariant(variant);
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});

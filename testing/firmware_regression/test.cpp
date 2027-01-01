@@ -9,62 +9,60 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "ntp_cache.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "leap_fixture.h"
+#include "custom/ntp/ntp_engine.h"
+#include "custom/core/sync_state.h"
+#include "custom/core/time_base.h"
+#include "custom/mqtt/mqtt_service.h"
+#include "custom/net/ethernet.h"
+#include "custom/net/network_addresses.h"
+#include "custom/ptp/ptp_common.h"
+#include "custom/ptp/ptp_l2_service.h"
+#include "custom/ptp/ptp_l3_udp_service.h"
+#include "custom/ptp/ptp_servo.h"
+#include "custom/timing/clock_model.h"
+#include "custom/timing/pps_capture.h"
+#include "custom/determine_stack_sizes.h"
+#include "custom/internet_checksum.h"
+#include "custom/webui/webui.h"
+#include "custom/ntp_auth.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include "esp_chip_info.h"
 
-static int64_t s_now_us = 1000000000;
-extern "C" int64_t esp_timer_get_time() { return s_now_us; }
-static int64_t local_now_ns() { return s_now_us * 1000; }
-static portMUX_TYPE s_clock_publish_mux = portMUX_INITIALIZER_UNLOCKED;
-static unsigned s_logs = 0;
-template <typename... Args>
-static void test_log(const char *, const char *, Args...) { ++s_logs; }
-#define ESP_LOGI(...) test_log(__VA_ARGS__)
-#define ESP_LOGW(...) test_log(__VA_ARGS__)
-#define ESP_LOGE(...) test_log(__VA_ARGS__)
+// The leap indicator and utc_now() read the TAI system time through time(), which the test controls.
+static time_t s_test_tai_seconds = 1700000000;
+static time_t test_time(time_t *) { return s_test_tai_seconds; }
+#define time test_time
+#define TAG ntp_engine_TAG
+#include "custom/ntp/ntp_engine.cpp"
+#undef TAG
+#include "custom/core/time_base.cpp"
+#undef time
+#define TAG pps_discipline_TAG
+#include "custom/timing/pps_discipline.cpp"
+#undef TAG
+#define TAG ptp_servo_TAG
+#include "custom/ptp/ptp_servo.cpp"
+#undef TAG
+#define TAG mqtt_report_TAG
+#include "custom/mqtt/mqtt_report.cpp"
+#undef TAG
+
 static constexpr const char *TAG = "test";
-static constexpr int CONFIG_LWIP_IPV6_NUM_ADDRESSES = 3;
-static constexpr int IPPROTO_UDP = 17;
-static constexpr uint16_t NTP_PORT = 123;
-static constexpr size_t ETH_HEADER_SIZE = 14, IPV4_HEADER_SIZE = 20, IPV6_HEADER_SIZE = 40;
-static constexpr size_t UDP_HEADER_SIZE = 8, NTP_PACKET_SIZE = 48, NTP_MAX_PACKET_SIZE = 72;
-static constexpr uint64_t NTP_EPOCH_OFFSET = 2208988800ULL;
-static constexpr int8_t NTP_PRECISION_EXPONENT = -24;
-static constexpr uint32_t NTP_ROOT_DISPERSION = 2;
-static std::atomic<bool> s_time_has_been_set{true}, s_time_setting_in_progress{false};
-static std::atomic<bool> s_ntp_reference_valid{true}, s_ptp_clock_ready{true}, s_ptp_comp_valid{true};
-static std::atomic<uint64_t> s_ntp_reference_time_64{1234};
-static std::atomic<uint32_t> s_own_ipv4_address_be{0}, s_own_ipv4_broadcast_be{0};
-static std::atomic<uint32_t> s_own_ipv6_sequence{0}, s_own_ipv6_count{0};
-static std::atomic<uint32_t> s_own_ipv6_addresses[CONFIG_LWIP_IPV6_NUM_ADDRESSES][4]{};
-static std::atomic<uint32_t> s_ptpmap_seq{0};
-static std::atomic<int64_t> s_ptpmap_ref_raw_ns{0}, s_ptpmap_ref_offset_ns{0};
-static std::atomic<int64_t> s_ptpmap_rate_old_mppb{0}, s_ptpmap_rate_new_mppb{0};
-static constexpr int64_t ptpmap_max_age_ns = 3600000000000LL;
-static constexpr int64_t ptpmap_max_rate_mppb = 500000000LL;
-struct eth_mac_time_t
-{
-    uint32_t seconds, nanoseconds;
-};
-#define PTP_FREE_RUNNING 1
+static int64_t s_now_us = 1000000000;
+extern "C" int64_t esp_timer_get_time(void) { return s_now_us; }
+extern "C" uint64_t esp_timer_impl_get_counter_reg(void) { return static_cast<uint64_t>(s_now_us) * LOCAL_TICKS_PER_US; }
+static unsigned s_logs = 0;
+void esp_log_write(esp_log_level_t, const char *, const char *, ...) { ++s_logs; }
+static void set_test_leap(int64_t now_us) { s_leap_state.publish({true, 37, 0, 0, now_us}); }
 
-using nvs_handle_t = int;
-using esp_err_t = int;
-static constexpr int ESP_OK = 0, ESP_ERR_NVS_NOT_FOUND = 1, ESP_ERR_NVS_INVALID_LENGTH = 2;
-static constexpr int NVS_READONLY = 0, NVS_READWRITE = 1;
-struct latency_calibration_t
-{
-    uint32_t fingerprint;
-    int32_t ns;
-};
 static std::map<std::string, std::vector<uint8_t>> s_nvs;
 static std::string s_namespace;
 static unsigned s_nvs_sets = 0, s_nvs_commits = 0;
 static esp_err_t s_nvs_error = ESP_OK;
-static const char *esp_err_to_name(esp_err_t) { return "injected error"; }
-static esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle)
+const char *esp_err_to_name(esp_err_t) { return "injected error"; }
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
     if (s_nvs_error)
         return s_nvs_error;
@@ -72,8 +70,8 @@ static esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle)
     *handle = 1;
     return mode == NVS_READONLY && s_nvs.count(name) == 0 ? ESP_ERR_NVS_NOT_FOUND : ESP_OK;
 }
-static void nvs_close(nvs_handle_t) {}
-static esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *data, size_t *length)
+void nvs_close(nvs_handle_t) {}
+esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *data, size_t *length)
 {
     if (s_nvs.count(s_namespace) == 0)
         return ESP_ERR_NVS_NOT_FOUND;
@@ -84,39 +82,36 @@ static esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *data, size_t *le
     *length = value.size();
     return ESP_OK;
 }
-static esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *data, size_t length)
+esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *data, size_t length)
 {
     ++s_nvs_sets;
     const auto *bytes = static_cast<const uint8_t *>(data);
     s_nvs[s_namespace] = std::vector<uint8_t>(bytes, bytes + length);
     return ESP_OK;
 }
-static esp_err_t nvs_commit(nvs_handle_t)
+esp_err_t nvs_commit(nvs_handle_t)
 {
     ++s_nvs_commits;
     return ESP_OK;
 }
 
-#include "firmware_under_test.h"
-
-using esp_eth_handle_t = void *;
-static constexpr int ESP_ERR_INVALID_STATE = 3, ESP_ERR_NO_MEM = 4;
-static constexpr int HARDWARE_NTP_TRANSMIT_RETRY_COUNT = 3, HARDWARE_NTP_TRANSMIT_RETRY_DELAY_US = 10;
-static constexpr size_t RAW_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV4_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
-static constexpr size_t RAW_IPV6_NTP_FRAME_SIZE = ETH_HEADER_SIZE + IPV6_HEADER_SIZE + UDP_HEADER_SIZE + NTP_MAX_PACKET_SIZE;
-static std::atomic<bool> s_hardware_ntp_accepting{true};
-static std::atomic<int64_t> s_last_ntp_response_us{0}, s_last_hardware_ntp_response_us{0};
-static SemaphoreHandle_t s_hardware_ntp_transmit_mutex = xSemaphoreCreateMutex();
+void esp_chip_info(esp_chip_info_t *info) { *info = {}; }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
 static std::vector<uint8_t> s_sent_ntp_frame;
-static void release_hardware_ntp_request_buffer(uint8_t *) {}
-static void esp_rom_delay_us(unsigned) {}
-static esp_err_t transmit_with_hw_timestamp(esp_eth_handle_t, uint8_t *frame, size_t size, uint64_t *tx_time)
+// The EMAC returns no TX time stamp, so no hardware T3 is mapped.
+esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, void *ctrl, uint32_t argc, ...)
 {
+    assert(argc == 2);
+    va_list args;
+    va_start(args, argc);
+    const auto *frame = va_arg(args, uint8_t *);
+    const uint32_t size = va_arg(args, uint32_t);
+    va_end(args);
     s_sent_ntp_frame.assign(frame, frame + size);
-    *tx_time = 0; // no mapped hardware T3 while compensation is invalid
+    *static_cast<eth_mac_time_t *>(ctrl) = {};
     return ESP_OK;
 }
-#include "ntp_auth.h"
 // The handlers always compile NTP authentication; this fixture runs with it disabled at runtime.
 ntp_auth_result_t ntp_auth_verify_request(const uint8_t *, size_t, uint8_t, uint32_t *)
 {
@@ -128,62 +123,25 @@ bool ntp_auth_append_response(uint8_t *, size_t, size_t *, uint32_t)
     assert(false);
     return false;
 }
-#define NTP_HW_TX_TIMESTAMPS 1
 // MQTT accounting is always compiled; this fixture runs with MQTT disabled at runtime.
-struct sockaddr_storage
-{
-    uint16_t ss_family;
-    uint8_t data[30];
-};
-struct sockaddr_in
-{
-    uint16_t sin_family, sin_port;
-    uint32_t sin_addr;
-};
-struct sockaddr_in6
-{
-    uint16_t sin6_family, sin6_port;
-    uint32_t sin6_scope_id;
-    in6_addr sin6_addr;
-};
-struct esp_netif_t;
-static uint16_t htons(uint16_t value) { return static_cast<uint16_t>((value << 8) | (value >> 8)); }
-static int esp_netif_get_netif_impl_index(esp_netif_t *) { return 0; }
-static std::atomic<uint32_t> s_ntp_requests_this_second{0}, s_ntp_valid_requests{0}, s_ntp_invalid_requests{0},
-    s_ntp_authenticated_valid_requests{0}, s_ntp_unauthenticated_valid_requests{0},
-    s_ntp_authenticated_invalid_requests{0}, s_ntp_unauthenticated_invalid_requests{0}, s_ntp_responses{0},
-    s_ntp_responses_synchronized_and_disciplined{0}, s_ntp_responses_gnss_unsynchronized{0},
-    s_ntp_responses_pps_undisciplined{0};
-static void mqtt_enqueue_ntp_request(const sockaddr_storage &) { assert(false); }
-#pragma warning(push)
-#pragma warning(disable : 4100 4189) // unused parameters and locals in MQTT-disabled handler variants
-#include "hardware_ntp_handlers_under_test.h"
-#pragma warning(pop)
+void mqtt_enqueue_ntp_request(const sockaddr_storage &) { assert(false); }
 
-#include "ptp_servo_state_under_test.h"
-static std::atomic<uint32_t> s_ptp_epoch{7};
-static std::atomic<bool> s_ptp_addend_reset{false}, s_ptp_loopback_active{false};
-static std::atomic<int32_t> s_clock_ppb{0};
-static constexpr uint32_t s_pps_capture_hz = 80000000;
-[[maybe_unused]] static constexpr int PTPPPSLoopbackPin = 54;
+// The PTP clock reads back edge second + s_measured_offset_ns, so the servo measures exactly that offset.
 static double s_measured_offset_ns = 0;
-static int ptp_measure_offset_sw(int64_t, double, double, int, double &offset_ns, int64_t &)
+static int64_t s_ptp_edge_sec = 1000;
+int clock_gettime(clockid_t clock, timespec *now)
 {
-    offset_ns = s_measured_offset_ns;
-    return 1;
+    assert(clock == CLOCK_PTP_SYSTEM);
+    const int64_t ns = s_ptp_edge_sec * 1000000000LL + llround(s_measured_offset_ns);
+    now->tv_sec = static_cast<time_t>(ns / 1000000000LL);
+    now->tv_nsec = static_cast<long>(ns % 1000000000LL);
+    return 0;
 }
-static bool ptp_loopback_phase_ticks(uint32_t, int32_t &) { return false; }
-static bool ptp_apply_command(int32_t command)
+int clock_settime(clockid_t clock, const timespec *)
 {
-    s_ptp_servo.cmd_ppb = command;
-    return true;
+    assert(clock == CLOCK_PTP_SYSTEM);
+    return 0;
 }
-static void ptp_servo_step(int64_t, double, double)
-{
-    s_ptp_comp_valid = false;
-    ++s_ptp_epoch;
-}
-#include "ptp_servo_update_under_test.h"
 
 static void test_cache()
 {
@@ -771,6 +729,16 @@ static void test_receive_time_end_of_frame()
 
 int main()
 {
+    s_time_has_been_set = true;
+    s_ntp_reference_valid = true;
+    s_ntp_reference_time_64 = 1234;
+    s_timescale_requalification_required = false;
+    s_ptp_clock_ready = true;
+    s_ptp_comp_valid = true;
+    s_ptp_epoch = 7;
+    s_hardware_ntp_accepting = true;
+    s_hardware_ntp_transmit_mutex = reinterpret_cast<SemaphoreHandle_t>(&s_sent_ntp_frame);
+    mqttEnabled = false;
     ntpAuthenticationEnabled = false;
     ntpHoldoverDurationUs = 120000000;
     test_cache();

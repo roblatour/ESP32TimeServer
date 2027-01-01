@@ -2,12 +2,12 @@
 
 [ESP32TimeServer](https://github.com/roblatour/ESP32TimeServer) project
 
-Copyright Rob Latour, 2026
+Copyright Rob Latour, 2027
 
 ## Below you will find some 3D printed models that can be used with this project
 
-The first grouping below consists of models which use the Waveshare ESP32-P4-ETH dev
-board combined with the recommended SparkFun GNSS Receiver, with additional
+The first grouping below consists of models which use the Waveshare ESP32-P4-ETH
+dev board combined with the recommended SparkFun GNSS Receiver, with additional
 options for the ESP32-P4-ETH's POE module, an LCD screen, and/or a uptime/reset
 button.
 
@@ -18,11 +18,7 @@ issue and let me know.
 
 ## Group 1
 
-
-
 ### For ESP32-P4-ETH (with or without the POE module) + SparkFun GNSS Receiver builds, including optional LCD and/or uptime/reset button support
-
-
 
 ### Fusion 360 Source file
 
@@ -79,8 +75,8 @@ Filename contains PCB to indicate the back is designed to accommodate the PCB.
 
 The Olimex enclosure requires the printing of the Brace Olimex file.
 
-The ESP32-P4-ETH enclosure does not require a separate brace file as the brace is
-built into the back.
+The ESP32-P4-ETH enclosure does not require a separate brace file as the brace
+is built into the back.
 
 **Notes:**
 
@@ -105,32 +101,27 @@ built into the back.
 
 ## Group 2 - other user builds using various combinations of hardware
 
-2.1 **For Espressif ESP32-S31 Functional Coreboard-1**
-(LCD + Sparkfun GNSS Receiver, optional TF Card Reader)
-Solidcraft [source file](./SolidCraft/ESP32TimeServer_S31_Case.sc) 
+2.1 **For Espressif ESP32-S31 Functional Coreboard-1** (LCD + Sparkfun GNSS
+Receiver, optional TF Card Reader) Solidcraft
+[source file](./SolidCraft/ESP32TimeServer_S31_Case.sc)
 <https://www.printables.com/model/1911154-esp32-s31-functional-coreboard-1-case-for-esp32tim>
-
 
 2.2 with thanks to Github and Printables user Duglum:
 
-**Various case designs for use with the ESP32-P4-ETH and
-ESP32-P4-WIFI6-ETH dev boards** (with and without the POE options)
-(without an LCD or an uptime/Reset button)
+**Various case designs for use with the ESP32-P4-ETH and ESP32-P4-WIFI6-ETH dev
+boards** (with and without the POE options) (without an LCD or an uptime/Reset
+button)
 
 <https://www.printables.com/model/1821834-case-for-waveshare-esp32-p4>
 
 2.3 remix of 2.2 above for the ESP32-P4-WIFI6-ETH (only)
-  
+
 - taller case to accommodate W2812 RGB LED mount
 
 - added accommodations for a TF Card
-  
-- added lid with W2812 RGB  LED mount
-  
+- added lid with W2812 RGB LED mount
 - added solid lid (no W2812 LED mount or slashes)
-  
 - added compartment for a GT-U16 GNSS receiver
-  
 - added wall mount holder
 
 <https://www.printables.com/model/1916146-waveshare-esp32-p4-wifi-poe-eth-case-optional-wall>

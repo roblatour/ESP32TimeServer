@@ -1,7 +1,7 @@
 """Upload a raw application image to the native HTTP Ethernet updater."""
 
 ## ESP32 Time Server
-## Copyright Rob Latour, 2026
+## Copyright Rob Latour, 2027
 ## License: MIT
 ## Website: https://github.com/roblatour/ESP32TimeServer
 

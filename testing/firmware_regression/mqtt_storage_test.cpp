@@ -1,3 +1,6 @@
+// Exercises the real MQTT queue storage (main/custom/mqtt/mqtt_storage.cpp), the destination binding in
+// mqtt_service.cpp and the queue status indicators in ui/status_display.cpp. File and directory access is faked.
+// Argument: the MQTT QoS under test.
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -8,48 +11,29 @@
 #include <new>
 #include <string>
 #include <vector>
-#include "mqtt_report_queue.h"
+#include <dirent.h>
+#include <unistd.h>
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 
-static constexpr int MQTT_QOS = TEST_MQTT_QOS;
-#include "mqtt_runtime_fixture.h"
-static constexpr size_t MQTT_RAM_QUEUE_BYTES = 64 * 1024;
-static constexpr size_t MQTT_TF_REPORT_READ_LIMIT = 48 * 1024;
-static constexpr const char *TAG = "storage-test";
-static constexpr char TF_QUEUE_DIRECTORY[] = "/tfcard/Queue";
-static char s_mqtt_payload[1024];
-static std::atomic<bool> s_tf_queue_available{false}, s_mqtt_connected{true};
-static std::atomic<size_t> s_mqtt_queued_messages_count{0};
-static uint32_t s_mqtt_queued_messages_discarded = 0;
-static uint64_t s_tf_queue_next_sequence = 0;
 static unsigned logs = 0;
-static void record_log(const char *, const char *, ...) { ++logs; }
-#define TIMING_LOGE(...)             \
-    do                               \
-    {                                \
-        if (debugEnabled)            \
-            record_log(__VA_ARGS__); \
-    } while (0)
-#define TIMING_LOGW(...) TIMING_LOGE(__VA_ARGS__)
-#define TIMING_LOGI(...) TIMING_LOGE(__VA_ARGS__)
-#define ESP_LOGI(...) record_log(__VA_ARGS__)
-#define ESP_LOGW(...) record_log(__VA_ARGS__)
+void esp_log_write(esp_log_level_t, const char *, const char *, ...) { ++logs; }
 
-static constexpr unsigned MALLOC_CAP_INTERNAL = 1, MALLOC_CAP_8BIT = 2;
 static size_t free_heap = 256 * 1024, largest_block = 128 * 1024;
 static bool fail_allocation = false, fragment_after_allocation = false;
 static unsigned allocations = 0, frees = 0;
 static size_t allocated_bytes = 0;
-static size_t heap_caps_get_free_size(unsigned caps)
+size_t heap_caps_get_free_size(uint32_t caps)
 {
     assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return free_heap - allocated_bytes;
 }
-static size_t heap_caps_get_largest_free_block(unsigned caps)
+size_t heap_caps_get_largest_free_block(uint32_t caps)
 {
     assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     return allocated_bytes && fragment_after_allocation ? 16 * 1024 - 1 : largest_block;
 }
-static void *heap_caps_malloc(size_t bytes, unsigned caps)
+void *heap_caps_malloc(size_t bytes, uint32_t caps)
 {
     assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     ++allocations;
@@ -60,7 +44,7 @@ static void *heap_caps_malloc(size_t bytes, unsigned caps)
     assert(result != nullptr);
     return result;
 }
-static void heap_caps_free(void *storage)
+void heap_caps_free(void *storage)
 {
     ++frees;
     allocated_bytes = 0;
@@ -93,17 +77,13 @@ static unsigned writes = 0, removes = 0, publishes = 0;
 static bool publish_ok = true;
 static std::string stored_payload = "stored";
 static std::string published;
-struct DIR
+struct host_dir
 {
-};
-struct dirent
-{
-    char d_name[32];
 };
 static DIR mock_directory;
-static DIR *opendir(const char *path)
+DIR *opendir(const char *path)
 {
-    assert(std::strcmp(path, TF_QUEUE_DIRECTORY) == 0);
+    assert(std::strcmp(path, "/tfcard/Queue") == 0);
     directory_index = 0;
     if (failure == failure_t::directory_open)
     {
@@ -112,7 +92,7 @@ static DIR *opendir(const char *path)
     }
     return &mock_directory;
 }
-static dirent *readdir(DIR *)
+dirent *readdir(DIR *)
 {
     static dirent entry;
     if (failure == failure_t::directory_read)
@@ -125,7 +105,16 @@ static dirent *readdir(DIR *)
     std::snprintf(entry.d_name, sizeof(entry.d_name), "%s", names[directory_index++].c_str());
     return &entry;
 }
-static int closedir(DIR *) { return failure == failure_t::directory_close ? -1 : 0; }
+int closedir(DIR *) { return failure == failure_t::directory_close ? -1 : 0; }
+int fsync(int)
+{
+    if (failure == failure_t::sync)
+    {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
 static FILE *test_fopen(const char *, const char *mode)
 {
     if (failure == failure_t::open)
@@ -166,15 +155,6 @@ static int test_fflush(FILE *file)
         return -1;
     }
     return std::fflush(file);
-}
-static int fsync(int)
-{
-    if (failure == failure_t::sync)
-    {
-        errno = EIO;
-        return -1;
-    }
-    return 0;
 }
 static int test_fileno(FILE *) { return 1; }
 static int test_fclose(FILE *file)
@@ -225,12 +205,6 @@ static size_t test_fread(void *data, size_t size, size_t count, FILE *file)
 {
     return failure == failure_t::read ? 0 : std::fread(data, size, count, file);
 }
-static bool mqtt_publish_queued_report(const char *payload, size_t length)
-{
-    ++publishes;
-    published.assign(payload, length);
-    return publish_ok;
-}
 #define fopen test_fopen
 #define fileno test_fileno
 #define unlink test_unlink
@@ -241,10 +215,10 @@ static bool mqtt_publish_queued_report(const char *payload, size_t length)
 #define fseek test_fseek
 #define ftell test_ftell
 #define fread test_fread
-#include "mqtt_storage_under_test.h"
-#if MQTT_LIVE_DESTINATION_TEST
-#include "mqtt_destination_under_test.h"
-#endif
+#include "custom/mqtt/mqtt_storage.cpp"
+#define TAG mqtt_service_TAG
+#include "custom/mqtt/mqtt_service.cpp"
+#undef TAG
 #undef fopen
 #undef fwrite
 #undef fflush
@@ -255,82 +229,68 @@ static bool mqtt_publish_queued_report(const char *payload, size_t length)
 #undef fread
 #undef fileno
 #undef unlink
+#include "custom/ui/status_display.cpp"
 
-#define MQTT_ENABLED 1
-#define NTP_SERVER_ENABLED 1
-#define RGB_LED_MODULE 1
-#include "setting_types.c"
-struct sync_state_t
+// Publishing succeeds (or, for QoS 2, completes) according to publish_ok.
+int esp_mqtt_client_publish(esp_mqtt_client_handle_t, const char *, const char *data, int len, int, int)
 {
-    struct
-    {
-        bool sanity_mismatch = false, pps_missing = false, gnss_invalid = false, sync_stale = false;
-    } faults;
-};
+    ++publishes;
+    published.assign(data, static_cast<size_t>(len));
+    if (!publish_ok)
+        return -1;
+    s_mqtt_restart_publish_completed.store(true);
+    return 1;
+}
+bool webui::mqtt_settings_snapshot(webui::MqttSettings &out)
+{
+    out = {};
+    out.generation = s_mqtt_settings.generation;
+    out.features = webui::feature_mqtt;
+    return true;
+}
+
 static sync_state_t sync_state;
-static sync_state_t get_sync_state_snapshot() { return sync_state; }
+sync_state_t get_sync_state_snapshot() { return sync_state; }
 static bool holdover = false;
-static bool time_service_holdover_active() { return holdover; }
-static std::atomic<bool> s_saved_gnss_baud_communication_failed{false}, s_time_setting_in_progress{false};
-static std::atomic<bool> s_ethernet_connected{true}, s_ntp_external_responses_enabled{true};
-static std::atomic<bool> s_mqtt_setup_failed{false}, s_gnss_locked{true};
-static std::atomic<bool> s_open_for_business_message_written{true};
-static std::atomic<bool> s_gnss_pps_startup_qualification_in_progress{false}, s_pps_discipline_active{false};
-static std::atomic<bool> s_startup_network_gate_met{true};
-static void *s_net_event_group = nullptr;
-static unsigned xEventGroupGetBits(void *) { return 1; }
-static bool has_usable_network_address(unsigned bits) { return bits != 0; }
-enum class ntp_transport_health_t
-{
-    healthy,
-    stalled
-};
-static std::atomic<ntp_transport_health_t> s_ntp_transport_health{ntp_transport_health_t::healthy};
-static bool ntp_load_shedding_active() { return false; }
-static constexpr RGB_LED_Colour LED_normal = RGB_LED_Colour::green, LED_warning = RGB_LED_Colour::yellow,
-                                LED_critical = RGB_LED_Colour::red, LED_alert = RGB_LED_Colour::orange,
-                                LED_sync = RGB_LED_Colour::white, LED_button_push = RGB_LED_Colour::pink,
-                                LED_startup = RGB_LED_Colour::blue;
+bool time_service_holdover_active() { return holdover; }
 static int64_t now_us = 0;
-static int64_t esp_timer_get_time() { return now_us; }
-static unsigned s_ws2812_brightness = 255;
-static void *s_ws2812_strip = nullptr;
+int64_t esp_timer_get_time() { return now_us; }
 static unsigned rgb_red = 0, rgb_green = 0, rgb_blue = 0;
-static int led_strip_set_pixel(void *, int, unsigned red, unsigned green, unsigned blue)
+esp_err_t led_strip_set_pixel(led_strip_handle_t, uint32_t, uint32_t red, uint32_t green, uint32_t blue)
 {
     rgb_red = red;
     rgb_green = green;
     rgb_blue = blue;
-    return 0;
+    return ESP_OK;
 }
-static int led_strip_refresh(void *) { return 0; }
-static constexpr int RGB_LED_Brightness_Percent = 100;
-enum ledc_mode_t
-{
-    LEDC_LOW_SPEED_MODE
-};
-enum ledc_channel_t
-{
-    LEDC_CHANNEL_0,
-    LEDC_CHANNEL_1,
-    LEDC_CHANNEL_2
-};
 static unsigned pwm[3]{}, pwm_updates = 0;
-static int ledc_set_duty(ledc_mode_t, ledc_channel_t channel, uint32_t duty)
+esp_err_t ledc_set_duty(ledc_mode_t, ledc_channel_t channel, uint32_t duty)
 {
     pwm[channel] = duty;
-    return 0;
+    return ESP_OK;
 }
-static int ledc_update_duty(ledc_mode_t, ledc_channel_t)
+esp_err_t ledc_update_duty(ledc_mode_t, ledc_channel_t)
 {
     ++pwm_updates;
-    return 0;
+    return ESP_OK;
 }
-#define ESP_ERROR_CHECK(result) assert((result) == 0)
-#include "mqtt_storage_status_under_test.h"
+// Not reached here; defined because the generated defaults cannot name these vendor types.
+esp_err_t led_strip_refresh(led_strip_handle_t) { return ESP_OK; }
+esp_err_t led_strip_new_rmt_device(const led_strip_config_t *, const led_strip_rmt_config_t *, led_strip_handle_t *) { return ESP_FAIL; }
+esp_err_t ledc_timer_config(const ledc_timer_config_t *) { return ESP_FAIL; }
+esp_err_t ledc_channel_config(const ledc_channel_config_t *) { return ESP_FAIL; }
+esp_err_t esp_vfs_fat_sdmmc_mount(const char *, const sdmmc_host_t *, const void *, const esp_vfs_fat_mount_config_t *, sdmmc_card_t **) { return ESP_FAIL; }
+esp_err_t esp_vfs_fat_sdcard_unmount(const char *, sdmmc_card_t *) { return ESP_FAIL; }
+FRESULT f_getfree(const char *, DWORD *, FATFS **) { return FR_OK; }
+esp_err_t sd_pwr_ctrl_new_on_chip_ldo(const sd_pwr_ctrl_ldo_config_t *, sd_pwr_ctrl_handle_t *) { return ESP_FAIL; }
+esp_err_t sd_pwr_ctrl_del_on_chip_ldo(sd_pwr_ctrl_handle_t) { return ESP_FAIL; }
 
 static void check_status()
 {
+    s_ethernet_connected.store(true);
+    s_gnss_locked.store(true);
+    s_startup_network_gate_met.store(true);
+    s_open_for_business_message_written.store(true);
     webuiRgbLedBrightnessPercent.store(100, std::memory_order_release);
     rgbLedModule = 2;
     control_RGB_LED(RGB_LED_Colour::red, true);
@@ -422,9 +382,14 @@ static void reset()
     published.clear();
 }
 
-int main()
+int main(int argc, char **argv)
 {
-#if MQTT_LIVE_DESTINATION_TEST
+    assert(argc == 2);
+    const int qos = std::atoi(argv[1]);
+    assert(qos >= 0 && qos <= 2);
+    s_mqtt_client = reinterpret_cast<esp_mqtt_client_handle_t>(&mock_directory);
+    mqttEnabled = true;
+#if !CONFIG_HEAP_ABORT_WHEN_ALLOCATION_FAILS
     reset();
     s_mqtt_settings.qos = 1;
     s_tf_queue_available = false;
@@ -459,8 +424,8 @@ int main()
     names.assign(300, "unrelated.txt");
     mqtt_prepare_destination_queue(true);
     assert(!s_tf_queue_available && directory_index == 257 && removes == 0 && writes == 0);
-    s_mqtt_settings.qos = MQTT_QOS;
 #endif
+    s_mqtt_settings.qos = static_cast<uint8_t>(qos);
     reset();
     check_status();
     std::puts("PASS: Startup LED: solid blue without PPS or network, cyan flashing while disciplined PPS waits on the network");
@@ -469,7 +434,7 @@ int main()
     assert(snapshot.count == 2 && snapshot.next_sequence == 0x1003);
     assert(std::strcmp(snapshot.oldest_path, "/tfcard/Queue/R0000000.001") == 0);
     assert(allocations == 0);
-    if (MQTT_QOS == 0)
+    if (qos == 0)
     {
         assert(!mqtt_allocate_ram_queue() && !mqtt_enqueue_report("new"));
         mqtt_send_queued_messages();

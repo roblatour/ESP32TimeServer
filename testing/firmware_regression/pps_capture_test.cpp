@@ -1,119 +1,79 @@
 #include <atomic>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include "ESP32TimeServerSettings.h"
+#include "esp_err.h"
+#include "esp_log.h"
 
-#define PTP_FREE_RUNNING 1
-#define PPS_ISR_LATENCY_AUTO 0
-#define debugEnabled 0
-#define TIMING_LOGI(...) \
-    do                   \
-    {                    \
-    } while (0)
-#define ESP_LOGI(...) ((void)0)
-static const char *TAG = "test";
-#define TIMING_LOGW(...) \
-    do                   \
-    {                    \
-        ++warnings;      \
-    } while (0)
-#define TIMING_LOGE(...) \
-    do                   \
-    {                    \
-        ++warnings;      \
-    } while (0)
+struct check_failure
+{
+};
+#undef ESP_ERROR_CHECK
 #define ESP_ERROR_CHECK(expr)      \
     do                             \
     {                              \
         if ((expr) != ESP_OK)      \
             throw check_failure{}; \
     } while (0)
+// The loopback pin is a compile-time setting; the test varies it at run time.
+static int s_test_loopback_pin = 54;
+#define PTPPPSLoopbackPin s_test_loopback_pin
+#define TAG pps_capture_TAG
+#include "custom/timing/pps_capture.cpp"
+#undef TAG
+#define TAG ptp_clock_TAG
+#include "custom/ptp/ptp_clock.cpp"
+#undef TAG
 
-using esp_err_t = int;
-using gpio_num_t = int;
-struct check_failure
-{
-};
-static constexpr int ESP_OK = 0;
-static constexpr int ESP_ERR_INVALID_STATE = 1;
-static constexpr int CHIP_ESP32P4 = 4;
-static constexpr int CHIP_ESP32S31 = 31;
-static constexpr int MCPWM_CAPTURE_CLK_SRC_DEFAULT = 0;
-static constexpr int GPIO_PULLDOWN_ONLY = 2;
-static constexpr uint32_t PPS_CAPTURE_RESOLUTION_HZ = 80000000;
-static constexpr int PPSPin = 33;
-static int PTPPPSLoopbackPin = 54;
-struct esp_chip_info_t
-{
-    int model, revision;
-};
-struct esp_eth_mac_t
-{
-};
-struct Channel
+struct mcpwm_cap_channel_t
 {
     bool registered = false;
     bool enabled = false;
 };
-using mcpwm_cap_channel_handle_t = Channel *;
-using mcpwm_cap_timer_handle_t = int *;
-struct mcpwm_capture_timer_config_t
+struct mcpwm_cap_timer_t
 {
-    int group_id = 0;
-    int clk_src = 0;
-    uint32_t resolution_hz = 0;
 };
-struct mcpwm_capture_channel_config_t
-{
-    int gpio_num = 0;
-    int prescale = 0;
-    struct
-    {
-        bool pos_edge = false;
-    } flags;
-};
-struct mcpwm_capture_event_callbacks_t
-{
-    void (*on_cap)() = nullptr;
-};
-static void pps_capture_callback() {}
-static void ptp_pps_capture_callback() {}
-static void setup_ptp_pps_capture();
-
-static mcpwm_cap_timer_handle_t s_pps_capture_timer;
-static mcpwm_cap_channel_handle_t s_pps_capture_channel;
-static mcpwm_cap_channel_handle_t s_ptp_pps_capture_channel;
-static uint32_t s_pps_capture_hz;
-static bool s_ptp_pps_capture_enabled;
-static bool s_ptp_pps_output_configured;
-static std::atomic<bool> s_ptp_loopback_active{false};
-static Channel channels[2];
-static int timer;
+static mcpwm_cap_channel_t channels[2];
+static mcpwm_cap_timer_t timer;
 static int core, interrupt_core, model, revision, allocations, registrations, enables, deletions, warnings;
 static int output_calls, pull_mode_calls;
 static uint32_t capture_resolution;
 static bool reserved_output, pad_input, fail_allocation, fail_registration, fail_enable, fail_frequency;
 
-static void esp_chip_info(esp_chip_info_t *info)
+void esp_log_write(esp_log_level_t level, const char *, const char *, ...)
 {
-    info->model = model;
-    info->revision = revision;
+    if (level == ESP_LOG_WARN || level == ESP_LOG_ERROR)
+        ++warnings;
 }
-static esp_err_t mcpwm_new_capture_timer(const mcpwm_capture_timer_config_t *, mcpwm_cap_timer_handle_t *out)
+const char *esp_err_to_name(esp_err_t) { return "injected error"; }
+static esp_chip_info_t chip(int chip_model, int chip_revision)
+{
+    esp_chip_info_t info{};
+    info.model = static_cast<esp_chip_model_t>(chip_model);
+    info.revision = static_cast<uint16_t>(chip_revision);
+    return info;
+}
+void esp_chip_info(esp_chip_info_t *info)
+{
+    *info = chip(model, revision);
+}
+esp_err_t mcpwm_new_capture_timer(const mcpwm_capture_timer_config_t *, mcpwm_cap_timer_handle_t *out)
 {
     *out = &timer;
     return ESP_OK;
 }
-static esp_err_t mcpwm_capture_timer_get_resolution(mcpwm_cap_timer_handle_t, uint32_t *out)
+esp_err_t mcpwm_capture_timer_get_resolution(mcpwm_cap_timer_handle_t, uint32_t *out)
 {
     *out = capture_resolution;
     return ESP_OK;
 }
-static esp_err_t mcpwm_capture_timer_enable(mcpwm_cap_timer_handle_t) { return ESP_OK; }
-static esp_err_t mcpwm_capture_timer_start(mcpwm_cap_timer_handle_t) { return ESP_OK; }
-static esp_err_t mcpwm_new_capture_channel(mcpwm_cap_timer_handle_t, const mcpwm_capture_channel_config_t *config,
-                                           mcpwm_cap_channel_handle_t *out)
+esp_err_t mcpwm_capture_timer_enable(mcpwm_cap_timer_handle_t) { return ESP_OK; }
+esp_err_t mcpwm_capture_timer_start(mcpwm_cap_timer_handle_t) { return ESP_OK; }
+esp_err_t mcpwm_new_capture_channel(mcpwm_cap_timer_handle_t, const mcpwm_capture_channel_config_t *config,
+                                    mcpwm_cap_channel_handle_t *out)
 {
     assert(allocations < 2);
     assert(config->prescale == 1 && config->flags.pos_edge);
@@ -123,8 +83,8 @@ static esp_err_t mcpwm_new_capture_channel(mcpwm_cap_timer_handle_t, const mcpwm
     pad_input = true;
     return ESP_OK;
 }
-static esp_err_t mcpwm_capture_channel_register_event_callbacks(mcpwm_cap_channel_handle_t channel,
-                                                                const mcpwm_capture_event_callbacks_t *, void *)
+esp_err_t mcpwm_capture_channel_register_event_callbacks(mcpwm_cap_channel_handle_t channel,
+                                                         const mcpwm_capture_event_callbacks_t *, void *)
 {
     ++registrations;
     if (interrupt_core < 0)
@@ -134,7 +94,7 @@ static esp_err_t mcpwm_capture_channel_register_event_callbacks(mcpwm_cap_channe
     channel->registered = true;
     return ESP_OK;
 }
-static esp_err_t mcpwm_capture_channel_enable(mcpwm_cap_channel_handle_t channel)
+esp_err_t mcpwm_capture_channel_enable(mcpwm_cap_channel_handle_t channel)
 {
     assert(channel->registered && !channel->enabled);
     ++enables;
@@ -143,13 +103,13 @@ static esp_err_t mcpwm_capture_channel_enable(mcpwm_cap_channel_handle_t channel
     channel->enabled = true;
     return ESP_OK;
 }
-static esp_err_t mcpwm_del_capture_channel(mcpwm_cap_channel_handle_t channel)
+esp_err_t mcpwm_del_capture_channel(mcpwm_cap_channel_handle_t channel)
 {
     assert(!channel->enabled);
     ++deletions;
     return ESP_OK;
 }
-static esp_err_t esp_eth_mac_set_pps_out_gpio(esp_eth_mac_t *, int)
+esp_err_t esp_eth_mac_set_pps_out_gpio(esp_eth_mac_t *, int)
 {
     ++output_calls;
     if (reserved_output)
@@ -158,24 +118,23 @@ static esp_err_t esp_eth_mac_set_pps_out_gpio(esp_eth_mac_t *, int)
     pad_input = false;
     return ESP_OK;
 }
-static esp_err_t esp_eth_mac_set_pps_out_freq(esp_eth_mac_t *, int frequency)
+esp_err_t esp_eth_mac_set_pps_out_freq(esp_eth_mac_t *, uint32_t frequency)
 {
     assert(frequency == 0);
     return fail_frequency ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
-static esp_err_t gpio_input_enable(gpio_num_t)
+esp_err_t gpio_input_enable(gpio_num_t)
 {
     pad_input = true;
     return ESP_OK;
 }
-static esp_err_t gpio_set_pull_mode(gpio_num_t pin, int mode)
+esp_err_t gpio_set_pull_mode(gpio_num_t pin, gpio_pull_mode_t mode)
 {
     assert(pin == PPSPin && mode == GPIO_PULLDOWN_ONLY && allocations == 1 && enables == 0);
     ++pull_mode_calls;
     return ESP_OK;
 }
 
-#include "pps_capture_under_test.h"
 
 static void reset()
 {
@@ -201,8 +160,9 @@ static void reset()
 
 int main()
 {
-    esp_eth_mac_t mac;
+    esp_eth_mac_t mac{};
     reset();
+    s_pps_capture_hz = 0;
     capture_resolution = 0;
     try
     {
@@ -216,21 +176,21 @@ int main()
 
     reset();
 #if CONFIG_IDF_TARGET_ESP32P4
-    assert(!ptp_pps_output_available({CHIP_ESP32P4, 299}));
-    assert(!ptp_pps_output_available({CHIP_ESP32S31, 0}));
+    assert(!ptp_pps_output_available(chip(CHIP_ESP32P4, 299)));
+    assert(!ptp_pps_output_available(chip(CHIP_ESP32S31, 0)));
     if (CONFIG_ESP32P4_REV_MIN_FULL < 300)
     {
-        assert(!ptp_pps_output_available({CHIP_ESP32P4, 300}));
+        assert(!ptp_pps_output_available(chip(CHIP_ESP32P4, 300)));
         setup_pps_input();
         assert(s_ptp_pps_capture_channel == nullptr && warnings == 1 && pull_mode_calls == 1);
         std::puts("PASS: P4 pre-v3 build cannot activate loopback on a newer chip");
         return 0;
     }
-    assert(ptp_pps_output_available({CHIP_ESP32P4, 300}));
+    assert(ptp_pps_output_available(chip(CHIP_ESP32P4, 300)));
 #else
-    assert(ptp_pps_output_available({CHIP_ESP32S31, 0}));
-    assert(ptp_pps_output_available({CHIP_ESP32S31, 299}));
-    assert(!ptp_pps_output_available({CHIP_ESP32P4, 300}));
+    assert(ptp_pps_output_available(chip(CHIP_ESP32S31, 0)));
+    assert(ptp_pps_output_available(chip(CHIP_ESP32S31, 299)));
+    assert(!ptp_pps_output_available(chip(CHIP_ESP32P4, 300)));
 #endif
     setup_pps_input();
     assert(registrations == 2 && interrupt_core == 0 && !channels[1].enabled && pull_mode_calls == 1);

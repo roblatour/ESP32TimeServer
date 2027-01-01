@@ -1,5 +1,5 @@
 // ESP32 Time Server
-// Copyright Rob Latour, 2026
+// Copyright Rob Latour, 2027
 // License: MIT
 // Website: https://github.com/roblatour/ESP32TimeServer
 //
@@ -138,8 +138,7 @@ bool ntp_cache_update(uint32_t ip, uint64_t t2, uint64_t t3)
         }
     }
     s_compact_ipv4_records[selected] = (ntp_cache_ipv4_record_t){
-        .prev_t2 = t2, .prev_t3 = t3, .client_ip = ip,
-        .last_seen_active = now | NTP_CACHE_ACTIVE_FLAG};
+        .prev_t2 = t2, .prev_t3 = t3, .client_ip = ip, .last_seen_active = now | NTP_CACHE_ACTIVE_FLAG};
     xSemaphoreGive(s_mutex);
     return true;
 }
@@ -208,8 +207,7 @@ bool ntp_cache_update_ipv6(const struct in6_addr *ip, uint64_t t2, uint64_t t3)
         }
     }
     s_compact_ipv6_records[selected] = (ntp_cache_ipv6_record_t){
-        .prev_t2 = t2, .prev_t3 = t3, .client_ip = *ip,
-        .last_seen_active = now | NTP_CACHE_ACTIVE_FLAG};
+        .prev_t2 = t2, .prev_t3 = t3, .client_ip = *ip, .last_seen_active = now | NTP_CACHE_ACTIVE_FLAG};
     xSemaphoreGive(s_mutex);
     return true;
 }

@@ -1,55 +1,40 @@
 #include <atomic>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
+#include <iterator>
+#include <map>
 #include <string>
 #include <vector>
-#include "gnss_receiver.h"
-#include "leap_fixture.h"
+#include "custom/gnss_uart.h"
+// acquire_sync_candidate and the stationary-mode step after the first synchronisation are static functions of this
+// module; the GNSS service, time base and sync state are linked as real modules.
+#include "custom/gnss/gnss_time_sync.cpp"
 
-#define pdMS_TO_TICKS(ms) (ms)
-template <typename... Args>
-static void test_log(Args...) {}
-static constexpr const char *TAG = "sync-test";
-#define TIMING_LOGI(...) test_log(__VA_ARGS__)
-#define TIMING_LOGW(...) test_log(__VA_ARGS__)
-#define TIMING_LOGE(...) test_log(__VA_ARGS__)
-#define ESP_LOGE(...) do {} while (0)
+static constexpr uint8_t DYN_MODEL_STATIONARY = 2, DYN_MODEL_UNKNOWN = 255;
+static constexpr uint32_t PVT_UART1_RATE_KEY = 0x20910007, DYNAMIC_MODEL_KEY = 0x20110021;
 
 static std::vector<std::string> s_gnss_info_logs, s_gnss_warning_logs;
-template <typename... Args>
-static void record_gnss_log(bool warning, const char *, const char *format, Args... args)
+static bool s_capture_logs = false;
+
+void esp_log_write(esp_log_level_t level, const char *, const char *format, ...)
 {
+    if (!s_capture_logs)
+        return;
+    assert(level == ESP_LOG_INFO || level == ESP_LOG_WARN);
     char message[192];
-    const int length = std::snprintf(message, sizeof(message), format, args...);
+    va_list args;
+    va_start(args, format);
+    const int length = std::vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
     assert(length >= 0 && static_cast<size_t>(length) < sizeof(message));
-    (warning ? s_gnss_warning_logs : s_gnss_info_logs).emplace_back(message);
-}
-#define ESP_LOGI(...) record_gnss_log(false, __VA_ARGS__)
-#define ESP_LOGW(...) record_gnss_log(true, __VA_ARGS__)
-#define UBLOX_COMPLIANT_GNSS_RECEIVER_ENABLED 1
-static constexpr uint8_t DYN_MODEL_STATIONARY = 2, DYN_MODEL_UNKNOWN = 255;
-
-namespace gnss
-{
-    const char *status_name(Status) { return "mock status"; }
+    (level == ESP_LOG_WARN ? s_gnss_warning_logs : s_gnss_info_logs).emplace_back(message);
 }
 
-struct sync_faults_t
-{
-    bool pps_missing = false, gnss_invalid = false;
-};
-struct sync_candidate_t
-{
-    time_t candidate_time = 0;
-    int64_t pps_release_time_us = 0;
-    bool use_pps_alignment = false, used_nmea_fallback = false;
-    sync_faults_t failures{};
-};
-struct PpsCaptureEvent { int64_t approximate_edge_us = 0; };
-struct nmea_rmc_time_t { int year, month, day, hour, minute, second; };
 static gnss::TimeSolution make_pvt()
 {
     gnss::TimeSolution pvt{};
@@ -62,12 +47,7 @@ static gnss::TimeSolution make_pvt()
     return pvt;
 }
 
-static gnss::TimeSolution s_gnss_time_solution{};
-
 static int64_t s_now_us = 1000000;
-static bool s_use_nmea_fallback = false;
-static std::atomic<bool> s_time_has_been_set{false};
-static constexpr int64_t Max_Sync_Attempt_Us = 10000000;
 static bool s_have_pps = true, s_poll_ok = true, s_late = false;
 static bool s_slow_receiver = false;
 static bool s_nmea_valid = true, s_nmea_late = false;
@@ -76,16 +56,250 @@ static int s_nmea_year = 2026, s_nmea_month = 10, s_nmea_day = 20;
 static int s_nmea_second_override = -1;
 static int s_fraction_case = 0;
 static int s_calendar_case = 0;
-static int64_t esp_timer_get_time() { return s_now_us; }
-static void display_line(uint8_t, const char *) {}
-static void clear_pps_events() {}
-static bool wait_for_pps_capture_event(PpsCaptureEvent *event, uint32_t)
+static bool s_uart_read_failed = false;
+
+// UBX receiver behind the GNSS UART, driven by the host clock. It answers the production gnss::Receiver.
+static struct
+{
+    gnss::TimeSolution packet = make_pvt();
+    gnss::LeapInformation leap_packet{0, 0, 3, 2, 2, 18, 0, 0};
+    bool automatic = false;
+    bool drain_due = false, flushed = false;
+    unsigned polls = 0, drains = 0;
+    bool stationary_ack = true;
+    uint8_t dynamic_model = DYN_MODEL_STATIONARY;
+    unsigned model_writes = 0, model_reads = 0;
+    std::map<uint32_t, uint32_t> configuration;
+    std::vector<uint8_t> command;
+    std::deque<std::pair<int64_t, std::vector<uint8_t>>> frames;
+    std::deque<uint8_t> rx;
+} s_receiver;
+
+static uint32_t read_u32(const uint8_t *bytes)
+{
+    return static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+           (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
+}
+
+static void put_u32(std::vector<uint8_t> &bytes, size_t offset, uint32_t value)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        bytes[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+}
+
+static void queue_frame(uint8_t cls, uint8_t id, const std::vector<uint8_t> &payload, int64_t ready_us)
+{
+    std::vector<uint8_t> frame = {0xb5, 0x62, cls, id, static_cast<uint8_t>(payload.size()),
+                                  static_cast<uint8_t>(payload.size() >> 8)};
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    uint8_t a = 0, b = 0;
+    for (size_t i = 2; i < frame.size(); ++i)
+    {
+        a = static_cast<uint8_t>(a + frame[i]);
+        b = static_cast<uint8_t>(b + a);
+    }
+    frame.push_back(a);
+    frame.push_back(b);
+    auto position = s_receiver.frames.end();
+    while (position != s_receiver.frames.begin() && std::prev(position)->first > ready_us)
+        --position;
+    s_receiver.frames.insert(position, {ready_us, frame});
+}
+
+static void release_received_frames()
+{
+    while (!s_receiver.frames.empty() && s_receiver.frames.front().first <= s_now_us)
+    {
+        const auto &frame = s_receiver.frames.front().second;
+        s_receiver.rx.insert(s_receiver.rx.end(), frame.begin(), frame.end());
+        s_receiver.frames.pop_front();
+    }
+}
+
+// The navigation solution the receiver reports when it is produced at now_us.
+static void queue_pvt(int64_t now_us, int64_t ready_us)
+{
+    auto &packet = s_receiver.packet;
+    ++s_receiver.polls;
+    packet.second = static_cast<uint8_t>(now_us / 1000000);
+    packet.itow = static_cast<uint32_t>(now_us / 1000);
+    packet.nano = 0;
+    if (s_fraction_case == 1)
+    {
+        --packet.second;
+        packet.nano = 999999990;
+    }
+    else if (s_fraction_case == 2)
+    {
+        ++packet.second;
+        packet.nano = -999999990;
+    }
+    if (s_calendar_case != 0)
+    {
+        packet.year = 2026;
+        packet.month = 12;
+        packet.day = 31;
+        packet.hour = 23;
+        packet.minute = 59;
+        packet.second = s_calendar_case == 3 ? 58 : s_calendar_case == 4 || s_calendar_case == 6 ? 59 : 60;
+        if (s_calendar_case == 2 || s_calendar_case == 7)
+        {
+            packet.year = 2027;
+            packet.month = packet.day = 1;
+            packet.hour = packet.minute = packet.second = 0;
+        }
+        if (s_calendar_case == 6)
+            packet.nano = 999999990;
+        if (s_calendar_case == 7)
+            packet.nano = -999999990;
+    }
+    std::vector<uint8_t> payload(92, 0);
+    put_u32(payload, 0, packet.itow);
+    payload[4] = static_cast<uint8_t>(packet.year);
+    payload[5] = static_cast<uint8_t>(packet.year >> 8);
+    payload[6] = packet.month;
+    payload[7] = packet.day;
+    payload[8] = packet.hour;
+    payload[9] = packet.minute;
+    payload[10] = packet.second;
+    payload[11] = static_cast<uint8_t>((packet.date_valid ? 1 : 0) | (packet.time_valid ? 2 : 0) |
+                                       (packet.fully_resolved ? 4 : 0));
+    put_u32(payload, 16, static_cast<uint32_t>(packet.nano));
+    payload[20] = packet.fix_type;
+    payload[21] = packet.fix_ok ? 1 : 0;
+    payload[23] = packet.satellites;
+    queue_frame(0x01, 0x07, payload, ready_us);
+}
+
+static void respond(const std::vector<uint8_t> &command)
+{
+    const uint8_t cls = command[2], id = command[3];
+    const size_t length = command[4] | (static_cast<size_t>(command[5]) << 8);
+    const uint8_t *payload = command.data() + 6;
+    if (cls == 0x06 && id == 0x8a)
+    {
+        assert(length == 9 && payload[1] == 1);
+        const uint32_t key = read_u32(payload + 4);
+        if (key == DYNAMIC_MODEL_KEY)
+        {
+            // The receiver acknowledges without changing its model; the readback reports the model in use.
+            assert(payload[8] == DYN_MODEL_STATIONARY);
+            ++s_receiver.model_writes;
+            if (s_receiver.stationary_ack)
+                queue_frame(0x05, 0x01, {cls, id}, s_now_us);
+            return;
+        }
+        s_receiver.configuration[key] = payload[8];
+        if (key == PVT_UART1_RATE_KEY)
+            s_receiver.automatic = payload[8] == 1;
+        queue_frame(0x05, 0x01, {cls, id}, s_now_us);
+    }
+    else if (cls == 0x06 && id == 0x8b)
+    {
+        assert(length == 8);
+        const uint32_t key = read_u32(payload + 4);
+        uint32_t value = s_receiver.configuration[key];
+        if (key == DYNAMIC_MODEL_KEY)
+        {
+            assert(s_receiver.model_writes == 1);
+            ++s_receiver.model_reads;
+            if (s_receiver.dynamic_model == DYN_MODEL_UNKNOWN)
+                return;
+            value = s_receiver.dynamic_model;
+        }
+        queue_frame(cls, id, {1, 0, 0, 0, payload[4], payload[5], payload[6], payload[7], static_cast<uint8_t>(value)},
+                    s_now_us);
+    }
+    else if (cls == 0x01 && id == 0x07 && length == 0)
+    {
+        if (!s_poll_ok)
+            return;
+        assert(s_receiver.flushed); // Every solution is requested after the pre-edge data was drained.
+        s_receiver.flushed = false;
+        queue_pvt(s_now_us, s_now_us + (s_slow_receiver ? 1100000 : s_late ? 1000000 : 5000));
+    }
+    else if (cls == 0x01 && id == 0x26 && length == 0)
+    {
+        if (!s_leap_poll_ok)
+            return;
+        const auto &leap = s_receiver.leap_packet;
+        std::vector<uint8_t> reply(24, 0);
+        put_u32(reply, 0, s_receiver.packet.itow);
+        reply[4] = leap.version;
+        reply[8] = leap.current_source;
+        reply[9] = static_cast<uint8_t>(leap.current_leap_seconds);
+        reply[10] = leap.change_source;
+        reply[11] = static_cast<uint8_t>(leap.leap_change);
+        put_u32(reply, 12, static_cast<uint32_t>(leap.time_to_event));
+        reply[23] = leap.valid;
+        queue_frame(cls, id, reply, s_now_us);
+    }
+    else
+        assert(false);
+}
+
+int64_t esp_timer_get_time() { return s_now_us; }
+void vTaskDelay(TickType_t ticks) { s_now_us += static_cast<int64_t>(ticks) * 1000; }
+
+esp_err_t gnss_uart_available(size_t *available)
+{
+    if (s_receiver.drain_due)
+    {
+        assert(s_now_us % 1000000 < 1000); // Draining after the 300 ms delay would discard the current solution.
+        s_receiver.drain_due = false;
+        s_receiver.flushed = true;
+        ++s_receiver.drains;
+    }
+    release_received_frames();
+    *available = s_receiver.rx.size();
+    return ESP_OK;
+}
+
+esp_err_t gnss_uart_read(uint8_t *buffer, size_t length, uint32_t timeout_ms, size_t *bytes_read)
+{
+    assert(timeout_ms == 0);
+    *bytes_read = 0;
+    if (s_uart_read_failed)
+        return ESP_FAIL;
+    release_received_frames();
+    while (*bytes_read < length && !s_receiver.rx.empty())
+    {
+        buffer[(*bytes_read)++] = s_receiver.rx.front();
+        s_receiver.rx.pop_front();
+    }
+    return ESP_OK;
+}
+
+esp_err_t gnss_uart_write(const uint8_t *buffer, size_t length, size_t *bytes_written)
+{
+    auto &command = s_receiver.command;
+    command.insert(command.end(), buffer, buffer + length);
+    *bytes_written = length;
+    if (command.size() >= 6 && command.size() == 8 + command[4] + (static_cast<size_t>(command[5]) << 8))
+    {
+        respond(command);
+        command.clear();
+    }
+    return ESP_OK;
+}
+
+void clear_pps_events() {}
+bool wait_for_pps_capture_event(PpsCaptureEvent *event, TickType_t)
 {
     s_now_us = (s_now_us / 1000000 + 1) * 1000000;
     event->approximate_edge_us = s_now_us;
+    if (s_have_pps && !s_use_nmea_fallback)
+    {
+        s_receiver.drain_due = true;
+        if (s_receiver.automatic && s_poll_ok)
+        {
+            const int64_t ready_us = s_now_us + (s_slow_receiver ? 1100000 : 100000);
+            queue_pvt(ready_us, ready_us);
+        }
+    }
     return s_have_pps;
 }
-static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *data, uint32_t timeout_ms, bool = true)
+bool wait_for_nmea_rmc_time(nmea_rmc_time_t *data, uint32_t timeout_ms, bool)
 {
     if (!s_nmea_valid)
     {
@@ -98,155 +312,43 @@ static bool wait_for_nmea_rmc_time(nmea_rmc_time_t *data, uint32_t timeout_ms, b
     s_now_us += s_nmea_late ? 1000000 : 100000;
     return true;
 }
-static bool s_uart_read_failed = false;
-static bool read_gnss_uart_byte(uint8_t *, bool *has_data)
-{
-    *has_data = false;
-    return !s_uart_read_failed;
-}
-
-static struct
-{
-    gnss::TimeSolution packet = make_pvt();
-    gnss::LeapInformation leap_packet{0, 0, 3, 2, 2, 18, 0, 0};
-    bool automatic = false;
-    gnss::Status leap_information(gnss::LeapInformation &data, uint32_t)
-    {
-        if (!s_leap_poll_ok)
-            return gnss::Status::timeout;
-        leap_packet.itow = packet.itow;
-        data = leap_packet;
-        return gnss::Status::ok;
-    }
-    bool pending = true, flushed = false;
-    unsigned polls = 0, drains = 0;
-    bool stationary_ack = true;
-    uint8_t dynamic_model = DYN_MODEL_STATIONARY;
-    unsigned model_writes = 0, model_reads = 0;
-    gnss::Status set_stationary_model(uint32_t max_wait_ms)
-    {
-        assert(max_wait_ms == 1500);
-        ++model_writes;
-        return stationary_ack ? gnss::Status::ok : gnss::Status::timeout;
-    }
-    gnss::Status read_dynamic_model(uint8_t &model, uint32_t max_wait_ms)
-    {
-        assert(model_writes == 1 && max_wait_ms == 1500);
-        ++model_reads;
-        if (dynamic_model == DYN_MODEL_UNKNOWN)
-            return gnss::Status::timeout;
-        model = dynamic_model;
-        return gnss::Status::ok;
-    }
-    int64_t ready_us = 0;
-    gnss::Status discard_pending_pvt()
-    {
-        assert(s_now_us % 1000000 < 1000); // Draining after the 300 ms delay would discard the current solution.
-        pending = false;
-        ++drains;
-        flushed = true;
-        ready_us = s_now_us + (s_slow_receiver ? 1100000 : 100000);
-        return gnss::Status::ok;
-    }
-    gnss::Status next_pvt(gnss::TimeSolution &solution, uint32_t max_wait_ms)
-    {
-        if (!s_poll_ok)
-        {
-            s_now_us += static_cast<int64_t>(max_wait_ms) * 1000;
-            return gnss::Status::timeout;
-        }
-        if (automatic && s_now_us < ready_us)
-        {
-            const int64_t wait_us = ready_us - s_now_us;
-            if (wait_us > static_cast<int64_t>(max_wait_ms) * 1000)
-            {
-                s_now_us += static_cast<int64_t>(max_wait_ms) * 1000;
-                return gnss::Status::timeout;
-            }
-            s_now_us += wait_us;
-        }
-        assert(!pending && flushed);
-        flushed = false;
-        ++polls;
-        packet.second = static_cast<uint8_t>(s_now_us / 1000000);
-        packet.itow = static_cast<uint32_t>(s_now_us / 1000);
-        packet.nano = 0;
-        if (s_fraction_case == 1)
-        {
-            --packet.second;
-            packet.nano = 999999990;
-        }
-        else if (s_fraction_case == 2)
-        {
-            ++packet.second;
-            packet.nano = -999999990;
-        }
-        if (s_calendar_case != 0)
-        {
-            packet.year = 2026;
-            packet.month = 12;
-            packet.day = 31;
-            packet.hour = 23;
-            packet.minute = 59;
-            packet.second = s_calendar_case == 3 ? 58 : s_calendar_case == 4 || s_calendar_case == 6 ? 59 : 60;
-            if (s_calendar_case == 2 || s_calendar_case == 7)
-            {
-                packet.year = 2027;
-                packet.month = packet.day = 1;
-                packet.hour = packet.minute = packet.second = 0;
-            }
-            if (s_calendar_case == 6)
-                packet.nano = 999999990;
-            if (s_calendar_case == 7)
-                packet.nano = -999999990;
-        }
-        pending = true;
-        if (s_slow_receiver)
-        {
-            assert(max_wait_ms >= 1100);
-            if (!automatic)
-                s_now_us += 1100000;
-            solution = packet;
-            return gnss::Status::ok;
-        }
-        s_now_us += s_late ? 1000000 : 5000;
-        solution = packet;
-        return gnss::Status::ok;
-    }
-} s_gnss;
 
 // MQTT satellite accounting is always compiled; this fixture runs with MQTT disabled at runtime.
-static void mqtt_note_satellite_count(uint8_t) { assert(false); }
+void mqtt_note_satellite_count(uint8_t) { assert(false); }
 
-#include "sync_under_test.h"
-
-static void configure_stationary_mode_under_test(bool &first_sync)
+static void set_test_leap(int64_t now_us)
 {
-#include "stationary_mode_under_test.h"
+    s_leap_state.publish({true, 37, 0, 0, now_us});
 }
 
 static void test_stationary_mode_readback()
 {
+    const int64_t start_us = s_now_us;
+    s_capture_logs = true;
     for (const bool acknowledged : {false, true})
     {
         for (const uint8_t model : {DYN_MODEL_STATIONARY, uint8_t{0}, DYN_MODEL_UNKNOWN})
         {
-            s_gnss.stationary_ack = acknowledged;
-            s_gnss.dynamic_model = model;
-            s_gnss.model_writes = s_gnss.model_reads = 0;
+            s_receiver.stationary_ack = acknowledged;
+            s_receiver.dynamic_model = model;
+            s_receiver.model_writes = s_receiver.model_reads = 0;
             s_gnss_info_logs.clear();
             s_gnss_warning_logs.clear();
 
             bool first_sync = false;
-            configure_stationary_mode_under_test(first_sync);
-            assert(s_gnss.model_writes == 0 && s_gnss.model_reads == 0);
+            configure_stationary_mode_after_first_sync(first_sync);
+            assert(s_receiver.model_writes == 0 && s_receiver.model_reads == 0);
             assert(s_gnss_info_logs.empty() && s_gnss_warning_logs.empty());
             first_sync = true;
-            configure_stationary_mode_under_test(first_sync);
-            assert(s_gnss.model_writes == 1 && s_gnss.model_reads == 1);
+            const int64_t configure_start_us = s_now_us;
+            configure_stationary_mode_after_first_sync(first_sync);
+            assert(s_receiver.model_writes == 1 && s_receiver.model_reads == 1);
             assert(!first_sync);
-            configure_stationary_mode_under_test(first_sync);
-            assert(s_gnss.model_writes == 1 && s_gnss.model_reads == 1);
+            // Each unanswered request waits for its 1500 ms limit.
+            assert(s_now_us - configure_start_us ==
+                   (acknowledged ? 0 : 1500000) + (model == DYN_MODEL_UNKNOWN ? 1500000 : 0));
+            configure_stationary_mode_after_first_sync(first_sync);
+            assert(s_receiver.model_writes == 1 && s_receiver.model_reads == 1);
             assert(s_gnss_info_logs.size() == (model == DYN_MODEL_STATIONARY ? 1U : 0U));
             assert(s_gnss_warning_logs.size() ==
                    (acknowledged ? 0U : 1U) + (model == DYN_MODEL_STATIONARY ? 0U : 1U));
@@ -260,6 +362,8 @@ static void test_stationary_mode_readback()
                 assert(s_gnss_warning_logs.back().find("dynamic model=0 (expected 2)") != std::string::npos);
         }
     }
+    s_capture_logs = false;
+    s_now_us = start_us;
     std::puts("PASS: stationary-mode RAM readback, ACK-without-change, missing ACK, read failure and first-sync gating");
 }
 
@@ -270,7 +374,7 @@ static void test_optional_timels()
     pvt.itow = 1000;
     auto refresh = [&]() {
         s_now_us += 31000000;
-        s_gnss.packet = pvt;
+        s_receiver.packet = pvt;
         return refresh_leap_information(pvt);
     };
     s_leap_poll_ok = false;
@@ -288,7 +392,7 @@ static void test_optional_timels()
     assert(refresh() && s_leap_state.read().source == timescale::LeapSource::ContinuousUtc);
     assert(!s_timescale_requalification_required); // Changing policy source does not step or disqualify the clock.
     s_leap_poll_ok = true;
-    auto &data = s_gnss.leap_packet;
+    auto &data = s_receiver.leap_packet;
     data.valid = 1;
     data.change_source = 0;
     assert(refresh() && s_leap_state.read().source == timescale::LeapSource::ContinuousUtc);
@@ -327,7 +431,7 @@ int main()
     assert(first_sync_candidates_are_plausible(first, second));
     second.candidate_time++;
     assert(!first_sync_candidates_are_plausible(first, second));
-    assert(s_gnss.polls == 2 && s_gnss.drains == 2);
+    assert(s_receiver.polls == 2 && s_receiver.drains == 2);
 
     s_fraction_case = 1;
     assert(acquire_sync_candidate(&first));
@@ -350,10 +454,10 @@ int main()
     s_slow_receiver = true;
     assert(!acquire_sync_candidate(&first) && first.failures.gnss_invalid);
     s_slow_receiver = false;
-    s_gnss.packet.fix_ok = false;
+    s_receiver.packet.fix_ok = false;
     assert(!acquire_sync_candidate(&first) && first.failures.gnss_invalid);
-    s_gnss.packet.fix_ok = true;
-    s_gnss.automatic = true;
+    s_receiver.packet.fix_ok = true;
+    assert(s_gnss.enable_automatic_pvt(1500) == gnss::Status::ok && s_receiver.automatic);
     assert(acquire_sync_candidate(&first));
     assert(acquire_sync_candidate(&second));
     assert(first_sync_candidates_are_plausible(first, second));
@@ -393,14 +497,14 @@ int main()
         s_calendar_case = label;
         assert(!acquire_sync_candidate(&first) && first.failures.gnss_invalid);
     }
-    s_gnss.packet.fully_resolved = false;
+    s_receiver.packet.fully_resolved = false;
     assert(!acquire_sync_candidate(&first) && first.failures.gnss_invalid);
-    s_gnss.packet.fully_resolved = true;
+    s_receiver.packet.fully_resolved = true;
 
     s_use_nmea_fallback = true;
     s_leap_state.publish({});
-    const unsigned ubx_calls = s_gnss.polls;
-    const unsigned ubx_drains = s_gnss.drains;
+    const unsigned ubx_calls = s_receiver.polls;
+    const unsigned ubx_drains = s_receiver.drains;
     assert(current_gnss_timing_is_valid());
     assert(s_leap_state.read().source == timescale::LeapSource::Bulletin);
     assert(acquire_sync_candidate(&first) && first.used_nmea_fallback);
@@ -432,7 +536,7 @@ int main()
     assert(!acquire_sync_candidate(&first) && first.failures.gnss_invalid);
     s_nmea_second_override = -1;
     assert(acquire_sync_candidate(&first));
-    assert(s_gnss.polls == ubx_calls && s_gnss.drains == ubx_drains);
+    assert(s_receiver.polls == ubx_calls && s_receiver.drains == ubx_drains);
     test_optional_timels();
     std::puts("PASS: UBX and NMEA/PPS TAI acquisition, deadline/PPS failures, bulletin fallback and continuous-UTC qualification");
 }

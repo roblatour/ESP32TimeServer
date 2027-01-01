@@ -1,319 +1,604 @@
-#include "../../main/custom/webui/recent.h"
-#include "../../main/custom/webui/certificate_request.h"
-#include "../../main/custom/webui/settings.h"
-#include "../../main/custom/ptp_followers.h"
-
+// WebUI host regression tests. They compile the real main/custom/webui translation units and the
+// application bridge against the shared host layer; this file supplies only the device boundary.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
+#include <new>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
-#define NOMINMAX
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "Ws2_32.lib")
+#include "freertos/FreeRTOS.h"
+
+// Lets a test make the recent-request and follower tables look busy to a non-blocking reader.
+bool mock_critical_busy = false;
+#undef portTRY_ENTER_CRITICAL
+#define portTRY_ENTER_CRITICAL(mux, timeout) ((void)(mux), (void)(timeout), mock_critical_busy ? pdFALSE : pdTRUE)
+
+#include "webui_assets.h"
+#include "custom/webui/http.cpp"
+#include "custom/webui/auth.cpp"
+#include "custom/webui/validation.cpp"
+#include "custom/webui/state.cpp"
+#include "custom/webui/storage.cpp"
+#include "custom/webui/identity.cpp"
+#include "custom/webui/certificate.cpp"
+#include "custom/webui/settings_response.cpp"
+#include "custom/webui/settings_update.cpp"
+#include "custom/webui/live.cpp"
+#include "custom/webui/serial_console.cpp"
+#include "custom/webui/server.cpp"
+#include "custom/webui/webui.cpp"
+#include "custom/app/webui_bridge.cpp"
+
+constexpr int64_t mock_second = 1000000;
+int64_t mock_now = mock_second;
+
+// An HTTP request with the headers, body and captured response the handlers see.
+struct Request : httpd_req
+{
+    const char *cookie = "";
+    const char *host = "";
+    const char *origin = "";
+    const char *csrf = "";
+    const char *type = "application/x-www-form-urlencoded";
+    std::string payload;
+    size_t body_offset = 0;
+    std::string set_cookie;
+    std::string retry_after;
+    std::string status;
+    std::string response;
+    std::string response_type;
+    bool secured = false, complete = false;
+
+    Request() : httpd_req{} { method = HTTP_GET; }
+    explicit Request(const char *path) : Request()
+    {
+        std::strncpy(const_cast<char *>(uri), path, sizeof(uri) - 1);
+    }
+    Request(const Request &) = default;
+    Request &operator=(const Request &other)
+    {
+        if (this != &other)
+        {
+            this->~Request();
+            new (this) Request(other);
+        }
+        return *this;
+    }
+};
+
+static Request &as_request(httpd_req *request) { return *static_cast<Request *>(request); }
+
+// --- Time, logging and system ---
+extern "C" int64_t esp_timer_get_time(void) { return mock_now; }
+std::vector<std::string> warnings;
+void esp_log_write(esp_log_level_t level, const char *, const char *format, ...)
+{
+    if (level != ESP_LOG_WARN)
+        return;
+    char message[256];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    warnings.emplace_back(message);
+}
+unsigned direct_restarts = 0;
+void esp_restart(void)
+{
+    ++direct_restarts;
+    std::abort();
+}
+void esp_fill_random(void *buffer, size_t length) { std::memset(buffer, 0xbb, length); }
+bool mock_timezone_ok = true;
+int setenv(const char *name, const char *value, int) { return mock_timezone_ok ? _putenv_s(name, value) : -1; }
+
+// --- FreeRTOS ---
+static StaticSemaphore_t mock_mutex_memory;
+bool mock_request_busy = false;
+SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *memory) { return reinterpret_cast<SemaphoreHandle_t>(memory); }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t mutex, TickType_t ticks)
+{
+    if (mutex != webui::detail::s_request_mutex)
+        return pdTRUE;
+    assert(ticks == 0);
+    return mock_request_busy ? pdFALSE : pdTRUE;
+}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
+unsigned switch_configs = 0, switch_reads = 0, notifications = 0;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return nullptr; }
+void vTaskNotifyGiveFromISR(TaskHandle_t, BaseType_t *) { ++notifications; }
+void vTaskDelay(TickType_t ticks) { mock_now += static_cast<int64_t>(ticks) * 1000LL; }
+uint32_t ulTaskNotifyTake(BaseType_t, TickType_t ticks)
+{
+    const unsigned result = notifications;
+    notifications = 0;
+    if (result == 0)
+        vTaskDelay(ticks);
+    return result;
+}
+TickType_t xTaskGetTickCount(void) { return 0; }
+
+// --- External switch GPIO ---
+int switch_level = 1;
+esp_err_t switch_config_result = ESP_OK;
+void (*switch_isr)(void *) = nullptr;
+esp_err_t gpio_config(const gpio_config_t *config)
+{
+    assert(config->mode == GPIO_MODE_INPUT && config->pull_up_en == GPIO_PULLUP_ENABLE &&
+           config->pull_down_en == GPIO_PULLDOWN_DISABLE && config->intr_type == GPIO_INTR_DISABLE);
+    ++switch_configs;
+    return switch_config_result;
+}
+esp_err_t gpio_install_isr_service(int) { return ESP_OK; }
+esp_err_t gpio_set_intr_type(gpio_num_t, gpio_int_type_t type)
+{
+    assert(type == GPIO_INTR_ANYEDGE);
+    return ESP_OK;
+}
+esp_err_t gpio_isr_handler_add(gpio_num_t, gpio_isr_t handler, void *)
+{
+    switch_isr = handler;
+    return ESP_OK;
+}
+int gpio_get_level(gpio_num_t)
+{
+    ++switch_reads;
+    return switch_level;
+}
+
+// --- HTTP server ---
+esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *raw, const char *name, char *out, size_t capacity)
+{
+    auto &request = as_request(raw);
+    const auto key = std::string_view{name};
+    const char *value = key == "Cookie" ? request.cookie : key == "Host"       ? request.host
+                                                       : key == "Origin"       ? request.origin
+                                                       : key == "X-CSRF-Token" ? request.csrf
+                                                       : key == "Content-Type" ? request.type
+                                                                               : "";
+    const size_t length = std::strlen(value);
+    if (length == 0 || length >= capacity)
+        return ESP_FAIL;
+    std::memcpy(out, value, length + 1);
+    return ESP_OK;
+}
+
+int httpd_req_recv(httpd_req_t *raw, char *out, size_t length)
+{
+    auto &request = as_request(raw);
+    length = std::min(length, request.payload.size() - request.body_offset);
+    std::memcpy(out, request.payload.data() + request.body_offset, length);
+    request.body_offset += length;
+    return static_cast<int>(length);
+}
+
+int httpd_req_to_sockfd(httpd_req_t *) { return 3; }
+int getpeername(int, struct sockaddr *name, socklen_t *length)
+{
+    sockaddr_in peer{};
+    peer.sin_family = AF_INET;
+    std::memcpy(name, &peer, sizeof(peer));
+    *length = sizeof(peer);
+    return 0;
+}
+
+// The WebUI reports failures as {"error":"message"} or {"error":"message","gnssTime":true}.
+std::string last_error;
+bool last_gnss_time_error = false;
+esp_err_t httpd_resp_send(httpd_req_t *raw, const char *body, ptrdiff_t length)
+{
+    auto &request = as_request(raw);
+    const std::string text = body == nullptr ? std::string{} : length < 0 ? std::string{body} : std::string{body, static_cast<size_t>(length)};
+    constexpr std::string_view prefix = "{\"error\":\"", plain = "\"}", gnss = "\",\"gnssTime\":true}";
+    if (text.starts_with(prefix) && (text.ends_with(plain) || text.ends_with(gnss)))
+    {
+        last_gnss_time_error = text.ends_with(gnss);
+        last_error = text.substr(prefix.size(), text.size() - prefix.size() - (last_gnss_time_error ? gnss.size() : plain.size()));
+        return ESP_OK;
+    }
+    request.response = text;
+    request.complete = true;
+    return ESP_OK;
+}
+
+void (*mock_send_hook)() = nullptr;
+esp_err_t httpd_resp_send_chunk(httpd_req_t *raw, const char *body, ptrdiff_t length)
+{
+    auto &request = as_request(raw);
+    if (body == nullptr || length == 0)
+    {
+        request.complete = true;
+        return ESP_OK;
+    }
+    request.response.append(body, length < 0 ? std::strlen(body) : static_cast<size_t>(length));
+    if (mock_send_hook != nullptr)
+        mock_send_hook();
+    return ESP_OK;
+}
+
+esp_err_t httpd_resp_set_status(httpd_req_t *raw, const char *status)
+{
+    as_request(raw).status = status;
+    return ESP_OK;
+}
+
+esp_err_t httpd_resp_set_type(httpd_req_t *raw, const char *type)
+{
+    as_request(raw).response_type = type;
+    return ESP_OK;
+}
+
+esp_err_t httpd_resp_set_hdr(httpd_req_t *raw, const char *name, const char *value)
+{
+    auto &request = as_request(raw);
+    if (std::strcmp(name, "Set-Cookie") == 0)
+        request.set_cookie = value;
+    else if (std::strcmp(name, "Retry-After") == 0)
+        request.retry_after = value;
+    else if (std::strcmp(name, "Cache-Control") == 0)
+        request.secured = true;
+    return ESP_OK;
+}
+
+unsigned stopped_listeners = 0;
+esp_err_t httpd_ssl_stop(httpd_handle_t)
+{
+    ++stopped_listeners;
+    return ESP_OK;
+}
+
+// --- Network interface ---
+struct esp_netif_obj
+{
+    esp_netif_ip_info_t ipv4{};
+    std::array<esp_ip6_addr_t, 8> ipv6{};
+    int ipv6_count = 0;
+};
+esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *info)
+{
+    *info = netif->ipv4;
+    return ESP_OK;
+}
+int esp_netif_get_all_ip6(esp_netif_t *netif, esp_ip6_addr_t *addresses)
+{
+    std::copy_n(netif->ipv6.begin(), netif->ipv6_count, addresses);
+    return netif->ipv6_count;
+}
+
+// --- Password derivation: deterministic, with verify_password() comparisons counted ---
+bool mock_password_ok = false;
+bool mock_use_credential = false;
+unsigned password_checks = 0;
+static std::string derivation_input;
+static const uint8_t *last_derivation_output = nullptr;
+psa_status_t psa_key_derivation_setup(psa_key_derivation_operation_t *, psa_algorithm_t)
+{
+    derivation_input.clear();
+    return PSA_SUCCESS;
+}
+psa_status_t psa_key_derivation_input_bytes(psa_key_derivation_operation_t *, psa_key_derivation_step_t step,
+                                            const uint8_t *data, size_t length)
+{
+    derivation_input += std::to_string(step) + ':' + std::string(reinterpret_cast<const char *>(data), length) + ';';
+    return PSA_SUCCESS;
+}
+psa_status_t psa_key_derivation_output_bytes(psa_key_derivation_operation_t *, uint8_t *output, size_t length)
+{
+    uint64_t state = std::hash<std::string>{}(derivation_input);
+    for (size_t i = 0; i < length; ++i)
+    {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        output[i] = static_cast<uint8_t>(state >> 56);
+    }
+    last_derivation_output = output;
+    return PSA_SUCCESS;
+}
+extern "C" int mbedtls_ct_memcmp(const void *a, const void *b, size_t size)
+{
+    if (a == last_derivation_output)
+    {
+        ++password_checks;
+        if (!mock_use_credential)
+            return mock_password_ok ? 0 : 1;
+    }
+    return std::memcmp(a, b, size);
+}
+void mbedtls_platform_zeroize(void *data, size_t length) { std::memset(data, 0, length); }
+
+// --- Certificates: PEM-shaped identities whose validity period the test selects ---
+bool identity_valid = true;
+bool save_identity_ok = true;
+webui::CertificatePeriod identity_period = webui::CertificatePeriod::valid;
+psa_status_t psa_crypto_init(void) { return PSA_SUCCESS; }
+psa_status_t psa_generate_key(const psa_key_attributes_t *, psa_key_id_t *key)
+{
+    *key = 1;
+    return save_identity_ok ? PSA_SUCCESS : PSA_ERROR_GENERIC_ERROR;
+}
+constexpr char fresh_certificate[] = "-----BEGIN CERTIFICATE-----\nfresh\n-----END CERTIFICATE-----\n";
+constexpr char fresh_private_key[] = "-----BEGIN PRIVATE KEY-----\nfresh\n-----END PRIVATE KEY-----\n";
+int mbedtls_x509write_crt_pem(mbedtls_x509write_cert *, unsigned char *buffer, size_t size)
+{
+    assert(size >= sizeof(fresh_certificate));
+    std::memcpy(buffer, fresh_certificate, sizeof(fresh_certificate));
+    return 0;
+}
+int mbedtls_pk_write_key_pem(const mbedtls_pk_context *, unsigned char *buffer, size_t size)
+{
+    assert(size >= sizeof(fresh_private_key));
+    std::memcpy(buffer, fresh_private_key, sizeof(fresh_private_key));
+    return 0;
+}
+int mbedtls_x509_crt_parse(mbedtls_x509_crt *certificate, const unsigned char *buffer, size_t length)
+{
+    if (!identity_valid)
+        return -1;
+    certificate->raw.p = const_cast<unsigned char *>(buffer);
+    certificate->raw.len = length;
+    certificate->ca_istrue = 0;
+    certificate->next = nullptr;
+    using webui::CertificatePeriod;
+    const int from = identity_period == CertificatePeriod::not_yet_valid ? 2027 : identity_period == CertificatePeriod::expired ? 2026 : 2020;
+    const int from_month = identity_period == CertificatePeriod::not_yet_valid ? 2 : 1;
+    const int until = identity_period == CertificatePeriod::valid ? 2099 : from + 1;
+    certificate->valid_from = {from, from_month, 1, 0, 0, 0};
+    certificate->valid_to = {until, from_month, 1, 0, 0, 0};
+    return 0;
+}
+int mbedtls_pk_parse_key(mbedtls_pk_context *, const unsigned char *, size_t, const unsigned char *, size_t) { return 0; }
+mbedtls_pk_type_t mbedtls_pk_get_key_type(const mbedtls_pk_context *)
+{
+    return static_cast<mbedtls_pk_type_t>(PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+}
+size_t mbedtls_pk_get_bitlen(const mbedtls_pk_context *) { return 256; }
+psa_status_t psa_hash_compute(psa_algorithm_t, const uint8_t *, size_t, uint8_t *hash, size_t size, size_t *written)
+{
+    std::memset(hash, 0x5a, size);
+    *written = size;
+    return PSA_SUCCESS;
+}
+// Certificate checks accept every parsed identity; validity periods come from mbedtls_x509_crt_parse above.
+int mbedtls_pk_check_pair(const mbedtls_pk_context *, const mbedtls_pk_context *) { return 0; }
+int mbedtls_pk_wrap_psa(mbedtls_pk_context *, const mbedtls_svc_key_id_t) { return 0; }
+void mbedtls_pk_init(mbedtls_pk_context *) {}
+void mbedtls_pk_free(mbedtls_pk_context *) {}
+int mbedtls_x509_crt_check_key_usage(const mbedtls_x509_crt *, unsigned int) { return 0; }
+int mbedtls_x509_crt_check_extended_key_usage(const mbedtls_x509_crt *, const char *, size_t) { return 0; }
+int mbedtls_x509_crt_verify(mbedtls_x509_crt *, mbedtls_x509_crt *, void *, const char *, uint32_t *,
+                            int (*)(void *, mbedtls_x509_crt *, int, uint32_t *), void *)
+{
+    return 0;
+}
+int mbedtls_x509_dn_gets(char *buffer, size_t size, const mbedtls_x509_name *)
+{
+    return std::snprintf(buffer, size, "CN=TimeServer");
+}
+int mbedtls_x509_parse_subject_alt_name(const mbedtls_x509_buf *, mbedtls_x509_subject_alternative_name *) { return -1; }
+void mbedtls_x509_crt_init(mbedtls_x509_crt *) {}
+void mbedtls_x509_crt_free(mbedtls_x509_crt *) {}
+void mbedtls_x509write_crt_init(mbedtls_x509write_cert *) {}
+void mbedtls_x509write_crt_free(mbedtls_x509write_cert *) {}
+void mbedtls_x509write_crt_set_version(mbedtls_x509write_cert *, int) {}
+void mbedtls_x509write_crt_set_md_alg(mbedtls_x509write_cert *, mbedtls_md_type_t) {}
+void mbedtls_x509write_crt_set_subject_key(mbedtls_x509write_cert *, mbedtls_pk_context *) {}
+void mbedtls_x509write_crt_set_issuer_key(mbedtls_x509write_cert *, mbedtls_pk_context *) {}
+int mbedtls_x509write_crt_set_basic_constraints(mbedtls_x509write_cert *, int, int) { return 0; }
+int mbedtls_x509write_crt_set_ext_key_usage(mbedtls_x509write_cert *, const mbedtls_asn1_sequence *) { return 0; }
+int mbedtls_x509write_crt_set_issuer_name(mbedtls_x509write_cert *, const char *) { return 0; }
+int mbedtls_x509write_crt_set_key_usage(mbedtls_x509write_cert *, unsigned int) { return 0; }
+int mbedtls_x509write_crt_set_serial_raw(mbedtls_x509write_cert *, unsigned char *, size_t) { return 0; }
+int mbedtls_x509write_crt_set_subject_alternative_name(mbedtls_x509write_cert *, const mbedtls_x509_san_list *)
+{
+    return 0;
+}
+int mbedtls_x509write_crt_set_subject_name(mbedtls_x509write_cert *, const char *) { return 0; }
+int mbedtls_x509write_crt_set_validity(mbedtls_x509write_cert *, const char *, const char *) { return 0; }
+
+// --- Configuration storage (NVS) ---
+using webui::Record;
+unsigned commits = 0;
+Record persisted_record;
+bool commit_ok = true, stage_ok = true;
+std::string staged_slot;
+webui::UploadedIdentity staged_identity;
+unsigned identity_saves = 0;
+std::vector<uint8_t> slot_bytes[2];
+uint8_t mock_active_slot = 0;
+std::string stored_drafts[2];
+unsigned draft_erasures = 0, secret_draft_erasures = 0;
+esp_err_t draft_store_result = ESP_OK;
+
+esp_err_t nvs_open_from_partition(const char *, const char *, nvs_open_mode_t, nvs_handle_t *handle)
+{
+    *handle = 1;
+    return ESP_OK;
+}
+esp_err_t nvs_open(const char *, nvs_open_mode_t, nvs_handle_t *handle)
+{
+    *handle = 1;
+    return ESP_OK;
+}
+esp_err_t nvs_entry_find(const char *, const char *, nvs_type_t, nvs_iterator_t *) { return ESP_ERR_NVS_NOT_FOUND; }
+
+static esp_err_t read_value(const std::string &value, void *out, size_t *size)
+{
+    if (out == nullptr)
+    {
+        *size = value.size();
+        return ESP_OK;
+    }
+    if (value.size() > *size)
+        return ESP_ERR_INVALID_SIZE;
+    *size = value.size();
+    std::memcpy(out, value.data(), value.size());
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_blob(nvs_handle_t, const char *key, void *out, size_t *size)
+{
+    using namespace webui::detail;
+    const std::string_view name{key};
+    if (name == settings_selector)
+        return read_value(std::string(1, static_cast<char>(mock_active_slot)), out, size);
+    if (name == settings_keys[0] || name == settings_keys[1])
+    {
+        const auto encoded = webui::encode(persisted_record);
+        return read_value(std::string(reinterpret_cast<const char *>(encoded.data()), encoded.size()), out, size);
+    }
+    if (name == certificate_keys[0] || name == certificate_keys[1])
+    {
+        if (staged_slot != name)
+            return ESP_ERR_NVS_NOT_FOUND;
+        return read_value(std::string(reinterpret_cast<const char *>(&staged_identity), sizeof(staged_identity)), out, size);
+    }
+    for (size_t i = 0; i < std::size(draft_keys); ++i)
+        if (name == draft_keys[i])
+            return stored_drafts[i].empty() ? ESP_ERR_NVS_NOT_FOUND : read_value(stored_drafts[i], out, size);
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+
+esp_err_t nvs_set_blob(nvs_handle_t, const char *key, const void *value, size_t size)
+{
+    using namespace webui::detail;
+    const std::string_view name{key};
+    const auto *bytes = static_cast<const uint8_t *>(value);
+    for (uint8_t slot = 0; slot < 2; ++slot)
+        if (name == settings_keys[slot])
+        {
+            if (!commit_ok)
+                return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+            slot_bytes[slot].assign(bytes, bytes + size);
+            return ESP_OK;
+        }
+    if (name == settings_selector)
+    {
+        assert(size == 1 && *bytes < 2);
+        mock_active_slot = *bytes;
+        const auto &record = slot_bytes[mock_active_slot];
+        // Early fixtures commit records made from zeroed defaults, which decode rejects; keep the last valid record.
+        webui::Record decoded{};
+        if (webui::decode(record.data(), record.size(), s_state.defaults, decoded) == webui::DecodeResult::ok)
+            persisted_record = decoded;
+        ++commits;
+        return ESP_OK;
+    }
+    if (name == certificate_keys[0] || name == certificate_keys[1])
+    {
+        assert(size == sizeof(staged_identity));
+        if (!stage_ok)
+            return ESP_ERR_INVALID_SIZE;
+        staged_slot = key;
+        std::memcpy(&staged_identity, value, size);
+        return ESP_OK;
+    }
+    if (name == identity_key)
+    {
+        ++identity_saves;
+        return ESP_OK;
+    }
+    for (size_t i = 0; i < std::size(draft_keys); ++i)
+        if (name == draft_keys[i])
+        {
+            if (draft_store_result != ESP_OK)
+                return draft_store_result;
+            stored_drafts[i].assign(static_cast<const char *>(value), size);
+            return ESP_OK;
+        }
+    assert(false);
+    return ESP_FAIL;
+}
+
+esp_err_t nvs_erase_key(nvs_handle_t, const char *key)
+{
+    using namespace webui::detail;
+    for (size_t i = 0; i < std::size(draft_keys); ++i)
+        if (std::strcmp(key, draft_keys[i]) == 0)
+        {
+            ++(i == 0 ? draft_erasures : secret_draft_erasures);
+            stored_drafts[i].clear();
+            return ESP_OK;
+        }
+    assert(false);
+    return ESP_FAIL;
+}
+
+// --- Time service, authentication and status providers ---
+bool mock_ntp_auth_available = true;
+bool ntp_auth_available() { return mock_ntp_auth_available; }
+bool ntp_auth_ready() { return mock_ntp_auth_available; }
+webui::KeyRing mock_running_ntp_keys;
+void ntp_auth_set_keys(const symmetric_key_t *keys, size_t count)
+{
+    mock_running_ntp_keys = {};
+    for (size_t i = 0; i < count; ++i)
+        assert(mock_running_ntp_keys.add(keys[i].key_id, keys[i].key_value));
+}
+webui::KeyRing mock_running_ptp_keys;
+bool mock_ptp_auth_available = true;
+bool ptp_l2_auth_available() { return mock_ptp_auth_available; }
+webui::KeyRing mock_staged_ptp_keys;
+bool mock_ptp_stage_ok = true;
+unsigned mock_ptp_stages = 0, mock_ptp_publishes = 0, mock_ptp_discards = 0;
+bool ptp_l2_auth_stage_keys(const symmetric_key_t *keys, size_t count, uint32_t active_id)
+{
+    ++mock_ptp_stages;
+    if (!mock_ptp_stage_ok)
+        return false;
+    mock_staged_ptp_keys = {};
+    for (size_t i = 0; i < count; ++i)
+        assert(mock_staged_ptp_keys.add(keys[i].key_id, keys[i].key_value));
+    assert(count == 0 ? active_id == 0 : mock_staged_ptp_keys.find(active_id) != nullptr);
+    return true;
+}
+void ptp_l2_auth_publish_keys(uint32_t active_id)
+{
+    ++mock_ptp_publishes;
+    mock_running_ptp_keys = mock_staged_ptp_keys;
+    mock_staged_ptp_keys = {};
+    webui::publish_ptp_active_key(active_id);
+}
+void ptp_l2_auth_discard_staged_keys()
+{
+    ++mock_ptp_discards;
+    mock_staged_ptp_keys = {};
+}
+
+std::time_t mock_utc = 1800000000;
+std::time_t utc_now() { return mock_utc; }
+ntp_reply_status_t mock_timing{};
+ntp_reply_status_t get_timing_reference_status(int64_t, const char **, bool) { return mock_timing; }
+ntp_reply_status_t get_ntp_reply_status() { return mock_timing; }
+bool time_service_holdover_active() { return mock_timing.holdover; }
+bool ptp_time_qualified(int64_t) { return mock_timing.stratum == 1 || mock_timing.holdover; }
+void format_local_date_time(int64_t utc, char *date, size_t date_size, char *clock, size_t clock_size)
+{
+    std::snprintf(date, date_size, "%lld", static_cast<long long>(utc));
+    std::snprintf(clock, clock_size, "12:34:56");
+}
+decltype(s_ptp_followers) s_ptp_followers(mock_second);
 
 namespace webui_access_test
 {
-#define portENTER_CRITICAL(m) ((void)(m))
-#define portEXIT_CRITICAL(m) ((void)(m))
-    bool mock_critical_busy = false;
-#define portTRY_ENTER_CRITICAL(m, ticks) ((void)(m), (void)(ticks), mock_critical_busy ? 0 : pdTRUE)
-    constexpr int pdPASS = 1;
-    constexpr bool STARTUP_HEALTH_TEST_ENABLED = false;
-    using sa_family_t = int;
-    constexpr int pdTRUE = 1, portMAX_DELAY = -1;
-    constexpr int s_request_mutex = 4;
-    bool mock_request_busy = false;
-    int xSemaphoreTake(int mutex, int ticks)
-    {
-        if (mutex != s_request_mutex)
-            return pdTRUE;
-        assert(ticks == 0);
-        return mock_request_busy ? 0 : pdTRUE;
-    }
-    void xSemaphoreGive(int) {}
-    bool mock_timezone_ok = true;
-    int setenv(const char *name, const char *value, int) { return mock_timezone_ok ? _putenv_s(name, value) : -1; }
-    void tzset() { _tzset(); }
-    std::tm *localtime_r(const std::time_t *value, std::tm *out) { return localtime_s(out, value) == 0 ? out : nullptr; }
-    using esp_err_t = int;
-    constexpr esp_err_t ESP_OK = 0;
-    constexpr esp_err_t ESP_ERR_INVALID_SIZE = 1;
-    constexpr esp_err_t ESP_ERR_NVS_NOT_ENOUGH_SPACE = 2;
-    constexpr esp_err_t ESP_ERR_NVS_NOT_FOUND = 4;
-    constexpr esp_err_t ESP_FAIL = -1;
-    constexpr int64_t second = 1000000;
-    int64_t mock_now = second;
-    bool mock_password_ok = false;
-    bool mock_use_credential = false;
-    unsigned password_checks = 0;
-    unsigned direct_restarts = 0;
-    bool mock_ntp_auth_available = true;
-    bool ntp_auth_available() { return mock_ntp_auth_available; }
-    bool ntp_auth_ready() { return mock_ntp_auth_available; }
-    webui::KeyRing mock_running_ntp_keys;
-    void ntp_auth_set_keys(const symmetric_key_t *keys, size_t count)
-    {
-        mock_running_ntp_keys = {};
-        for (size_t i = 0; i < count; ++i)
-            assert(mock_running_ntp_keys.add(keys[i].key_id, keys[i].key_value));
-    }
-    webui::KeyRing mock_running_ptp_keys;
-    bool mock_ptp_auth_available = true;
-    bool ptp_l2_auth_available() { return mock_ptp_auth_available; }
-    webui::KeyRing mock_staged_ptp_keys;
-    bool mock_ptp_stage_ok = true;
-    unsigned mock_ptp_stages = 0, mock_ptp_publishes = 0, mock_ptp_discards = 0;
-    bool ptp_l2_auth_stage_keys(const symmetric_key_t *keys, size_t count, uint32_t active_id)
-    {
-        ++mock_ptp_stages;
-        if (!mock_ptp_stage_ok)
-            return false;
-        mock_staged_ptp_keys = {};
-        for (size_t i = 0; i < count; ++i)
-            assert(mock_staged_ptp_keys.add(keys[i].key_id, keys[i].key_value));
-        assert(count == 0 ? active_id == 0 : mock_staged_ptp_keys.find(active_id) != nullptr);
-        return true;
-    }
-    void ptp_l2_auth_publish_keys(uint32_t active_id)
-    {
-        ++mock_ptp_publishes;
-        mock_running_ptp_keys = mock_staged_ptp_keys;
-        mock_staged_ptp_keys = {};
-        webui::publish_ptp_active_key(active_id);
-    }
-    void ptp_l2_auth_discard_staged_keys()
-    {
-        ++mock_ptp_discards;
-        mock_staged_ptp_keys = {};
-    }
-    void esp_restart() { ++direct_restarts; }
-    struct httpd_req_t
-    {
-        const char *cookie = "";
-        const char *host = "";
-        const char *origin = "";
-        const char *csrf = "";
-        const char *type = "application/x-www-form-urlencoded";
-        std::string payload;
-        size_t content_len = 0;
-        size_t body_offset = 0;
-        std::string set_cookie;
-        std::string retry_after;
-        std::string status;
-        std::string response;
-    };
+    using namespace webui;
+    using namespace webui::detail;
+    using httpd_req_t = Request;
+    constexpr int64_t second = mock_second;
+    Status current_status{};
 
-    int64_t esp_timer_get_time() { return mock_now; }
-    int mbedtls_ct_memcmp(const void *a, const void *b, size_t size) { return std::memcmp(a, b, size); }
-    bool verify_password(const char *);
-
-    esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *request, const char *name, char *out, size_t capacity)
+    // Keeps the saved and running service selections consistent, as applying settings does.
+    void set_services(uint8_t services)
     {
-        const auto key = std::string_view{name};
-        const char *value = key == "Cookie" ? request->cookie : key == "Host"       ? request->host
-                                                            : key == "Origin"       ? request->origin
-                                                            : key == "X-CSRF-Token" ? request->csrf
-                                                            : key == "Content-Type" ? request->type
-                                                                                    : "";
-        const size_t length = std::strlen(value);
-        if (length == 0 || length >= capacity)
-            return 1;
-        std::memcpy(out, value, length + 1);
-        return ESP_OK;
+        s_state.boot_settings.services = services;
+        apply_live_services(services);
     }
-
-    int httpd_req_recv(httpd_req_t *request, char *out, size_t length)
-    {
-        length = std::min(length, request->payload.size() - request->body_offset);
-        std::memcpy(out, request->payload.data() + request->body_offset, length);
-        request->body_offset += length;
-        return static_cast<int>(length);
-    }
-
-    void mbedtls_platform_zeroize(void *data, size_t length) { std::memset(data, 0, length); }
-
-    constexpr size_t CONFIG_LWIP_IPV6_NUM_ADDRESSES = 8;
-    struct esp_ip6_addr_t
-    {
-        uint32_t addr[4]{};
-    };
-    struct esp_netif_ip_info_t
-    {
-        struct
-        {
-            uint32_t addr = 0;
-        } ip;
-    };
-    struct esp_netif_t
-    {
-        esp_netif_ip_info_t ipv4;
-        std::array<esp_ip6_addr_t, CONFIG_LWIP_IPV6_NUM_ADDRESSES> ipv6{};
-        int ipv6_count = 0;
-    };
-    esp_err_t esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *info)
-    {
-        *info = netif->ipv4;
-        return ESP_OK;
-    }
-    int esp_netif_get_all_ip6(esp_netif_t *netif, esp_ip6_addr_t *addresses)
-    {
-        std::copy_n(netif->ipv6.begin(), netif->ipv6_count, addresses);
-        return netif->ipv6_count;
-    }
-
-    void (*mock_send_hook)() = nullptr;
-    esp_err_t httpd_resp_send_chunk(httpd_req_t *request, const char *body, size_t length)
-    {
-        request->response.append(body, length);
-        if (mock_send_hook != nullptr)
-            mock_send_hook();
-        return ESP_OK;
-    }
-
-    void secure_headers(httpd_req_t *) {}
-    void httpd_resp_set_type(httpd_req_t *, const char *) {}
-    esp_err_t httpd_resp_sendstr_chunk(httpd_req_t *request, const char *body)
-    {
-        return body == nullptr ? ESP_OK : httpd_resp_send_chunk(request, body, std::strlen(body));
-    }
-
-    esp_err_t json_response(httpd_req_t *request, const char *body)
-    {
-        request->response = body;
-        return ESP_OK;
-    }
-
-    template <size_t N>
-    void random_hex(char (&output)[N])
-    {
-        std::fill_n(output, N - 1, 'b');
-        output[N - 1] = '\0';
-    }
-
-    void httpd_resp_set_hdr(httpd_req_t *request, const char *name, const char *value)
-    {
-        if (std::strcmp(name, "Set-Cookie") == 0)
-            request->set_cookie = value;
-        else if (std::strcmp(name, "Retry-After") == 0)
-            request->retry_after = value;
-    }
-
-    std::string last_error;
-    bool last_gnss_time_error = false;
-    esp_err_t error(httpd_req_t *request, const char *status, const char *message)
-    {
-        request->status = status;
-        last_error = message;
-        last_gnss_time_error = false;
-        return ESP_OK;
-    }
-
-    esp_err_t gnss_time_error(httpd_req_t *request, const char *status, const char *message)
-    {
-        error(request, status, message);
-        last_gnss_time_error = true;
-        return ESP_OK;
-    }
-
-#ifdef _MSC_VER
-    std::tm *gmtime_r(const std::time_t *time, std::tm *utc)
-    {
-        return gmtime_s(utc, time) == 0 ? utc : nullptr;
-    }
-#endif
-
-    esp_err_t reject_without_draining(httpd_req_t *request, const char *status, const char *message)
-    {
-        return error(request, status, message);
-    }
-
-    using gpio_num_t = int;
-    constexpr int GPIO_NUM_NC = -1, GPIO_MODE_INPUT = 1, GPIO_PULLUP_ENABLE = 1, GPIO_PULLDOWN_DISABLE = 0;
-    constexpr int GPIO_INTR_DISABLE = 0, GPIO_INTR_ANYEDGE = 3, ESP_ERR_INVALID_STATE = 3;
-    struct gpio_config_t
-    {
-        uint64_t pin_bit_mask;
-        int mode, pull_up_en, pull_down_en, intr_type;
-    };
-    using BaseType_t = int;
-    using TaskHandle_t = void *;
-    constexpr int pdFALSE = 0;
-    constexpr auto pdMS_TO_TICKS(int ms) { return ms; }
-    unsigned switch_configs = 0, switch_reads = 0, notifications = 0;
-    int switch_level = 1;
-    esp_err_t switch_config_result = ESP_OK;
-    void (*switch_isr)(void *) = nullptr;
-    esp_err_t gpio_config(const gpio_config_t *config)
-    {
-        assert(config->mode == GPIO_MODE_INPUT && config->pull_up_en == GPIO_PULLUP_ENABLE &&
-               config->pull_down_en == GPIO_PULLDOWN_DISABLE && config->intr_type == GPIO_INTR_DISABLE);
-        ++switch_configs;
-        return switch_config_result;
-    }
-    esp_err_t gpio_install_isr_service(int) { return ESP_OK; }
-    esp_err_t gpio_set_intr_type(gpio_num_t, int type)
-    {
-        assert(type == GPIO_INTR_ANYEDGE);
-        return ESP_OK;
-    }
-    esp_err_t gpio_isr_handler_add(gpio_num_t, void (*handler)(void *), void *)
-    {
-        switch_isr = handler;
-        return ESP_OK;
-    }
-    TaskHandle_t xTaskGetCurrentTaskHandle() { return nullptr; }
-    int gpio_get_level(gpio_num_t)
-    {
-        ++switch_reads;
-        return switch_level;
-    }
-    void vTaskNotifyGiveFromISR(TaskHandle_t, BaseType_t *) { ++notifications; }
-    void portYIELD_FROM_ISR() {}
-    void vTaskDelay(int ticks) { mock_now += ticks * 1000LL; }
-    unsigned ulTaskNotifyTake(int, int ticks)
-    {
-        const unsigned result = notifications;
-        notifications = 0;
-        if (result == 0)
-            vTaskDelay(ticks);
-        return result;
-    }
-
-    using httpd_handle_t = void *;
-    unsigned stopped_listeners = 0;
-    esp_err_t httpd_ssl_stop(httpd_handle_t)
-    {
-        ++stopped_listeners;
-        return ESP_OK;
-    }
-    std::atomic<bool> s_collect_rate{true};
-    std::atomic<int> s_last_rate{0}, s_ntp_requests_this_second{0};
-    int s_recent_requests_mux = 0;
-
-    std::vector<std::string> warnings;
-    template <typename... Args>
-    void log_warning(const char *format, Args... args)
-    {
-        char message[256];
-        std::snprintf(message, sizeof(message), format, args...);
-        warnings.emplace_back(message);
-    }
-
-#define strcasecmp _stricmp
-#define __attribute__(args)
-#define ESP_LOGE(...)
-#define ESP_LOGW(tag, ...) log_warning(__VA_ARGS__)
-#include "webui_access_under_test.h"
-#undef ESP_LOGW
-#undef ESP_LOGE
-#undef __attribute__
-#undef strcasecmp
 
     void test_saved_time_zone_at_boot()
     {
@@ -331,7 +616,7 @@ namespace webui_access_test
         assert(read_boot_settings(defaults));
         std::tm local{};
         char offset[6]{};
-        assert(webui_access_test::local_time(1735689600, local, offset, sizeof(offset), true));
+        assert(webui::local_time(1735689600, local, offset, sizeof(offset), true));
         assert(std::string_view(offset) == "-0500" && local.tm_hour == 19);
         std::puts("PASS: WebUI applies the persisted non-default time zone at boot");
     }
@@ -895,7 +1180,7 @@ namespace webui_access_test
         const Record saved_record = s_state.record;
         const Settings saved_boot = s_state.boot_settings;
         const unsigned saved_commits = commits, saved_checks = password_checks;
-        const char *saved_revision = s_state.revision;
+        const std::string saved_revision = s_state.revision;
         mock_use_credential = true;
         assert(make_credential("admin-secret", false, s_state.record.credential));
         s_state.record.settings.login_required = s_state.boot_settings.login_required = 0;
@@ -955,7 +1240,7 @@ namespace webui_access_test
         s_state.authorize_until = 0;
         s_state.record = saved_record;
         s_state.boot_settings = saved_boot;
-        s_state.revision = saved_revision;
+        std::strcpy(s_state.revision, saved_revision.c_str());
         s_state.failed_logins = 0;
         s_state.next_login = 0;
         for (auto &active : s_state.sessions)
@@ -1006,7 +1291,7 @@ namespace webui_access_test
             apply(Transport::http, apply_form + "&webuiDarkMode=1&" + field + "=1");
             assert(request.status == "403 Forbidden" && commits == 0 && !s_state.record.settings.dark);
         }
-        const std::string reset_form = "&action=defaults&confirm=yes&password=mock";
+        const std::string reset_form = "&action=defaults&confirm=yes&password=mock-password";
         apply(Transport::http, "revision=" + revision + reset_form);
         assert(request.status == "403 Forbidden" && commits == 0);
 
@@ -1018,6 +1303,8 @@ namespace webui_access_test
         std::fill_n(session.token, sizeof(session.token) - 1, 'a');
         s_state.record.settings.certificate_slot = 1;
         const std::string reset = std::string{"revision="} + s_state.revision + reset_form;
+        // Earlier proposal-storage tests erase drafts through the real storage code; count only this reset.
+        draft_erasures = secret_draft_erasures = 0;
         mock_password_ok = false;
         apply(Transport::https, reset);
         assert(request.status == "403 Forbidden" && commits == 1 && session.token[0] != '\0');
@@ -1209,11 +1496,11 @@ namespace webui_access_test
 
         const auto ote_before = s_state.boot_settings;
         s_ote_ready = false;
-        apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=1&OTEPassword=live-ote&password=mock"));
+        apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=1&OTEPassword=live-ote&password=mock-password"));
         assert(request.status == "400 Bad Request" && s_state.boot_settings == ote_before);
         s_ote_ready = true;
         commit_ok = false;
-        apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=1&OTEPassword=live-ote&password=mock"));
+        apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=1&OTEPassword=live-ote&password=mock-password"));
         assert(request.status == "500 Internal Server Error" && s_state.boot_settings == ote_before);
         commit_ok = true;
         mock_password_ok = false;
@@ -1229,13 +1516,13 @@ namespace webui_access_test
         assert(request.response == "{\"saved\":true}");
         s_ote_ready = true;
         apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=0"));
-        const uint32_t generation_before_ote = s_mqtt_settings.generation;
+        const uint32_t generation_before_ote = webui::detail::s_mqtt_settings.generation;
         webui_access_test::ote_settings_snapshot(ote);
         assert(request.response == "{\"saved\":true}" && !ote.enabled && (s_live_features & feature_ote) == 0);
         apply(Transport::https, live_form("&OTE_UPDATES_ENABLED=1&OTEPassword="));
         webui_access_test::ote_settings_snapshot(ote);
         assert(request.response == "{\"saved\":true}" && ote.enabled && ote.password[0] == '\0');
-        assert(s_mqtt_settings.generation == generation_before_ote);
+        assert(webui::detail::s_mqtt_settings.generation == generation_before_ote);
         assert(!s_state.record.settings.differs_at_restart(s_state.boot_settings));
         std::puts("PASS: Live OTE enable, disable, replacement and removal respect readiness and durable commit");
 
@@ -1243,16 +1530,16 @@ namespace webui_access_test
         const auto saved_record_keys = s_state.record.settings.keys;
         mock_password_ok = true;
         commit_ok = false;
-        apply(Transport::https, live_form("&ntp_symmetric_keys=7@1:&password=mock"));
+        apply(Transport::https, live_form("&ntp_symmetric_keys=7@1:&password=mock-password"));
         assert(request.status == "500 Internal Server Error" && s_state.boot_settings.keys.ntp == saved_boot_keys.ntp);
         commit_ok = true;
-        apply(Transport::https, live_form("&ntp_symmetric_keys=7@1:&password=mock"));
+        apply(Transport::https, live_form("&ntp_symmetric_keys=7@1:&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_running_ntp_keys.find(7) != nullptr &&
                mock_running_ntp_keys.find(1) == nullptr && !s_state.record.settings.differs_at_restart(s_state.boot_settings));
-        apply(Transport::https, live_form("&ntp_symmetric_keys=&password=mock"));
+        apply(Transport::https, live_form("&ntp_symmetric_keys=&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_running_ntp_keys.count == 0 &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings));
-        apply(Transport::https, live_form("&ntp_symmetric_keys=1:" + std::string(32, 'A') + "&password=mock"));
+        apply(Transport::https, live_form("&ntp_symmetric_keys=1:" + std::string(32, 'A') + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_running_ntp_keys == saved_boot_keys.ntp);
         KeyRing running_ring;
         assert(running_ring.add(1, std::string(32, 'B')) && running_ring.add(2, std::string(32, 'C')));
@@ -1261,10 +1548,10 @@ namespace webui_access_test
         s_state.record.settings.keys = s_state.boot_settings.keys;
         s_ptp_active_key = 1;
         mock_running_ptp_keys = running_ring;
-        apply(Transport::https, live_form(std::string{"&"} + ptp_active_field + "=2"));
+        apply(Transport::https, live_form(std::string{"&"} + ptp_active_field + "=2" + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && s_ptp_active_key == 2 && s_state.boot_settings.keys.ptp_active == 2);
         assert(!s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
-        const auto add_third = std::string{"&"} + ptp_key_field + "=1:,2:,3:" + std::string(32, 'D') + "&" + ptp_active_field + "=3";
+        const auto add_third = std::string{"&"} + ptp_key_field + "=1:,2:,3:" + std::string(32, 'D') + "&" + ptp_active_field + "=3&password=mock-password";
         const unsigned stages_before = mock_ptp_stages;
         const unsigned publishes_before = mock_ptp_publishes;
         const unsigned discards_before = mock_ptp_discards;
@@ -1284,17 +1571,17 @@ namespace webui_access_test
                s_ptp_active_key == 3 && s_state.boot_settings.keys.ptp_active == 3 &&
                s_state.boot_settings.keys.ptp == s_state.record.settings.keys.ptp &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
-        apply(Transport::https, live_form(std::string{"&"} + ptp_active_field + "=1"));
+        apply(Transport::https, live_form(std::string{"&"} + ptp_active_field + "=1" + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && s_ptp_active_key == 1 && mock_ptp_publishes == publishes_before + 1);
-        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=1:,2:"));
+        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=1:,2:" + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_ptp_publishes == publishes_before + 2 && s_ptp_active_key == 1 &&
                mock_running_ptp_keys.find(3) == nullptr && !s_state.record.settings.differs_at_restart(s_state.boot_settings));
-        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=4@1:,2:&" + ptp_active_field + "=4"));
+        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=4@1:,2:&" + ptp_active_field + "=4" + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_ptp_publishes == publishes_before + 3 && mock_running_ptp_keys.find(4) != nullptr &&
                std::strcmp(mock_running_ptp_keys.find(4)->key_value, std::string(32, 'B').c_str()) == 0 &&
                mock_running_ptp_keys.find(1) == nullptr && s_ptp_active_key == 4 &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings));
-        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=&" + ptp_active_field + "=0"));
+        apply(Transport::https, live_form(std::string{"&"} + ptp_key_field + "=&" + ptp_active_field + "=0" + "&password=mock-password"));
         assert(request.response == "{\"saved\":true}" && mock_ptp_publishes == publishes_before + 4 &&
                mock_running_ptp_keys.count == 0 && s_ptp_active_key == 0 && s_state.boot_settings.keys.ptp.count == 0 &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings));
@@ -1350,7 +1637,7 @@ namespace webui_access_test
         for (const unsigned interval : {30U, 86400U})
         {
             apply(Transport::https, live_form("&MQTTReportingPeriod=" + std::to_string(interval)));
-            assert(request.response == "{\"saved\":true}" && s_mqtt_settings.report_seconds == interval &&
+            assert(request.response == "{\"saved\":true}" && webui::detail::s_mqtt_settings.report_seconds == interval &&
                    !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
         }
         const std::string live_display_mqtt =
@@ -1359,9 +1646,9 @@ namespace webui_access_test
             "&MQTT_HISTORICAL_REPORTING_ENABLED=0&MQTT_DISTINGUISH_AUTHENTICATED_REPORTING_ENABLED=0"
             "&MQTTReportingPeriod=30&MQTTServerIPAddress=test-broker.local&MQTTTopic=clock/live&MQTTPort=2883"
             "&MQTTBrokerRetain=0&MQTT_QOS=2&MQTT_NTP_CLIENT_REPORT_LIMIT=7"
-            "&MQTTUsername=test-user&MQTTPassword=test-password&confirm=yes&password=mock";
+            "&MQTTUsername=test-user&MQTTPassword=test-password&confirm=yes&password=mock-password";
         const auto before_live = s_state.boot_settings;
-        const auto before_mqtt = s_mqtt_settings;
+        const auto before_mqtt = webui::detail::s_mqtt_settings;
         const auto before_display = s_display_format.load();
         s_mqtt_ready = false;
         apply(Transport::https, live_form(live_display_mqtt));
@@ -1370,29 +1657,29 @@ namespace webui_access_test
         commit_ok = false;
         apply(Transport::https, live_form(live_display_mqtt));
         assert(request.status == "500 Internal Server Error" && s_state.boot_settings == before_live &&
-               s_mqtt_settings == before_mqtt && s_display_format == before_display);
+               webui::detail::s_mqtt_settings == before_mqtt && s_display_format == before_display);
         commit_ok = true;
         apply(Transport::https, live_form(live_display_mqtt));
         assert(request.response == "{\"saved\":true}" && s_display_format == 7 &&
-               s_mqtt_settings.qos == 2 && s_mqtt_settings.ntp_client_limit == 7 && s_mqtt_settings.report_seconds == 30 &&
-               std::string_view(s_mqtt_settings.device.mqtt_broker.data()) == "test-broker.local" &&
-               std::string_view(s_mqtt_settings.secrets.get(SecretField::mqtt_password)) == "test-password" &&
+               webui::detail::s_mqtt_settings.qos == 2 && webui::detail::s_mqtt_settings.ntp_client_limit == 7 && webui::detail::s_mqtt_settings.report_seconds == 30 &&
+               std::string_view(webui::detail::s_mqtt_settings.device.mqtt_broker.data()) == "test-broker.local" &&
+               std::string_view(webui::detail::s_mqtt_settings.secrets.get(SecretField::mqtt_password)) == "test-password" &&
                (s_live_features & feature_mqtt) != 0 &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
         mock_password_ok = false;
         apply(Transport::https, live_form("&MQTTPassword=replaced-password"));
         assert(request.response == "{\"saved\":true}" &&
-               std::string_view(s_mqtt_settings.secrets.get(SecretField::mqtt_password)) == "replaced-password");
+               std::string_view(webui::detail::s_mqtt_settings.secrets.get(SecretField::mqtt_password)) == "replaced-password");
         apply(Transport::https, live_form("&MQTTUsername=another-user"));
         assert(request.status == "403 Forbidden" &&
-               std::string_view(s_mqtt_settings.secrets.get(SecretField::mqtt_username)) == "test-user");
+               std::string_view(webui::detail::s_mqtt_settings.secrets.get(SecretField::mqtt_username)) == "test-user");
         mock_password_ok = true;
         std::tm local{};
         char offset[6]{};
-        assert(webui_access_test::local_time(1735689600, local, offset, sizeof(offset), true));
+        assert(webui::local_time(1735689600, local, offset, sizeof(offset), true));
         assert(std::string_view(offset) == "+0000" && local.tm_hour == 0);
         char undersized_zone[1]{};
-        assert(!webui_access_test::local_time(1735689600, local, undersized_zone, sizeof(undersized_zone), true));
+        assert(!webui::local_time(1735689600, local, undersized_zone, sizeof(undersized_zone), true));
         const auto display = webui_access_test::effective_display_format();
         assert(display.hour_24 && display.padded_hour && display.time_zone);
         apply(Transport::https, live_form("&timeZoneSpec="));
@@ -1412,7 +1699,7 @@ namespace webui_access_test
         std::array<char, 18> title{};
         webui_access_test::copy_lcd_title(title);
         const std::string title_before = title.data();
-        const uint32_t mqtt_generation = s_mqtt_settings.generation;
+        const uint32_t mqtt_generation = webui::detail::s_mqtt_settings.generation;
         commit_ok = false;
         apply(Transport::https, live_form("&lcdTopLineTitle=Lab%20Clock"));
         webui_access_test::copy_lcd_title(title);
@@ -1421,14 +1708,14 @@ namespace webui_access_test
         apply(Transport::https, live_form("&lcdTopLineTitle=Lab%20Clock"));
         webui_access_test::copy_lcd_title(title);
         assert(request.response == "{\"saved\":true}" && std::string_view(title.data()) == "Lab Clock" &&
-               s_mqtt_settings.generation == mqtt_generation &&
+               webui::detail::s_mqtt_settings.generation == mqtt_generation &&
                !s_state.record.settings.differs_at_restart(s_state.boot_settings) && s_state.reboot_at == 0);
         std::string encoded_title = title_before;
         for (size_t at = encoded_title.find(' '); at != std::string::npos; at = encoded_title.find(' ', at))
             encoded_title.replace(at, 1, "%20");
         apply(Transport::https, live_form("&lcdTopLineTitle=" + encoded_title));
         webui_access_test::copy_lcd_title(title);
-        assert(request.response == "{\"saved\":true}" && title.data() == title_before && s_mqtt_settings.generation == mqtt_generation);
+        assert(request.response == "{\"saved\":true}" && title.data() == title_before && webui::detail::s_mqtt_settings.generation == mqtt_generation);
         apply(Transport::https, live_form("&lcdCentreDisplay=2"));
         assert(request.status == "400 Bad Request" && !webui_access_test::effective_lcd_centre_display());
         apply(Transport::https, live_form("&lcdCentreDisplay=1"));
@@ -1466,7 +1753,7 @@ namespace webui_access_test
             }
             apply(Transport::https, live_form("&" + std::string(field.id) + "=100&MQTTReportingPeriod=30"));
             assert(request.response == "{\"saved\":true}" && s_state.record.settings.timing.*field.value == 100 &&
-                   s_state.boot_settings.timing.*field.value == original && s_mqtt_settings.report_seconds == 30 &&
+                   s_state.boot_settings.timing.*field.value == original && webui::detail::s_mqtt_settings.report_seconds == 30 &&
                    s_state.record.settings.differs_at_restart(s_state.boot_settings));
             apply(Transport::https, live_form("&" + std::string(field.id) + "=" + std::to_string(maximum)));
             assert(request.response == "{\"saved\":true}" && s_state.record.settings.timing.*field.value == maximum);
@@ -1504,13 +1791,13 @@ namespace webui_access_test
         apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=reboot");
         assert(request.status == "400 Bad Request" && s_state.reboot_at.load() == 0);
         apply(Transport::https, std::string{"revision="} + s_state.revision +
-                                    "&action=reboot&confirm=yes&password=mock&HostName=unexpected");
+                                    "&action=reboot&confirm=yes&password=mock-password&HostName=unexpected");
         assert(request.status == "400 Bad Request" && s_state.record.settings == reboot_settings);
         mock_password_ok = false;
         apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=reboot&confirm=yes&password=wrong");
         assert(request.status == "403 Forbidden" && s_state.reboot_at.load() == 0 && session.token[0] != '\0');
         mock_password_ok = true;
-        apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=reboot&confirm=yes&password=mock");
+        apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=reboot&confirm=yes&password=mock-password");
         assert(request.response == "{\"restarting\":true}" && session.token[0] == '\0');
         assert(s_state.record.settings == reboot_settings && commits == reboot_commits &&
                draft_erasures == reboot_drafts && secret_draft_erasures == reboot_secrets);
@@ -1530,7 +1817,7 @@ namespace webui_access_test
         assert(request.status == "403 Forbidden" && s_state.reboot_at.load() == 0 && session.token[0] != '\0' &&
                commits == restart_baseline && draft_erasures == erasure_baseline);
         mock_password_ok = true;
-        apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=restart&confirm=yes&password=mock");
+        apply(Transport::https, std::string{"revision="} + s_state.revision + "&action=restart&confirm=yes&password=mock-password");
         assert(request.response == "{\"restarting\":true}" && commits == restart_baseline);
         assert(draft_erasures == erasure_baseline + 1 && secret_draft_erasures == secret_erasure_baseline + 1);
         assert(request.set_cookie.starts_with("__Host-webui=; Max-Age=0"));
@@ -1653,7 +1940,7 @@ namespace webui_access_test
     void test_history_samples()
     {
         s_state.history.clear();
-        s_state.boot_settings.services = ntp_service;
+        set_services(ntp_service);
         Status status;
         status.utc_epoch = 1234;
         status.synchronized = true;
@@ -1695,12 +1982,12 @@ namespace webui_access_test
             return 0;
         };
         s_state.history.clear();
-        s_state.current_status = {};
-        s_state.current_status.synchronized = false;
+        current_status = {};
+        current_status.synchronized = false;
         std::time_t handled_minute = -1;
         const auto tick = [&](std::time_t utc)
         {
-            probe_utc = s_state.current_status.utc_epoch = utc;
+            probe_utc = current_status.utc_epoch = utc;
             sample_history_if_due(handled_minute);
         };
 
@@ -1750,11 +2037,11 @@ namespace webui_access_test
 
     void test_live_timestamps()
     {
-        s_state.boot_settings.services = ntp_service;
+        set_services(ntp_service);
         s_state.record.settings.ntp_count = 2;
         s_state.record.settings.history_count = 3;
-        s_state.current_status = {};
-        auto &status = s_state.current_status;
+        current_status = {};
+        auto &status = current_status;
         status.utc_epoch = 10000;
         status.synchronized = true;
         std::snprintf(status.date_time, sizeof(status.date_time), "UTC 10000");
@@ -1827,10 +2114,10 @@ namespace webui_access_test
 
     void test_ntp_request_rows()
     {
-        s_state.boot_settings.services = ntp_service;
+        set_services(ntp_service);
         s_state.record.settings.ntp_count = 3;
-        s_state.current_status = {};
-        s_state.current_status.utc_epoch = 20000;
+        current_status = {};
+        current_status.utc_epoch = 20000;
         s_state.format_date_time = [](std::time_t utc, char *out, size_t size, bool date_first)
         {
             assert(date_first);
@@ -1845,7 +2132,7 @@ namespace webui_access_test
         {
             note_ntp_client(AF_INET, address, 1);
             mock_now += second;
-            ++s_state.current_status.utc_epoch;
+            ++current_status.utc_epoch;
         };
         record(first);
         record(other);
@@ -1894,8 +2181,8 @@ namespace webui_access_test
     void test_live_follower_snapshot()
     {
         const auto previous_services = s_state.boot_settings.services;
-        s_state.boot_settings.services = ptp_l2_service | ptp_l3_service;
-        s_state.current_status = {};
+        set_services(ptp_l2_service | ptp_l3_service);
+        current_status = {};
         s_state.followers = webui_followers;
         mock_now = 400 * second;
         static const auto observe_followers = [](int64_t time_us)
@@ -1942,7 +2229,7 @@ namespace webui_access_test
         assert(body_at_age(8 * second).find("\"ptpL3Followers\"") == std::string::npos);
         mock_critical_busy = false;
         assert(body_at_age(10 * second).find("\"ptpL3Followers\":[]") != std::string::npos);
-        s_state.boot_settings.services = previous_services;
+        set_services(previous_services);
         s_state.followers = nullptr;
         s_ptp_followers.clear();
         std::puts("PASS: WebUI keeps L2, IPv4 and IPv6 followers refreshed during a poll and uses independent timeouts");
@@ -1950,11 +2237,11 @@ namespace webui_access_test
 
     void test_satellite_live_response()
     {
-        s_state.current_status = {};
+        current_status = {};
         mock_now = 300 * second;
-        s_state.current_status.satellite_details_enabled = true;
-        s_state.current_status.satellite_details_reported = true;
-        auto &snapshot = s_state.current_status.satellite_details;
+        current_status.satellite_details_enabled = true;
+        current_status.satellite_details_reported = true;
+        auto &snapshot = current_status.satellite_details;
         snapshot.generation = 7;
         snapshot.received_us = mock_now - 3 * second;
         snapshot.count = 2;
@@ -1968,19 +2255,19 @@ namespace webui_access_test
         assert(request.response.find("{\"constellation\":0,\"id\":5,\"cno\":41,\"elevation\":30,\"azimuth\":90}") != std::string::npos);
         assert(request.response.find("{\"constellation\":2,\"id\":301,\"cno\":null,\"elevation\":null,\"azimuth\":null}") != std::string::npos);
 
-        s_state.current_status.satellite_details_enabled = false;
+        current_status.satellite_details_enabled = false;
         request = {};
         assert(live_response(&request) == ESP_OK);
         assert(request.response.find("\"satelliteDetails\":null") != std::string::npos);
 
-        s_state.current_status.satellite_details_enabled = true;
-        s_state.current_status.satellite_details_reported = false;
+        current_status.satellite_details_enabled = true;
+        current_status.satellite_details_reported = false;
         request = {};
         assert(live_response(&request) == ESP_OK);
         assert(request.response.find("\"satelliteDetails\":{\"available\":true,\"reported\":false}") != std::string::npos);
 
-        s_state.current_status.satellite_details_reported = true;
-        s_state.current_status.satellite_details.count = 0;
+        current_status.satellite_details_reported = true;
+        current_status.satellite_details.count = 0;
         request = {};
         assert(live_response(&request) == ESP_OK);
         assert(request.response.find("\"satellites\":[]") != std::string::npos);
@@ -1994,7 +2281,7 @@ namespace webui_access_test
         s_state.record.settings.certificate_slot = 1;
         auto &session = s_state.sessions[0];
         std::fill_n(session.token, sizeof(session.token) - 1, 'a');
-        s_state.revision = "0123456789abcdef0123456789abcdef";
+        std::strcpy(s_state.revision, "0123456789abcdef0123456789abcdef");
         httpd_req_t request;
         const auto submit = [&](const std::string &body)
         {
@@ -2005,12 +2292,15 @@ namespace webui_access_test
             request.content_len = request.payload.size();
             assert(change_certificate(&request, Transport::https) == ESP_OK);
         };
-        const std::string upload = "upload\nmock-authorization\n5\nchainmock-private-key";
-        const auto initial_status = s_state.current_status;
-        s_state.current_status.utc_epoch = 0;
+        // Identity inspection requires PEM-framed certificate and key text.
+        constexpr char chain[] = "-----BEGIN CERTIFICATE-----\nchain\n-----END CERTIFICATE-----\n";
+        constexpr char private_key[] = "-----BEGIN PRIVATE KEY-----\nmock-private-key\n-----END PRIVATE KEY-----\n";
+        const std::string upload = "upload\nmock-authorization\n" + std::to_string(std::strlen(chain)) + "\n" + chain + private_key;
+        const auto initial_status = current_status;
+        current_status.utc_epoch = 0;
         submit(upload);
         assert(request.status == "503 Service Unavailable" && last_gnss_time_error && staged_slot.empty() && commits == baseline);
-        s_state.current_status.utc_epoch = 1'800'000'000;
+        current_status.utc_epoch = 1'800'000'000;
         identity_valid = false;
         submit(upload);
         assert(request.status == "400 Bad Request" && !last_gnss_time_error && staged_slot.empty());
@@ -2020,7 +2310,7 @@ namespace webui_access_test
         submit(upload);
         assert(request.status == "400 Bad Request" && last_gnss_time_error && staged_slot.empty() && commits == baseline);
         assert(last_error == "Certificate not imported: the current GNSS date and time (2027-01-15 08:00 UTC) is before its "
-                             "validity period (2027-01-01 UTC to 2028-01-01 UTC).");
+                             "validity period (2027-02-01 UTC to 2028-02-01 UTC).");
         identity_period = CertificatePeriod::expired;
         submit(upload);
         assert(request.status == "400 Bad Request" && last_gnss_time_error && staged_slot.empty());
@@ -2035,15 +2325,15 @@ namespace webui_access_test
         assert(request.status == "500 Internal Server Error" && staged_slot == "tls_b");
         assert(commits == baseline && s_state.record.settings.certificate_slot == 1);
         assert(session.token[0] != '\0' && !s_state.reload_certificate.load());
-        assert(std::memcmp(staged_identity.certificate, "chain", sizeof("chain")) == 0);
-        assert(std::memcmp(staged_identity.private_key, "mock-private-key", sizeof("mock-private-key")) == 0);
+        assert(std::memcmp(staged_identity.certificate, chain, sizeof(chain)) == 0);
+        assert(std::memcmp(staged_identity.private_key, private_key, sizeof(private_key)) == 0);
         commit_ok = true;
         submit(upload);
         assert(request.response == "{\"saved\":true,\"reconnect\":true}");
         assert(commits == baseline + 1 && s_state.record.settings.certificate_slot == 2);
         assert(session.token[0] == '\0' && s_state.reload_certificate.load());
 
-        s_state.revision = "fedcba9876543210fedcba9876543210";
+        std::strcpy(s_state.revision, "fedcba9876543210fedcba9876543210");
         s_state.reload_certificate.store(false);
         submit("revert\nmock-authorization\n");
         assert(request.response == "{\"saved\":true,\"reconnect\":true}");
@@ -2062,16 +2352,16 @@ namespace webui_access_test
         const auto reset_rejected = [&](const char *status)
         {
             std::fill_n(session.token, sizeof(session.token) - 1, 'a');
-            s_state.revision = "00112233445566778899aabbccddeeff";
+            std::strcpy(s_state.revision, "00112233445566778899aabbccddeeff");
             submit("reset\nmock-authorization\n");
             assert(request.status == status && commits == reset_baseline && identity_saves == 0);
             assert(s_state.staged_identity.load() == nullptr && !s_state.reload_certificate.load());
             assert(session.token[0] != '\0' && !s_state.record.settings.http_enabled && !s_state.boot_settings.http_enabled);
         };
-        s_state.current_status.utc_epoch = 0;
+        current_status.utc_epoch = 0;
         reset_rejected("503 Service Unavailable");
         assert(last_gnss_time_error);
-        s_state.current_status.utc_epoch = 1'800'000'000;
+        current_status.utc_epoch = 1'800'000'000;
         s_startup_complete.store(false);
         reset_rejected("503 Service Unavailable");
         assert(!last_gnss_time_error);
@@ -2088,7 +2378,7 @@ namespace webui_access_test
         s_state.record.settings.certificate_slot = 0;
         const auto reset_succeeds = [&]
         {
-            s_state.revision = "00112233445566778899aabbccddeeff";
+            std::strcpy(s_state.revision, "00112233445566778899aabbccddeeff");
             submit("reset\nmock-authorization\n");
             assert(request.response == "{\"saved\":true,\"reconnect\":true}");
             assert(session.token[0] == '\0' && s_state.reload_certificate.load());
@@ -2097,7 +2387,7 @@ namespace webui_access_test
         reset_succeeds();
         assert(identity_saves == 1 && commits == reset_baseline + 1 && s_state.record.settings.certificate_slot == 0);
         Identity *const staged = s_state.staged_identity.exchange(nullptr);
-        assert(staged != nullptr && std::memcmp(staged->certificate, "fresh", sizeof("fresh")) == 0);
+        assert(staged != nullptr && std::memcmp(staged->certificate, fresh_certificate, sizeof(fresh_certificate)) == 0);
         discard_identity(staged);
         // With HTTP already enabled, nothing else needs saving.
         s_state.reload_certificate.store(false);
@@ -2107,7 +2397,7 @@ namespace webui_access_test
         s_state.reload_certificate.store(false);
         s_state.record = saved_record;
         s_state.boot_settings = saved_boot;
-        s_state.current_status = initial_status;
+        current_status = initial_status;
         std::puts("PASS: WebUI self-signed reset needs GNSS time and the self-signed identity, stages a new identity, enables HTTP and signs out");
     }
 
@@ -2117,24 +2407,24 @@ namespace webui_access_test
         static bool network_ready = false;
         s_state.ready_ethernet = [] { return network_ready ? &ethernet : nullptr; };
         const auto boot = s_state.boot_settings;
-        const auto status = s_state.current_status;
+        const auto status = current_status;
         const auto identity = s_state.identity;
         const unsigned baseline_saves = identity_saves;
         s_startup_complete.store(false);
         s_state.boot_settings.enabled = webui_enabled;
         s_state.boot_settings.https_enabled = 1;
         s_state.boot_settings.http_enabled = 1;
-        s_state.current_status = {};
+        current_status = {};
         s_state.identity_pending = true;
         s_state.certificate_ready = false;
         int64_t retry_at = 0;
         assert(wanted_webui_ethernet(false, second, retry_at) == nullptr);
-        s_state.current_status.utc_epoch = 1'800'000'000;
+        current_status.utc_epoch = 1'800'000'000;
         assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && identity_saves == baseline_saves);
-        s_state.current_status.utc_epoch = 0;
+        current_status.utc_epoch = 0;
         network_ready = true;
         assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && retry_at == 0);
-        s_state.current_status.utc_epoch = 1'800'000'000;
+        current_status.utc_epoch = 1'800'000'000;
         save_identity_ok = false;
         assert(wanted_webui_ethernet(false, second, retry_at) == nullptr && retry_at == 31 * second);
         save_identity_ok = true;
@@ -2142,7 +2432,7 @@ namespace webui_access_test
         assert(wanted_webui_ethernet(false, retry_at, retry_at) == &ethernet && identity_saves == baseline_saves + 1);
         assert(s_state.certificate_ready && !s_state.identity_pending);
 
-        s_state.current_status.utc_epoch = 0;
+        current_status.utc_epoch = 0;
         assert(wanted_webui_ethernet(false, second, retry_at) == &ethernet);
         s_state.identity_pending = true;
         s_state.record.settings.certificate_slot = 1;
@@ -2162,7 +2452,7 @@ namespace webui_access_test
         assert(wanted_webui_ethernet(true, second, retry_at) == &ethernet);
 
         s_state.boot_settings = boot;
-        s_state.current_status = status;
+        current_status = status;
         s_state.identity = identity;
         s_state.identity_pending = false;
         s_state.record.settings.certificate_slot = 0;
@@ -2172,71 +2462,35 @@ namespace webui_access_test
     }
 }
 
-namespace webui
-{
-    int32_t last_ntp_rate() { return -1; }
-    bool show_date_before_time = true;
-    bool effective_show_date_before_time() { return show_date_before_time; }
-    bool service_enabled(Service service)
-    {
-        return (webui_access_test::s_state.boot_settings.services & service) != 0;
-    }
-    bool feature_enabled(Feature feature)
-    {
-        return (webui_access_test::s_live_features.load() & feature) != 0;
-    }
-    void publish_ptp_active_key(uint32_t id)
-    {
-        webui_access_test::s_ptp_active_key.store(id);
-    }
-}
-
 namespace webui_asset_test
 {
-    using esp_err_t = int;
-    constexpr int ESP_OK = 0, ESP_FAIL = -1, HTTP_GET = 0, HTTP_POST = 1;
-    struct httpd_req_t
+    using namespace webui::detail;
+    using httpd_req_t = Request;
+
+    // Static assets are served by the real route before any session check.
+    esp_err_t serve(httpd_req_t &request)
     {
-        const char *uri;
-        int method = HTTP_GET;
-        bool secured = false, complete = false;
-        std::string type, response;
-    };
-    struct { webui::Record record{}; } s_state;
-    void secure_headers(httpd_req_t *request) { request->secured = true; }
-    void httpd_resp_set_type(httpd_req_t *request, const char *type) { request->type = type; }
-    esp_err_t httpd_resp_sendstr(httpd_req_t *request, const char *body)
-    {
-        request->response = body;
-        request->complete = true;
-        return ESP_OK;
+        static Transport transport = Transport::https;
+        static esp_netif_t ethernet{};
+        request.user_ctx = &transport;
+        s_state.ready_ethernet = [] { return &ethernet; };
+        const esp_err_t result = route(&request);
+        s_state.ready_ethernet = nullptr;
+        return result;
     }
-    esp_err_t httpd_resp_send_chunk(httpd_req_t *request, const char *body, size_t length)
-    {
-        assert(!request->complete);
-        if (length == 0)
-            request->complete = true;
-        else
-            request->response.append(body, length);
-        return ESP_OK;
-    }
-    esp_err_t httpd_resp_sendstr_chunk(httpd_req_t *request, const char *body)
-    {
-        return httpd_resp_send_chunk(request, body, body == nullptr ? 0 : std::strlen(body));
-    }
-#include "webui_assets_under_test.h"
 
     void test_assets()
     {
         for (const char *uri : {"/favicon.svg", "/favicon.ico"})
         {
             httpd_req_t request{uri};
-            assert(serve_asset(&request) == ESP_OK);
-            assert(request.secured && request.type == "image/svg+xml");
+            assert(serve(request) == ESP_OK);
+            assert(request.secured && request.response_type == "image/svg+xml");
             assert(request.response == webui_favicon);
             assert(request.response.find("<svg ") != std::string::npos);
+            request = httpd_req_t{uri};
             request.method = HTTP_POST;
-            assert(serve_asset(&request) == ESP_FAIL);
+            assert(serve(request) == ESP_OK && request.status == "401 Unauthorized" && request.response.empty());
         }
         for (const auto &[uri, type] : {
                  std::pair{"/", "text/html; charset=utf-8"},
@@ -2245,13 +2499,13 @@ namespace webui_asset_test
                  std::pair{"/help", "text/plain; charset=utf-8"}})
         {
             httpd_req_t request{uri};
-            assert(serve_asset(&request) == ESP_OK);
-            assert(request.secured && request.type == type && !request.response.empty());
+            assert(serve(request) == ESP_OK);
+            assert(request.secured && request.response_type == type && !request.response.empty());
             if (std::strcmp(uri, "/") == 0)
                 assert(request.response.find("rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\"") != std::string::npos);
         }
         httpd_req_t missing{"/missing"};
-        assert(serve_asset(&missing) == ESP_FAIL);
+        assert(serve(missing) == ESP_OK && missing.status == "401 Unauthorized" && missing.response.empty());
         std::puts("PASS: WebUI serves both clock favicon URLs without a session and preserves other static assets");
     }
 
@@ -2261,8 +2515,8 @@ namespace webui_asset_test
         {
             s_state.record.settings.dark = dark;
             httpd_req_t request{"/"};
-            assert(serve_asset(&request) == ESP_OK);
-            assert(request.secured && request.type == "text/html; charset=utf-8" && request.complete);
+            assert(serve(request) == ESP_OK);
+            assert(request.secured && request.response_type == "text/html; charset=utf-8" && request.complete);
             if (dark)
             {
                 const std::string opening = "<html data-theme=\"dark\" ";
@@ -2278,41 +2532,20 @@ namespace webui_asset_test
 
 namespace webui_status_test
 {
-    std::atomic<bool> s_time_has_been_set{false}, s_open_for_business_message_written{false};
-    std::atomic<std::time_t> s_webui_initial_gnss_utc_epoch{0};
-    std::atomic<int64_t> s_webui_initial_gnss_sample_us{0};
-    std::atomic<unsigned> s_ptp_service_active{0};
-    std::atomic<int64_t> s_ntp_last_pps_seen_us{0};
-    std::atomic<int> s_satellite_count{0}, s_webui_satellite_count{0}, s_mqtt_queue_fallback_status{0},
-        s_mqtt_queued_messages_count{0};
-    std::atomic<bool> s_webui_mqtt_report_scheduled{false}, s_mqtt_connected{false};
-    using TickType_t = unsigned;
-    std::atomic<TickType_t> s_webui_next_mqtt_report_tick{0};
-    constexpr unsigned configTICK_RATE_HZ = 100;
-    constexpr int64_t Gnss_Validity_Timeout_Us = 3500000;
-    TickType_t xTaskGetTickCount() { return 0; }
-    int64_t esp_timer_get_time() { return 10000000; }
-    std::time_t mock_utc = 1800000000;
-    std::time_t utc_now() { return mock_utc; }
-    struct ntp_reply_status_t
+    void set_date_before_time(bool date_first)
     {
-        int stratum = 16;
-        bool holdover = false;
-    };
-    ntp_reply_status_t mock_timing;
-    ntp_reply_status_t get_timing_reference_status(int64_t) { return mock_timing; }
-    ntp_reply_status_t get_ntp_reply_status() { return mock_timing; }
-    bool time_service_holdover_active() { return mock_timing.holdover; }
-    bool ptp_time_qualified(int64_t) { return mock_timing.stratum == 1 || mock_timing.holdover; }
-    void format_local_date_time(std::time_t utc, char *date, size_t date_size, char *clock, size_t clock_size)
-    {
-        std::snprintf(date, date_size, "%lld", static_cast<long long>(utc));
-        std::snprintf(clock, clock_size, "12:34:56");
+        if (date_first)
+            webui::detail::s_display_format.fetch_and(static_cast<uint8_t>(~16u));
+        else
+            webui::detail::s_display_format.fetch_or(16);
     }
-#include "webui_status_under_test.h"
 
     void test_status()
     {
+        const int64_t saved_now = mock_now;
+        mock_now = 10000000;
+        mock_timing.stratum = 16;
+        mock_timing.holdover = false;
         auto status = webui_status();
         assert(!status.gnss_initially_synchronized && !status.pps_initially_disciplined);
         assert(status.utc_epoch == 0 && status.date_time[0] == '\0');
@@ -2322,7 +2555,7 @@ namespace webui_status_test
         assert(status.gnss_initially_synchronized && !status.pps_initially_disciplined);
         assert(!status.synchronized && status.utc_epoch == mock_utc && status.date_time[0] != '\0');
         assert(status.show_date_before_time && std::string(status.date_time) == "1800000000 12:34:56");
-        webui::show_date_before_time = false;
+        set_date_before_time(false);
         const bool previous_lcd_enabled = lcdEnabled;
         for (const bool enabled : {false, true})
         {
@@ -2331,25 +2564,45 @@ namespace webui_status_test
             assert(!status.show_date_before_time && std::string(status.date_time) == "12:34:56 1800000000");
         }
         lcdEnabled = previous_lcd_enabled;
-        webui::show_date_before_time = true;
+        set_date_before_time(true);
         s_time_has_been_set = true;
         s_open_for_business_message_written = true;
-        for (const auto timing : {ntp_reply_status_t{1, false}, ntp_reply_status_t{16, true},
-                                  ntp_reply_status_t{16, false}})
+        for (const auto &[stratum, holdover] : {std::pair{1, false}, std::pair{16, true}, std::pair{16, false}})
         {
-            mock_timing = timing;
+            mock_timing.stratum = static_cast<uint8_t>(stratum);
+            mock_timing.holdover = holdover;
             ++mock_utc;
             status = webui_status();
             assert(status.gnss_initially_synchronized && status.pps_initially_disciplined);
-            assert(status.synchronized == (timing.stratum == 1));
+            assert(status.synchronized == (stratum == 1));
             assert(status.utc_epoch == mock_utc && status.date_time[0] != '\0');
         }
+        mock_timing = {};
+        mock_now = saved_now;
         std::puts("PASS: WebUI device time survives startup discipline, holdover and free run after initial GNSS synchronization");
     }
 }
 
 int main()
 {
+    // Keep completed PASS lines visible when a later assertion aborts.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    using webui_access_test::current_status;
+    webui::detail::s_request_mutex = xSemaphoreCreateMutexStatic(&mock_mutex_memory);
+    webui::detail::s_startup_complete.store(true);
+    webui::detail::s_collect_rate.store(true);
+    webui::detail::s_last_rate.store(0);
+    webui::detail::s_mqtt_ready.store(true);
+    webui::detail::s_ote_ready.store(true);
+    webui::detail::s_state.status = [] { return current_status; };
+    std::strcpy(webui::detail::s_state.revision, "fixture-revision");
+    // The retained self-signed identity is inspected before defaults are restored or an upload is reverted.
+    std::memcpy(webui::detail::s_state.identity.certificate, fresh_certificate, sizeof(fresh_certificate));
+    std::memcpy(webui::detail::s_state.identity.private_key, fresh_private_key, sizeof(fresh_private_key));
+    // The former harness compiled this test with NTP and PTP L2 enabled and PTP L3 disabled.
+    ntpServerEnabled = true;
+    ptpL2ServerEnabled = true;
+    ptpL3ServerEnabled = false;
     webui_status_test::test_status();
     webui_asset_test::test_assets();
     webui_asset_test::test_home_theme();

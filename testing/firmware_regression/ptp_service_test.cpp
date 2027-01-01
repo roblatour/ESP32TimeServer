@@ -2,92 +2,151 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <span>
 #include <vector>
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "leap_fixture.h"
-#include "../../main/custom/ptp_l2_auth.h"
-#include "../../main/custom/ptp_l2_protocol.h"
-#include "../../main/custom/ptp_followers.h"
+#include "ESP32TimeServerSettings.h"
+#include "custom/core/sync_state.h"
+#include "custom/core/time_base.h"
+#include "custom/determine_stack_sizes.h"
+#include "custom/net/ethernet.h"
+#include "custom/ntp/ntp_engine.h"
+#include "custom/ptp/ptp_common.h"
+#include "custom/ptp/ptp_l2_service.h"
+#include "custom/ptp_l2_auth.h"
+#include "custom/ptp_l2_protocol.h"
+#include "custom/timing/clock_model.h"
+#include "custom/webui/key_settings.h"
+#include "custom/webui/timing_settings.h"
+#include "custom/webui/webui.h"
+#include "auth_crypto_fixture.h"
+#include "esp_eth.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "ptp_service_case.h" // Generated per variant by specs/ptp.js.
 
 #ifndef PTP_L2_AUTHENTICATION_ENABLED
 #define PTP_L2_AUTHENTICATION_ENABLED 0
 #endif
+#ifndef PTP_L2_AUTHENTICATION_REQUIRED
+#define PTP_L2_AUTHENTICATION_REQUIRED 0
+#endif
+#ifndef TEST_INVALID_PTP_KEYS
+#define TEST_INVALID_PTP_KEYS 0
+#endif
+#ifndef TEST_EMPTY_PTP_KEYS
+#define TEST_EMPTY_PTP_KEYS 0
+#endif
 // Authentication is compiled in all firmware builds; PTP_L2_AUTHENTICATION_ENABLED only selects its runtime default.
-#include "auth_settings.h"
-#include "auth_crypto_fixture.h"
-#include "esp_log.h"
 
-#define debugEnabled 0
-static int64_t s_now_us = 1000000;
-static int64_t esp_timer_get_time() { return s_now_us; }
-
-using QueueHandle_t = void *;
-using esp_eth_handle_t = void *;
-using esp_err_t = int;
-static constexpr int ESP_OK = 0, ESP_ERR_INVALID_STATE = 1;
-static const char *TAG = "ptp";
-static constexpr unsigned pdMS_TO_TICKS(unsigned value) { return value; }
-struct eth_mac_time_t
-{
-    uint32_t seconds, nanoseconds;
+// With no saved WebUI keys, the effective keys are the key tables selected by this test variant.
+static constexpr symmetric_key_t test_ntp_keys[] = {{1, "abcdefghijklmnopqrstuvwxyz123456"}};
+static constexpr symmetric_key_t test_ptp_keys[] = {
+#if TEST_INVALID_PTP_KEYS == 1
+    {1, ""},
+#else
+    {1, "abcdefghijklmnopqrstuvwxyz123456"}, {2, "123456abcdefghijklmnopqrstuvwxyz"},
+#endif
 };
-struct ntp_reply_status_t
+static constexpr size_t test_ptp_key_count = TEST_EMPTY_PTP_KEYS ? 0 : std::size(test_ptp_keys);
+static webui::KeyRing key_ring(std::span<const symmetric_key_t> keys)
+{
+    webui::KeyRing ring{};
+    for (const auto &key : keys.first(std::min(keys.size(), ring.keys.size())))
+        ring.keys[ring.count++] = key;
+    return ring;
+}
+namespace webui
+{
+const KeySettings &effective_keys()
+{
+    static const KeySettings keys{key_ring(test_ntp_keys),
+                                  key_ring({test_ptp_keys, test_ptp_key_count}), 1};
+    return keys;
+}
+std::atomic<uint32_t> host_ptp_active_key{1};
+uint32_t effective_ptp_active_key() { return host_ptp_active_key.load(); }
+void publish_ptp_active_key(uint32_t id) { host_ptp_active_key.store(id); }
+uint32_t stub_service_generations[3]{};
+bool stub_ptp_policy_updates[3]{};
+static size_t stub_index(Service service) { return service == ntp_service ? 0 : service == ptp_l2_service ? 1 : 2; }
+uint32_t service_generation(Service service) { return stub_service_generations[stub_index(service)]; }
+bool ptp_policy_update_in_progress(Service service) { return stub_ptp_policy_updates[stub_index(service)]; }
+}
+
+timescale::LeapState s_leap_state;
+std::atomic<bool> s_timescale_requalification_required{false};
+static time_t s_test_tai_seconds = 1700000000;
+static time_t test_time(time_t *) { return s_test_tai_seconds; }
+static void set_test_leap(int64_t now_us)
+{
+    s_leap_state.publish({true, 37, 0, 0, now_us});
+}
+
+static int64_t s_now_us = 1000000;
+int64_t esp_timer_get_time() { return s_now_us; }
+
+struct test_status_t
 {
     uint8_t stratum = 1;
     bool holdover = false;
 };
-static ntp_reply_status_t s_status;
+static test_status_t s_status;
 static int64_t s_requested_holdover_us = -1;
-static ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us)
+ntp_reply_status_t get_timing_reference_status(int64_t holdover_duration_us, const char **, bool)
 {
     s_requested_holdover_us = holdover_duration_us;
-    return s_status.holdover && holdover_duration_us <= 0 ? ntp_reply_status_t{16, false} : s_status;
+    const test_status_t status = s_status.holdover && holdover_duration_us <= 0 ? test_status_t{16, false} : s_status;
+    ntp_reply_status_t result{};
+    result.stratum = status.stratum;
+    result.holdover = status.holdover;
+    return result;
 }
-static std::atomic<bool> s_ethernet_connected{true}, s_ptp_clock_ready{true};
-static std::atomic<bool> s_ethernet_recovery_in_progress{false};
-static std::atomic<bool> s_model_valid{true}, s_model_rate_valid{true}, s_ptp_comp_valid{true};
-static std::atomic<uint32_t> s_ptp_clock_generation{2};
-static esp_eth_handle_t s_eth_handle = reinterpret_cast<void *>(1);
-static SemaphoreHandle_t s_hardware_ntp_transmit_mutex = reinterpret_cast<void *>(1);
-static SemaphoreHandle_t s_time_mutex = reinterpret_cast<void *>(1);
-static std::atomic<uint8_t> s_ptp_service_active{0};
-static ptp::FollowerTable<32> s_ptp_followers{30000000};
-static portMUX_TYPE s_ptp_followers_mux = portMUX_INITIALIZER_UNLOCKED;
+std::atomic<bool> s_ethernet_connected{true};
+std::atomic<bool> s_ethernet_recovery_in_progress{false};
+std::atomic<bool> s_model_valid{true}, s_model_rate_valid{true}, s_ptp_comp_valid{true};
+esp_eth_handle_t s_eth_handle = reinterpret_cast<esp_eth_handle_t>(1);
+SemaphoreHandle_t s_hardware_ntp_transmit_mutex = reinterpret_cast<SemaphoreHandle_t>(1);
+SemaphoreHandle_t s_time_mutex = reinterpret_cast<SemaphoreHandle_t>(1);
+BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
 static unsigned s_queue_sends = 0, s_transmits = 0;
 static uint8_t s_last_transmit[128]{};
 static size_t s_last_transmit_length = 0;
 static bool s_queue_full = false;
 static std::vector<int64_t> s_transmit_times;
 static void (*s_on_transmit)() = nullptr;
-static int xQueueReceive(QueueHandle_t, void *, unsigned);
-static bool timestamp_is_valid(const eth_mac_time_t *timestamp)
+bool timestamp_is_valid(const eth_mac_time_t *timestamp)
 {
     return timestamp != nullptr && timestamp->seconds != 0 && timestamp->nanoseconds < 1000000000U;
 }
-static bool ptp_write_timestamp(uint8_t *, const eth_mac_time_t &timestamp)
+int64_t tai_ns_from_hardware_timestamp(const eth_mac_time_t &timestamp)
 {
-    return timestamp_is_valid(&timestamp);
+    return static_cast<int64_t>(timestamp.seconds) * 1000000000LL + timestamp.nanoseconds;
 }
-static constexpr int CLOCK_PTP_SYSTEM = 123;
-static int test_clock_gettime(int, struct timespec *value)
+int clock_gettime(clockid_t, struct timespec *value)
 {
     value->tv_sec = 1700000000;
     value->tv_nsec = 10000;
     return 0;
 }
-#define clock_gettime test_clock_gettime
-static int xQueueSend(QueueHandle_t, const void *, unsigned)
+BaseType_t xQueueSend(QueueHandle_t, const void *, TickType_t)
 {
     ++s_queue_sends;
     return s_queue_full ? 0 : pdTRUE;
 }
-static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *timestamp, unsigned count,
-                                             uint8_t *frame, uint32_t length)
+esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, void *ctrl, uint32_t count, ...)
 {
+    va_list args;
+    va_start(args, count);
+    uint8_t *frame = va_arg(args, uint8_t *);
+    const uint32_t length = va_arg(args, uint32_t);
+    va_end(args);
+    auto *timestamp = static_cast<eth_mac_time_t *>(ctrl);
     assert(count == 2 && length >= 60);
     ++s_transmits;
     std::memcpy(s_last_transmit, frame, length);
@@ -99,40 +158,34 @@ static esp_err_t esp_eth_transmit_ctrl_vargs(esp_eth_handle_t, eth_mac_time_t *t
         *timestamp = {1700000000U, 1234};
     return ESP_OK;
 }
-#define TIMING_LOGW(...) ((void)0)
-static constexpr bool calculateStackSizesEnabled = false;
-enum TaskToPinToCore_t { PTP_L2_Service };
-static void report_current_task_stack_usage(TaskToPinToCore_t) {}
-#include "ptp_service_under_test.h"
 
-struct esp_eth_mac_t
-{
-    esp_err_t (*add_mac_filter)(esp_eth_mac_t *, uint8_t *);
-};
 static esp_eth_mac_t s_mac{[](esp_eth_mac_t *, uint8_t *)
                            { return ESP_OK; }};
-static constexpr int ETH_CMD_G_MAC_ADDR = 1, pdPASS = 1;
-static constexpr unsigned PTP_L2_Service_Task_Stack_Size = 4096;
 static unsigned s_task_creations = 0;
-static esp_err_t esp_eth_ioctl(esp_eth_handle_t, int, uint8_t *mac)
+esp_err_t esp_eth_ioctl(esp_eth_handle_t, esp_eth_io_cmd_t, void *mac)
 {
     const uint8_t source[] = {2, 1, 2, 3, 4, 5};
     std::memcpy(mac, source, sizeof(source));
     return ESP_OK;
 }
-static esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac)
+esp_err_t esp_eth_get_mac_instance(esp_eth_handle_t, esp_eth_mac_t **mac)
 {
     *mac = &s_mac;
     return ESP_OK;
 }
-static QueueHandle_t xQueueCreate(unsigned, size_t) { return reinterpret_cast<void *>(1); }
-static void vQueueDelete(QueueHandle_t) {}
-static int xTaskCreatePinnedToCore(void (*)(void *), const char *, unsigned, void *, unsigned, void *, unsigned)
+QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) { return reinterpret_cast<QueueHandle_t>(1); }
+BaseType_t xTaskCreatePinnedToCore(TaskFunction_t, const char *, uint32_t, void *, UBaseType_t, TaskHandle_t *, BaseType_t)
 {
     ++s_task_creations;
     return pdPASS;
 }
-#include "ptp_startup_under_test.h"
+// Announce leap fields come from time(nullptr); the test controls that TAI second.
+#define time test_time
+#define TAG ptp_common_tag
+#include "custom/ptp/ptp_common.cpp"
+#undef TAG
+#undef time
+#include "custom/ptp/ptp_l2_service.cpp"
 
 static bool signed_mode()
 {
@@ -159,7 +212,7 @@ static void append_test_authentication(uint8_t *message, size_t capacity, size_t
     tlv[0] = 0x80;
     tlv[1] = 9;
     tlv[3] = 22;
-    tlv[4] = PTP_L2_AUTHENTICATION_SPP;
+    tlv[4] = static_cast<uint8_t>(ptpL2AuthenticationSpp.load());
     tlv[9] = 1;
     length += PTP_L2_AUTH_TLV_SIZE;
     ptp_write_u16(message + 2, static_cast<uint16_t>(length));
@@ -186,7 +239,7 @@ struct TaskComplete
 static std::vector<ServiceEvent> s_events;
 static size_t s_event_index = 0;
 
-static int xQueueReceive(QueueHandle_t, void *output, unsigned)
+BaseType_t xQueueReceive(QueueHandle_t, void *output, TickType_t)
 {
     if (s_event_index == s_events.size())
         throw TaskComplete{};
@@ -578,6 +631,8 @@ static void test_live_authentication_policy()
 
 int main()
 {
+    s_ptp_clock_ready = true;
+    s_ptp_clock_generation = 2;
     ptpL2ServerEnabled = true;
     set_test_leap(esp_timer_get_time());
 #if PTP_L2_AUTHENTICATION_ENABLED
@@ -664,7 +719,7 @@ int main()
     assert(!ptp_l2_transmit(frame, PTP_L2_EVENT_SIZE, sizeof(frame)));
     assert(s_transmits == 1 && !ptp_time_qualified(ptpL2HoldoverDurationUs));
     s_ethernet_recovery_in_progress = false;
-    s_ptp_l2_queue = reinterpret_cast<void *>(1);
+    s_ptp_l2_queue = reinterpret_cast<QueueHandle_t>(1);
     s_ptp_l2_worker_ready = true;
     const eth_mac_time_t timestamp{1700000000U, 1234};
     webui::stub_ptp_policy_updates[1] = true;

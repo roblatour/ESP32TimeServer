@@ -1,5 +1,5 @@
 # configTimeSettings.ps1 v1.2 for ESP32 Time Server
-# Copyright Rob Latour, 2026
+# Copyright Rob Latour, 2027
 # License: MIT
 # Website: https://github.com/roblatour/ESP32TimeServer
 
@@ -203,7 +203,7 @@ Examples:
   .\tools\configTimeSettings.ps1 -restore ".\configtimebackup_2026_11_05_11_20_30.bak"
 
 configTimeSettings v1.1
-Copyright Rob Latour, 2026
+Copyright Rob Latour, 2027
 License: MIT
 Website: https://github.com/roblatour/ESP32TimeServer
 '@
